@@ -1,0 +1,207 @@
+package jobs
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"math/big"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type EmploymentType string
+type RemotePolicy string
+type Seniority string
+type SalaryPeriod string
+type Status string
+
+const (
+	FullTime       EmploymentType = "full_time"
+	PartTime       EmploymentType = "part_time"
+	Contract       EmploymentType = "contract"
+	Temporary      EmploymentType = "temporary"
+	Internship     EmploymentType = "internship"
+	Apprenticeship EmploymentType = "apprenticeship"
+	Remote         RemotePolicy   = "remote"
+	Hybrid         RemotePolicy   = "hybrid"
+	Onsite         RemotePolicy   = "onsite"
+	Intern         Seniority      = "intern"
+	Entry          Seniority      = "entry"
+	Junior         Seniority      = "junior"
+	Associate      Seniority      = "associate"
+	Mid            Seniority      = "mid"
+	Senior         Seniority      = "senior"
+	Lead           Seniority      = "lead"
+	Staff          Seniority      = "staff"
+	Principal      Seniority      = "principal"
+	Manager        Seniority      = "manager"
+	Director       Seniority      = "director"
+	Executive      Seniority      = "executive"
+	Hourly         SalaryPeriod   = "hourly"
+	Daily          SalaryPeriod   = "daily"
+	Weekly         SalaryPeriod   = "weekly"
+	Monthly        SalaryPeriod   = "monthly"
+	Yearly         SalaryPeriod   = "yearly"
+	Active         Status         = "active"
+	Expired        Status         = "expired"
+)
+
+type Posting struct {
+	ExternalID                               string
+	Title, ListingURL, ApplyURL, Description *string
+	Locations                                *[]string
+	Remote, Listed                           *bool
+	WorkplaceType, EmploymentType, Language  *string
+	PublishedAt, ProviderUpdatedAt           *time.Time
+	Compensation                             json.RawMessage
+}
+
+type Salary struct {
+	SalaryMin, SalaryMax, Currency *string
+	SalaryPeriod                   *SalaryPeriod
+}
+
+type Job struct {
+	JobID, ExternalID, SourceID, CompanyID, CompanyName  string
+	OriginalApplicationURL, CanonicalURL, Title, Excerpt *string
+	RequiredSkills, PreferredSkills                      *[]string
+	ExperienceMinYears, ExperienceMaxYears               *float64
+	Seniority                                            *Seniority
+	EmploymentType                                       *EmploymentType
+	Category                                             *string
+	Languages, Location                                  *[]string
+	Country                                              *string
+	RemotePolicy                                         *RemotePolicy
+	RemoteEligibilityRestrictions                        *[]string
+	Salary
+	PublishedAt, ProviderUpdatedAt                 *time.Time
+	FirstObservedAt, LastObservedAt, LastUpdatedAt time.Time
+	ContentHash                                    string
+	Status                                         Status
+	ExpiredAt, ExpiresAt                           *time.Time
+	RepostOf, PossibleDuplicateOf                  *string
+	Version                                        int64
+}
+
+type DedupKey struct {
+	Kind, Hash, JobID string
+	Version           int64
+}
+
+func (k DedupKey) Validate() error {
+	if (k.Kind != "U" && k.Kind != "K") || strings.TrimSpace(k.Hash) == "" || strings.TrimSpace(k.JobID) == "" {
+		return errors.New("invalid dedup key")
+	}
+	return nil
+}
+
+func validateURL(raw *string) error {
+	if raw == nil {
+		return nil
+	}
+	u, err := url.Parse(*raw)
+	if err != nil {
+		return fmt.Errorf("parse job URL: %w", err)
+	}
+	if u.Scheme != "https" || u.Hostname() == "" {
+		return errors.New("job URL must be absolute HTTPS")
+	}
+	return nil
+}
+
+func (p Posting) Validate() error {
+	if strings.TrimSpace(p.ExternalID) == "" {
+		return errors.New("missing external ID")
+	}
+	if err := validateURL(p.ListingURL); err != nil {
+		return fmt.Errorf("listing: %w", err)
+	}
+	return validateURL(p.ApplyURL)
+}
+
+func (s Salary) Validate() error {
+	if s.SalaryPeriod != nil {
+		switch *s.SalaryPeriod {
+		case Hourly, Daily, Weekly, Monthly, Yearly:
+		default:
+			return errors.New("invalid salary period")
+		}
+	}
+	var minValue *big.Rat
+	for _, raw := range []*string{s.SalaryMin, s.SalaryMax} {
+		if raw == nil {
+			continue
+		}
+		if strings.Trim(*raw, "0123456789.") != "" {
+			return errors.New("expected nonnegative decimal salary")
+		}
+		value, ok := new(big.Rat).SetString(*raw)
+		if !ok {
+			return errors.New("invalid decimal salary")
+		}
+		if minValue != nil && value.Cmp(minValue) < 0 {
+			return errors.New("salary maximum below minimum")
+		}
+		minValue = value
+	}
+	return nil
+}
+
+func (j Job) Validate() error {
+	for _, id := range []string{j.JobID, j.ExternalID, j.SourceID, j.CompanyID, j.ContentHash} {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("missing job identity or hash")
+		}
+	}
+	for _, id := range []*string{j.RepostOf, j.PossibleDuplicateOf} {
+		if id != nil && strings.TrimSpace(*id) == "" {
+			return errors.New("empty related job ID")
+		}
+	}
+	if j.FirstObservedAt.IsZero() || j.LastObservedAt.Before(j.FirstObservedAt) || j.LastUpdatedAt.Before(j.FirstObservedAt) {
+		return errors.New("invalid observation or update time")
+	}
+	if j.Status != Active && j.Status != Expired {
+		return errors.New("invalid job status")
+	}
+	if j.Excerpt != nil && len(*j.Excerpt) > 1024 {
+		return errors.New("excerpt exceeds 1 KB")
+	}
+	if j.EmploymentType != nil {
+		switch *j.EmploymentType {
+		case FullTime, PartTime, Contract, Temporary, Internship, Apprenticeship:
+		default:
+			return errors.New("invalid employment type")
+		}
+	}
+	if j.RemotePolicy != nil {
+		switch *j.RemotePolicy {
+		case Remote, Hybrid, Onsite:
+		default:
+			return errors.New("invalid remote policy")
+		}
+	}
+	if j.Seniority != nil {
+		switch *j.Seniority {
+		case Intern, Entry, Junior, Associate, Mid, Senior, Lead, Staff, Principal, Manager, Director, Executive:
+		default:
+			return errors.New("invalid seniority")
+		}
+	}
+	for _, years := range []*float64{j.ExperienceMinYears, j.ExperienceMaxYears} {
+		if years != nil && (*years < 0 || math.IsNaN(*years) || math.IsInf(*years, 0)) {
+			return errors.New("invalid experience")
+		}
+	}
+	if j.ExperienceMinYears != nil && j.ExperienceMaxYears != nil && *j.ExperienceMinYears > *j.ExperienceMaxYears {
+		return errors.New("experience maximum below minimum")
+	}
+	for _, raw := range []*string{j.OriginalApplicationURL, j.CanonicalURL} {
+		if err := validateURL(raw); err != nil {
+			return fmt.Errorf("application: %w", err)
+		}
+	}
+	return j.Salary.Validate()
+}

@@ -85,6 +85,54 @@ func TestGovernorUpgrade(t *testing.T) {
 	}
 }
 
+func TestGovernorRetention(t *testing.T) {
+	ctx := t.Context()
+	db := fresh(t)
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := day
+	s := db.Governor()
+	g, err := rg.New(s, func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "day", Limit: 1000}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := g.Reserve(ctx, "hold", rg.ResourceCost{"requests": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Commit(ctx, r.ID, r.Reserved); err != nil {
+		t.Fatal(err)
+	}
+	counts := func(want [2]int) {
+		t.Helper()
+		for i, query := range []string{"SELECT count(*) FROM resource_reservations", "SELECT count(*) FROM resource_usage_ledger"} {
+			var n int
+			if err := db.handle.QueryRowContext(ctx, query).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n != want[i] {
+				t.Fatalf("%s: got %d rows, want %d", query, n, want[i])
+			}
+		}
+	}
+	for _, tc := range []struct {
+		at            time.Time
+		before, after [2]int
+	}{
+		{day.AddDate(0, 0, 7).Add(time.Hour), [2]int{1, 1}, [2]int{0, 1}},
+		{day.AddDate(0, 13, 0).Add(time.Hour), [2]int{0, 1}, [2]int{0, 0}},
+	} {
+		now = tc.at
+		if err := g.Pause(ctx, "maintenance", "operator"); err != nil {
+			t.Fatal(err)
+		}
+		counts(tc.before)
+		if err := g.Resume(ctx, "operator"); err != nil {
+			t.Fatal(err)
+		}
+		counts(tc.after)
+	}
+}
+
 func TestGovernorLedgerRetention(t *testing.T) {
 	ctx := t.Context()
 	db := fresh(t)
@@ -131,6 +179,7 @@ func TestGovernorLedgerRetention(t *testing.T) {
 	if err := g.ResetClock(ctx, now, "operator", "repair"); err != nil {
 		t.Fatal(err)
 	}
+	now = now.Add(30 * time.Minute)
 	if err := g.Resume(ctx, "operator"); err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,7 @@ IMAGE_TAG ?= $(VERSION)
 IMAGE ?= jobradar42:$(IMAGE_TAG)
 export JOBRADAR_IMAGE_TAG := $(IMAGE_TAG)
 
-.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke audit
+.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke audit k8s-up k8s-down k8s-smoke k8s-lint
 
 init:
 	scripts/bootstrap-tools.sh
@@ -67,3 +67,20 @@ smoke:
 
 audit:
 	govulncheck ./...
+
+k8s-up:
+	scripts/k8s-up.sh
+
+k8s-down:
+	scripts/k8s-down.sh
+
+k8s-smoke:
+	scripts/k8s-smoke.sh
+
+k8s-lint:
+	helm lint --strict infra/kubernetes/helm/jobradar42
+	helm template jobradar42 infra/kubernetes/helm/jobradar42 --set mode=cronjob >/dev/null
+	helm template jobradar42 infra/kubernetes/helm/jobradar42 --set mode=server >/dev/null
+	helm template jobradar42 infra/kubernetes/helm/jobradar42 --set mode=server --set mock.enabled=true >/dev/null
+	helm template jobradar42 infra/kubernetes/helm/jobradar42 --set mode=cronjob --set n8n.enabled=true >/dev/null
+	helm template jobradar42 infra/kubernetes/helm/jobradar42 --set mode=server --set mock.enabled=true --set n8n.enabled=true >/dev/null

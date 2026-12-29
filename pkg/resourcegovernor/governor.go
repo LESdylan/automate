@@ -48,16 +48,33 @@ func (g *Governor) failClosed(ctx context.Context, now time.Time, s State, cause
 	return unreliable(cause)
 }
 
-func (g *Governor) read(ctx context.Context, now time.Time, snapshot *UsageSnapshot) (reading, error) {
+func (s *State) advance(now time.Time, admission bool) error {
+	if now.After(s.LastActedAt) {
+		s.LastActedAt = now
+	} else if admission && s.LastActedAt.Sub(now) > time.Minute {
+		return fmt.Errorf("%w: clock moved backwards", ErrUnreliable)
+	}
+	return nil
+}
+
+func (g *Governor) read(ctx context.Context, at time.Time, snapshot *UsageSnapshot) (reading, error) {
 	for {
 		s, err := g.load(ctx)
 		if err != nil {
 			return reading{}, err
 		}
-		if err := g.SettleExpired(ctx, now); err != nil {
+		if err := s.advance(at, true); err != nil {
+			return reading{}, err
+		}
+		now := s.LastActedAt
+		if err := g.settleExpired(ctx, now); err != nil {
 			return reading{}, g.failClosed(ctx, now, s, err)
 		}
-		ledger, err := g.store.LoadCounters(ctx, periods(now), now)
+		sample := s.Snapshot
+		if snapshot != nil {
+			sample = *snapshot
+		}
+		ledger, err := g.store.LoadCounters(ctx, periods(now), now, g.windowStart(now, sample))
 		if err != nil {
 			return reading{}, g.failClosed(ctx, now, s, err)
 		}
@@ -79,9 +96,10 @@ func (g *Governor) read(ctx context.Context, now time.Time, snapshot *UsageSnaps
 		}
 		usage, err := g.measure(now, &s, ledger)
 		if err != nil {
+			current.LastActedAt = now
 			return reading{}, g.failClosed(ctx, now, current, err)
 		}
-		if snapshot != nil || s.Mode != current.Mode || s.Reason != current.Reason || s.MarginSince != current.MarginSince || s.Pause != current.Pause {
+		if snapshot != nil || !s.LastActedAt.Equal(current.LastActedAt) || s.Mode != current.Mode || s.Reason != current.Reason || s.MarginSince != current.MarginSince || s.Pause != current.Pause {
 			if err := g.store.SaveState(ctx, s); err != nil {
 				if g.stale(ctx, s.Version, err) {
 					continue
@@ -133,10 +151,14 @@ func (g *Governor) Pause(ctx context.Context, reason, actor string) error {
 		if err != nil {
 			return err
 		}
-		if s.Pause.Manual {
+		now := g.clock().UTC()
+		if s.Pause.Manual && !now.After(s.LastActedAt) {
 			return nil
 		}
-		s.Pause = PauseState{Paused: true, Manual: true, Actor: actor, Reason: reason, ChangedAt: g.clock().UTC()}
+		_ = s.advance(now, false)
+		if !s.Pause.Manual {
+			s.Pause = PauseState{Paused: true, Manual: true, Actor: actor, Reason: reason, ChangedAt: s.LastActedAt}
+		}
 		if err := g.store.SaveState(ctx, s); err != nil {
 			if g.stale(ctx, s.Version, err) {
 				continue
@@ -164,7 +186,7 @@ func (g *Governor) Resume(ctx context.Context, actor string) error {
 		if !s.Pause.Manual {
 			return nil
 		}
-		s.Pause = PauseState{Actor: actor, ChangedAt: now, Reason: "resumed"}
+		s.Pause = PauseState{Actor: actor, ChangedAt: s.LastActedAt, Reason: "resumed"}
 		if err := g.store.SaveState(ctx, s); err != nil {
 			if g.stale(ctx, s.Version, err) {
 				continue
@@ -220,7 +242,7 @@ func (g *Governor) Evaluate(ctx context.Context, cost ResourceCost) (Decision, e
 	if err != nil {
 		return Decision{Mode: Paused, Reason: err.Error()}, err
 	}
-	_, err = g.admit(now, view, cost, false)
+	_, err = g.admit(view.state.LastActedAt, view, cost, false)
 	if err != nil {
 		d := Decision{Mode: view.usage.Mode, Reason: err.Error()}
 		if errors.Is(err, ErrInvalid) {
@@ -259,6 +281,7 @@ func (g *Governor) reserve(ctx context.Context, id string, cost ResourceCost, em
 		if err != nil {
 			return Reservation{}, err
 		}
+		now = view.state.LastActedAt
 		stored, err := g.store.Get(ctx, id)
 		if err == nil {
 			return replay(stored, cost, emergency)

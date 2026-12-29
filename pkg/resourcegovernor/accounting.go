@@ -36,6 +36,9 @@ func add(a, b int64) (int64, error) {
 }
 
 func (c Counters) Adjust(reserved, actual ResourceCost) (Counters, error) {
+	if c.Version <= 0 {
+		return Counters{}, fmt.Errorf("%w: missing reservation counters", ErrUnreliable)
+	}
 	next := Counters{Version: c.Version, Claimed: ResourceCost{}, Used: ResourceCost{}}
 	maps.Copy(next.Claimed, c.Claimed)
 	maps.Copy(next.Used, c.Used)
@@ -158,7 +161,7 @@ func (g *Governor) measure(now time.Time, s *State, l Ledger) (UsageReport, erro
 		u.Used[name], u.Claimed[name], u.Limits[name] = used, claimed, limit.Limit
 		effective := used
 		if provider, ok := snapshot.Actual[name]; ok {
-			overlap, err := add(provider, l.Recent[name])
+			overlap, err := add(provider, l.Overlap[name])
 			if err != nil {
 				return u, err
 			}

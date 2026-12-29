@@ -77,12 +77,14 @@ type PauseState struct {
 }
 
 type State struct {
-	Version     int64
-	Mode        OperatingMode
-	Reason      string
-	MarginSince time.Time
-	Pause       PauseState
-	Snapshot    UsageSnapshot
+	OpenedPeriods map[string]bool
+	LastActedAt   time.Time
+	Version       int64
+	Mode          OperatingMode
+	Reason        string
+	MarginSince   time.Time
+	Pause         PauseState
+	Snapshot      UsageSnapshot
 }
 
 type Counters struct {
@@ -91,9 +93,11 @@ type Counters struct {
 }
 
 type Ledger struct {
-	Periods  map[string]Counters
-	Recent   ResourceCost
-	Observed time.Duration
+	start, now time.Time
+	Overlap    ResourceCost
+	Periods    map[string]Counters
+	Recent     ResourceCost
+	Observed   time.Duration
 }
 
 type Claim struct {
@@ -105,7 +109,7 @@ type Claim struct {
 type Store interface {
 	LoadState(ctx context.Context) (State, error)
 	SaveState(ctx context.Context, state State) error
-	LoadCounters(ctx context.Context, periods []string, now time.Time) (Ledger, error)
+	LoadCounters(ctx context.Context, periods []string, now time.Time, start ...time.Time) (Ledger, error)
 	Create(ctx context.Context, r Reservation, claims []Claim, state State) (Reservation, error)
 	Transition(ctx context.Context, before, after Reservation, state State) error
 	Get(ctx context.Context, id string) (Reservation, error)

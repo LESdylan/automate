@@ -255,7 +255,7 @@ func TestSnapshotAge(t *testing.T) {
 
 type unreadable struct{ rg.Store }
 
-func (s unreadable) LoadCounters(context.Context, []string, time.Time) (rg.Ledger, error) {
+func (s unreadable) LoadCounters(context.Context, []string, time.Time, ...time.Time) (rg.Ledger, error) {
 	return rg.Ledger{}, errors.New("read failure")
 }
 
@@ -617,8 +617,8 @@ type inconsistent struct {
 	fault string
 }
 
-func (s inconsistent) LoadCounters(ctx context.Context, keys []string, now time.Time) (rg.Ledger, error) {
-	ledger, err := s.Store.LoadCounters(ctx, keys, now)
+func (s inconsistent) LoadCounters(ctx context.Context, keys []string, now time.Time, start ...time.Time) (rg.Ledger, error) {
+	ledger, err := s.Store.LoadCounters(ctx, keys, now, start...)
 	if err != nil {
 		return rg.Ledger{}, err
 	}

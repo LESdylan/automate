@@ -46,23 +46,23 @@ func (p StaticUsageProvider) Usage(ctx context.Context) (rg.UsageSnapshot, error
 
 type Notifier struct {
 	mu       sync.Mutex
-	messages []string
+	messages []app.Message
 	Err      error
 }
 
-func (n *Notifier) Send(ctx context.Context, message string) error {
+func (n *Notifier) Send(ctx context.Context, m app.Message) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	n.messages = append(n.messages, message)
+	n.messages = append(n.messages, m)
 	if n.Err != nil {
 		return fmt.Errorf("send: %w", n.Err)
 	}
 	return nil
 }
-func (n *Notifier) Messages() []string {
+func (n *Notifier) Messages() []app.Message {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return slices.Clone(n.messages)

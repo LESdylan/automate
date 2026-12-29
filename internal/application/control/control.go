@@ -18,6 +18,7 @@ type Deps struct {
 	Governor   app.Governor
 	Store      app.StateStore
 	Notifier   app.Notifier
+	ChatID     int64
 	NoticeCost rg.ResourceCost
 }
 
@@ -190,7 +191,7 @@ func (c *Control) notify(ctx context.Context, e events.Envelope, message string)
 	if err := g.MarkStarted(ctx, id); err != nil {
 		return fmt.Errorf("start notice: %w", err)
 	}
-	_ = c.deps.Notifier.Send(ctx, message)
+	_ = c.deps.Notifier.Send(ctx, app.Message{ChatID: c.deps.ChatID, Text: message})
 	if err := g.Commit(ctx, id, c.deps.NoticeCost); err != nil {
 		return fmt.Errorf("commit notice: %w", err)
 	}

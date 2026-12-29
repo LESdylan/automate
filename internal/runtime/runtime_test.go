@@ -11,7 +11,35 @@ import (
 	app "github.com/univers42/jobRadar42/internal/application"
 	"github.com/univers42/jobRadar42/internal/application/tick"
 	"github.com/univers42/jobRadar42/internal/config"
+	"github.com/univers42/jobRadar42/internal/domain/events"
 )
+
+func TestAdminNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed []int64
+		want    int64
+	}{
+		{name: "configured", allowed: []int64{42, 7}, want: 42},
+		{name: "no allowlist"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := config.Default()
+			c.Telegram.AllowedUserIDs = tc.allowed
+			r, err := New(c, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Control.Pause(t.Context(), "maintenance", "admin"); err != nil {
+				t.Fatal(err)
+			}
+			messages := r.notifier.Messages()
+			if len(messages) != 1 || messages[0].ChatID != tc.want || messages[0].Text != string(events.SystemPaused)+": maintenance" {
+				t.Fatal(messages)
+			}
+		})
+	}
+}
 
 func TestSteps(t *testing.T) {
 	for _, paused := range []bool{false, true} {

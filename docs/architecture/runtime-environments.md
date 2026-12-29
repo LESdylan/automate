@@ -61,12 +61,12 @@ The Helm chart installs one namespace with either a CronJob or a Deployment, sel
 | Namespace | Isolates the release and its quota | One namespace per release |
 | ServiceAccount | Identity for the pods | Minimal RBAC, no cluster-wide permissions, no cloud credentials |
 | ConfigMap | Holds the JSON configuration | Lexicons, tiers, weights, host allowlist; no secret material |
-| Secret references | Telegram bot token, and the n8n key when n8n is enabled | Referenced by name, created outside the chart, never templated from values |
+| Secret references | Telegram bot token, the PostgreSQL DSN with `driver: postgres`, and the n8n key when n8n is enabled | Referenced by name, created outside the chart, never templated from values |
 | CronJob (`mode: cronjob`) | Runs `cmd/jobradar tick` once per minute | Settings in the table below |
 | Deployment (`mode: server`) | Runs `cmd/jobradar serve` with the internal ticker | One replica, strategy `Recreate`, readiness and liveness probes on the local HTTP endpoint |
-| Service | Stable in-cluster address for the API | ClusterIP only, no LoadBalancer and no Ingress |
-| PersistentVolumeClaim | Holds the SQLite file | ReadWriteOnce, default storage class, mounted by the single writer |
-| NetworkPolicy | Restricts traffic | Egress to DNS, to any IPv4 address on TCP 443 when `httpsEgress` is on, and to the mock; ingress to the service port from pods labelled `jobradar42/access=allowed` |
+| Service | Stable in-cluster address for the API, and for metrics when enabled | ClusterIP only, no LoadBalancer and no Ingress |
+| PersistentVolumeClaim | Holds the SQLite file | ReadWriteOnce, default storage class, mounted by the single writer; not created with `driver: postgres` |
+| NetworkPolicy | Restricts traffic | Egress to DNS, to any IPv4 address on TCP 443 when `httpsEgress` is on, to the mock, and to the configured PostgreSQL and AI peers when those options are on; ingress to the service port, and to the metrics port when enabled, from pods labelled `jobradar42/access=allowed` |
 | ResourceQuota | Caps namespace totals | Requests and limits for CPU and memory, object counts, one replica |
 | LimitRange | Supplies defaults | Default requests and limits for any container that omits them |
 | n8n component | Optional automation client | `n8n.enabled` is false by default |
@@ -92,7 +92,7 @@ Never deployed automatically:
 - Managed clusters, including EKS, and any paid cluster.
 - Unbounded autoscaling of pods or of database capacity.
 - Paid cloud storage classes.
-- PostgreSQL and Ollama, which the chart does not wire; they are available in Compose only. Redis is not built.
+- PostgreSQL and Ollama. The chart connects to [instances that already run](../runbooks/kubernetes.md#optional-features); only Compose starts them. Redis is not built.
 - n8n, which is an optional component and off by default.
 
 Local access uses `kubectl port-forward` to the pod or the ClusterIP Service, which binds to `127.0.0.1` on the operator workstation. Integration tests run on kind with `kind create cluster` and `kind delete cluster`; kind ships the default CNI kindnetd, and `disableDefaultCNI: true` allows a CNI such as Calico ([kind configuration](https://kind.sigs.k8s.io/docs/user/configuration/)). NetworkPolicy enforcement by the default CNI is an Unverified assumption, so the enforcement test runs on a CNI that documents enforcement. When the optional n8n component is enabled it runs as one replica with persistent storage, explicit resource limits, credentials in a Secret and an editor reachable only through port-forward; distributed queue mode is not enabled.

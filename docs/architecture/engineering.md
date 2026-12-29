@@ -312,7 +312,7 @@ Cost of the observability itself:
 
 Health summaries reach the candidate through Telegram: `/health` reports mode, last tick, lease holder and backlogs; `/stats` reports the daily counters; `/budget` reports per-resource `used`, `claimed`, `limit`, `cutoff` and the forecast. These reads reuse items the tick already touched, so monitoring cannot become an unbounded workload.
 
-Local Prometheus-compatible [metrics](metrics.md) exist for `serve`, off by default. They add no hosted service. The Helm chart does not configure them.
+Local Prometheus-compatible [metrics](metrics.md) exist for `serve`, off by default. They add no hosted service. The Helm chart exposes them in `mode: server` only, to pods carrying the access label (see the [Kubernetes runbook](../runbooks/kubernetes.md)).
 
 **Open assumptions**
 

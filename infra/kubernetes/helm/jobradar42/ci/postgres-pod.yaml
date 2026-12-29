@@ -1,0 +1,13 @@
+mode: server
+config:
+  storage:
+    driver: postgres
+    dsn_env: JOBRADAR_POSTGRES_DSN
+postgres:
+  secretName: jobradar-postgres
+  secretKey: dsn
+  egress:
+    podLabels:
+      app: postgres
+    namespaceLabels:
+      kubernetes.io/metadata.name: databases

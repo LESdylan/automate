@@ -134,7 +134,7 @@ The zero-cost AWS profile neither exposes nor ships metrics anywhere.
 | Where do cost alerts come from? | AWS Budgets, whose monitoring and notifications are free of charge ([AWS Budgets pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/)), not from this package |
 | What still bounds consumption on AWS? | The governor and the log summary. The compute ceiling is unchanged: 15 s x 0.25 GB = 3.75 GB-s per tick, 44,640 x 3.75 = 167,400 GB-s per 31-day month against 400,000 GB-s ([Lambda pricing](https://aws.amazon.com/lambda/pricing/)) |
 
-In Compose the endpoint is scraped on loopback. The Helm chart does not wire metrics: its schema rejects `config.metrics`. No public interface is added for metrics and no scraper is deployed. Scraping is optional; the runtime behaves identically when nobody scrapes.
+In Compose the endpoint is scraped on loopback. The Helm chart wires metrics in `mode: server` when `config.metrics.enabled` is true; see [Container binding](#container-binding). No public interface is added for metrics and no scraper is deployed. Scraping is optional; the runtime behaves identically when nobody scrapes.
 
 ## Runtime wiring
 
@@ -231,6 +231,12 @@ The default listener is loopback and is never public. `configs/jobradar.ai.json`
 `configs/jobradar.ai-test.json` bind `0.0.0.0:9090` inside the container, and Compose publishes
 `127.0.0.1:${JOBRADAR_AI_METRICS_PORT:-9090}` only. The automation API keeps its bearer token; the
 scrape has none, which is why the two listeners are separate.
+
+The Helm chart sets `metrics.listen` to `0.0.0.0:9090` when metrics are enabled without an address, and
+its schema rejects a loopback address, which no Service can reach. It adds a container port, a port on
+the ClusterIP Service and a NetworkPolicy ingress rule for pods labelled `jobradar42/access=allowed`.
+`mode: cronjob` with metrics enabled fails the render. See the
+[Kubernetes runbook](../runbooks/kubernetes.md#metrics).
 
 ## Open assumptions
 

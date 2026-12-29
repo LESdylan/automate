@@ -13,6 +13,12 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: http
       protocol: TCP
+    {{- if include "jobradar42.metricsEnabled" . }}
+    - name: metrics
+      port: {{ include "jobradar42.metricsPort" . }}
+      targetPort: metrics
+      protocol: TCP
+    {{- end }}
   selector:
     {{- include "jobradar42.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: backend

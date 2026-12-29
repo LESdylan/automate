@@ -18,11 +18,23 @@ containers:
           secretKeyRef:
             name: {{ .root.Values.telegram.secretName }}
             key: {{ .root.Values.telegram.secretKey }}
+      {{- if include "jobradar42.postgresEnabled" .root }}
+      - name: {{ .root.Values.config.storage.dsn_env | default "JOBRADAR_POSTGRES_DSN" }}
+        valueFrom:
+          secretKeyRef:
+            name: {{ .root.Values.postgres.secretName }}
+            key: {{ .root.Values.postgres.secretKey }}
+      {{- end }}
     {{- if eq .command "serve" }}
     ports:
       - name: http
         containerPort: {{ .root.Values.service.port }}
         protocol: TCP
+      {{- if include "jobradar42.metricsEnabled" .root }}
+      - name: metrics
+        containerPort: {{ include "jobradar42.metricsPort" .root }}
+        protocol: TCP
+      {{- end }}
     readinessProbe:
       exec:
         command:
@@ -41,17 +53,21 @@ containers:
     securityContext:
       {{- toYaml .root.Values.securityContext | nindent 6 }}
     volumeMounts:
+      {{- if not (include "jobradar42.postgresEnabled" .root) }}
       - name: data
         mountPath: /data
+      {{- end }}
       - name: config
         mountPath: /etc/jobradar
         readOnly: true
       - name: tmp
         mountPath: /tmp
 volumes:
+  {{- if not (include "jobradar42.postgresEnabled" .root) }}
   - name: data
     persistentVolumeClaim:
       claimName: {{ include "jobradar42.fullname" .root }}
+  {{- end }}
   - name: config
     configMap:
       name: {{ include "jobradar42.fullname" .root }}

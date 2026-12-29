@@ -50,6 +50,21 @@ telegram:
   secretName: jobradar-telegram
   secretKey: token
 
+postgres:
+  secretName: ""
+  secretKey: dsn
+  egress:
+    podLabels: {}
+    namespaceLabels: {}
+    cidr: ""
+    port: 5432
+
+ai:
+  egress:
+    podLabels: {}
+    namespaceLabels: {}
+    port: 11434
+
 persistence:
   size: 1Gi
   storageClass: ""

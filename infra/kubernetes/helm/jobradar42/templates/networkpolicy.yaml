@@ -36,6 +36,15 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.service.port }}
+    {{- if include "jobradar42.metricsEnabled" . }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{ .Values.networkPolicy.ingressLabelKey }}: {{ .Values.networkPolicy.ingressLabelValue | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ include "jobradar42.metricsPort" . }}
+    {{- end }}
   egress:
     - to:
         - namespaceSelector:
@@ -66,5 +75,25 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.mock.port }}
+    {{- end }}
+    {{- if include "jobradar42.postgresEnabled" . }}
+    - to:
+        {{- if .Values.postgres.egress.podLabels }}
+        {{- include "jobradar42.podPeer" .Values.postgres.egress | nindent 8 }}
+        {{- end }}
+        {{- with .Values.postgres.egress.cidr }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.postgres.egress.port }}
+    {{- end }}
+    {{- if include "jobradar42.aiEnabled" . }}
+    - to:
+        {{- include "jobradar42.podPeer" .Values.ai.egress | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.ai.egress.port }}
     {{- end }}
 {{- end }}

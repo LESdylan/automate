@@ -19,7 +19,7 @@ IMAGE_TAG ?= $(VERSION)
 IMAGE ?= jobradar42:$(IMAGE_TAG)
 export JOBRADAR_IMAGE_TAG := $(IMAGE_TAG)
 
-.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke audit infra-fmt infra-validate infra-policy
+.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke e2e audit infra-fmt infra-validate infra-policy
 
 init:
 	scripts/bootstrap-tools.sh
@@ -64,6 +64,9 @@ dev-down:
 
 smoke:
 	scripts/smoke-compose.sh
+
+e2e:
+	scripts/e2e-compose.sh
 
 audit:
 	govulncheck ./...

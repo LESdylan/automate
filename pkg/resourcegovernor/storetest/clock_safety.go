@@ -95,16 +95,18 @@ func clockSafety(t *testing.T, fresh func(*testing.T) Storage) {
 			expect(t, f.call(ctx, op), want)
 			f.now = correct
 			expect(t, f.ResetClock(ctx, correct, "operator", "repair"), nil)
+			expect(t, f.Resume(ctx, "operator"), rg.ErrPaused)
+			f.now = correct.Add(30 * time.Minute)
 			expect(t, f.Resume(ctx, "operator"), nil)
 			after, err := f.GetUsage(ctx)
 			expect(t, err, nil)
 			if after.Effective["a"] < before.Effective["a"]+3 || after.Used["a"] != 5 {
 				t.Errorf("usage before %+v after %+v", before, after)
 			}
-			f.now = correct.Add(29 * time.Minute)
+			f.now = correct.Add(59 * time.Minute)
 			mode, err := f.GetOperatingMode(ctx)
 			expect(t, err, nil)
-			if mode != rg.Optimized {
+			if mode != rg.Critical {
 				t.Errorf("early recovery to %s", mode)
 			}
 			state, err := s.LoadState(ctx)
@@ -175,6 +177,7 @@ func clockSafety(t *testing.T, fresh func(*testing.T) Storage) {
 		expect(t, err, nil)
 		expect(t, f.SettleExpired(ctx, f.now.AddDate(0, 0, 400)), nil)
 		expect(t, f.ResetClock(ctx, f.now, "operator", "repair"), nil)
+		f.now = f.now.Add(30 * time.Minute)
 		expect(t, f.Resume(ctx, "operator"), nil)
 		expect(t, f.Commit(ctx, "open", rg.ResourceCost{"a": 5}), rg.ErrConflict)
 		r, err := s.Get(ctx, "open")
@@ -247,6 +250,64 @@ func clockSafety(t *testing.T, fresh func(*testing.T) Storage) {
 		older := f.snapshot()
 		older.SampledAt = correct.Add(-time.Minute)
 		expect(t, f.Reconcile(ctx, older), rg.ErrConflict)
+	})
+	t.Run("reset restores the whole recovery hold", func(t *testing.T) {
+		ctx, s := t.Context(), fresh(t)
+		f := seedClock(t, s, rg.Policy{})
+		correct := f.now
+		expect(t, f.Release(ctx, "open"), nil)
+		high := f.snapshot()
+		high.Forecast = rg.ResourceCost{"a": 9500}
+		expect(t, f.Reconcile(ctx, high), nil)
+		low := f.snapshot()
+		low.Forecast = rg.ResourceCost{"a": 0}
+		expect(t, f.Reconcile(ctx, low), nil)
+		mode, err := f.GetOperatingMode(ctx)
+		expect(t, err, nil)
+		if mode != rg.Paused {
+			t.Fatal(mode)
+		}
+		f.now = correct.AddDate(0, 0, 400)
+		expect(t, f.call(ctx, "read"), nil)
+		f.now = f.now.Add(40 * time.Minute)
+		expect(t, f.call(ctx, "read"), nil)
+		mode, err = f.GetOperatingMode(ctx)
+		expect(t, err, nil)
+		if mode != rg.Restricted {
+			t.Fatal(mode)
+		}
+		f.now = correct
+		expect(t, f.ResetClock(ctx, correct, "operator", "repair"), nil)
+		state, err := s.LoadState(ctx)
+		expect(t, err, nil)
+		if state.Mode != rg.Paused || !state.MarginSince.Equal(correct) || state.LastRecovery != (rg.Recovery{}) {
+			t.Fatal(state)
+		}
+		expect(t, f.Resume(ctx, "operator"), rg.ErrPaused)
+		for _, step := range []struct {
+			at   time.Duration
+			want rg.OperatingMode
+		}{
+			{29 * time.Minute, rg.Paused},
+			{30 * time.Minute, rg.Critical},
+			{59 * time.Minute, rg.Critical},
+			{60 * time.Minute, rg.Restricted},
+			{89 * time.Minute, rg.Restricted},
+			{90 * time.Minute, rg.Optimized},
+			{119 * time.Minute, rg.Optimized},
+			{120 * time.Minute, rg.Normal},
+		} {
+			f.now = correct.Add(step.at)
+			expect(t, f.call(ctx, "read"), nil)
+			state, err := s.LoadState(ctx)
+			expect(t, err, nil)
+			if state.Mode != step.want {
+				t.Fatalf("after %v got %s, want %s", step.at, state.Mode, step.want)
+			}
+			if step.at == 30*time.Minute {
+				expect(t, f.Resume(ctx, "operator"), nil)
+			}
+		}
 	})
 }
 

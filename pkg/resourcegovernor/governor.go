@@ -10,9 +10,10 @@ import (
 )
 
 type reading struct {
-	state  State
-	ledger Ledger
-	usage  UsageReport
+	state        State
+	ledger       Ledger
+	usage        UsageReport
+	firstVersion int64
 }
 
 func unreliable(err error) error {
@@ -70,14 +71,17 @@ func (s *State) advance(now time.Time) {
 	s.LastActedAt = now
 }
 
-func (g *Governor) read(ctx context.Context, at time.Time, snapshot *UsageSnapshot) (reading, error) {
+func (g *Governor) read(ctx context.Context, at time.Time, snapshot *UsageSnapshot, carried *int64) (reading, error) {
 	var firstVersion int64
+	if carried != nil {
+		firstVersion = *carried
+	}
 	for attempt := 0; ; attempt++ {
 		s, err := g.load(ctx)
 		if err != nil {
 			return reading{}, err
 		}
-		if attempt == 0 {
+		if attempt == 0 && carried == nil {
 			firstVersion = s.Version
 		}
 		s.skipMaintenance = s.Version != firstVersion
@@ -137,12 +141,12 @@ func (g *Governor) read(ctx context.Context, at time.Time, snapshot *UsageSnapsh
 			s.Version++
 			s.skipMaintenance = true
 		}
-		return reading{state: s, ledger: ledger, usage: usage}, nil
+		return reading{state: s, ledger: ledger, usage: usage, firstVersion: firstVersion}, nil
 	}
 }
 
 func (g *Governor) GetUsage(ctx context.Context) (UsageReport, error) {
-	view, err := g.read(ctx, g.clock().UTC(), nil)
+	view, err := g.read(ctx, g.clock().UTC(), nil, nil)
 	if err != nil {
 		return UsageReport{Mode: Paused, Reason: err.Error()}, err
 	}
@@ -155,7 +159,7 @@ func (g *Governor) GetOperatingMode(ctx context.Context) (OperatingMode, error) 
 }
 
 func (g *Governor) Reconcile(ctx context.Context, snapshot UsageSnapshot) error {
-	_, err := g.read(ctx, g.clock().UTC(), &snapshot)
+	_, err := g.read(ctx, g.clock().UTC(), &snapshot, nil)
 	return err
 }
 
@@ -178,17 +182,9 @@ func (g *Governor) ResetClock(ctx context.Context, now time.Time, actor, reason 
 	if err != nil {
 		return err
 	}
-	if s.LastRecovery.At.After(now) {
-		if rank(s.LastRecovery.From) > rank(s.Mode) {
-			s.Mode, s.Reason = s.LastRecovery.From, "clock reset"
-			s.MarginSince = time.Time{}
-		}
-		s.LastRecovery = Recovery{}
-	}
-	if s.MarginSince.After(now) {
-		s.MarginSince = time.Time{}
-	}
 	s.LastActedAt = now.UTC()
+	s.Mode, s.Reason, s.MarginSince = Paused, "clock reset", s.LastActedAt
+	s.LastRecovery = Recovery{}
 	s.resetClock = true
 	s.Pause = PauseState{Paused: true, Manual: true, Actor: actor, Reason: reason, ChangedAt: s.LastActedAt}
 	if err := g.store.SaveState(ctx, s); err != nil {
@@ -231,7 +227,7 @@ func (g *Governor) Resume(ctx context.Context, actor string) error {
 	}
 	for {
 		now := g.clock().UTC()
-		view, err := g.read(ctx, now, nil)
+		view, err := g.read(ctx, now, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -294,7 +290,7 @@ func (g *Governor) Evaluate(ctx context.Context, cost ResourceCost) (Decision, e
 		return Decision{}, err
 	}
 	now := g.clock().UTC()
-	view, err := g.read(ctx, now, nil)
+	view, err := g.read(ctx, now, nil, nil)
 	if err != nil {
 		return Decision{Mode: Paused, Reason: err.Error()}, err
 	}
@@ -331,15 +327,20 @@ func (g *Governor) reserve(ctx context.Context, id string, cost ResourceCost, em
 	if err := g.validateRequest(cost); err != nil {
 		return Reservation{}, err
 	}
+	var carried *int64
 	for {
 		now := g.clock().UTC()
-		view, err := g.read(ctx, now, nil)
+		view, err := g.read(ctx, now, nil, carried)
 		if err != nil {
 			return Reservation{}, err
 		}
+		carried = &view.firstVersion
 		now = view.state.LastActedAt
 		stored, err := g.store.Get(ctx, id)
 		if err == nil {
+			if stored.RetentionExpired(now) {
+				return Reservation{}, fmt.Errorf("%w: reservation %s retention expired", ErrConflict, id)
+			}
 			return replay(stored, cost, emergency)
 		}
 		if !errors.Is(err, ErrNotFound) {

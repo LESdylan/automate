@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -114,6 +115,36 @@ func RunStorage(t *testing.T, fresh func(*testing.T) Storage) {
 			expect(t, err, rg.ErrUnreliable)
 		})
 	}
+	t.Run("settlement continues past a failure", func(t *testing.T) {
+		ctx, s := t.Context(), fresh(t)
+		day := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+		now := day
+		g, err := rg.New(s, func() time.Time { return now }, rg.Policy{ReservationTTL: 48 * time.Hour, Limits: []rg.Limit{{Resource: "a", Period: "month", Limit: 1000}}})
+		expect(t, err, nil)
+		cost := rg.ResourceCost{"a": 1}
+		first, err := g.Reserve(ctx, "first", cost)
+		expect(t, err, nil)
+		now = day.AddDate(0, 0, 1)
+		for _, id := range []string{"second", "third"} {
+			_, err := g.Reserve(ctx, id, cost)
+			expect(t, err, nil)
+		}
+		now = day.AddDate(0, 0, 4)
+		expect(t, s.DropCounter(ctx, first.Periods[1]), nil)
+		expect(t, g.SettleExpired(ctx, now), rg.ErrUnreliable)
+		stored, err := s.Get(ctx, first.ID)
+		expect(t, err, nil)
+		if stored.State != rg.Open {
+			t.Fatal(stored)
+		}
+		for _, id := range []string{"second", "third"} {
+			r, err := s.Get(ctx, id)
+			expect(t, err, nil)
+			if r.State != rg.Settled || !maps.Equal(r.Actual, cost) {
+				t.Fatal(r)
+			}
+		}
+	})
 	for _, n := range []int{1, 3000} {
 		t.Run(fmt.Sprintf("%d commits", n), func(t *testing.T) {
 			ctx, s := t.Context(), fresh(t)

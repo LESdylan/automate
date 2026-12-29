@@ -48,6 +48,8 @@ func clockReset(t *testing.T, newStore func(*testing.T) rg.Store) {
 			expect(t, s.SaveState(ctx, before), rg.ErrConflict)
 			_, err = g.Reserve(ctx, "new", cost)
 			expect(t, err, rg.ErrPaused)
+			expect(t, g.Resume(ctx, "operator"), rg.ErrPaused)
+			now = correct.Add(30 * time.Minute)
 			expect(t, g.Resume(ctx, "operator"), nil)
 			next, err := g.Reserve(ctx, "new", rg.ResourceCost{"a": 3})
 			expect(t, err, nil)
@@ -109,6 +111,7 @@ func retainedPeriods(t *testing.T, newStore func(*testing.T) rg.Store) {
 		}
 		now = start.AddDate(0, 0, 1)
 		expect(t, g.ResetClock(ctx, now, "operator", "repair"), nil)
+		now = now.Add(30 * time.Minute)
 		expect(t, g.Resume(ctx, "operator"), nil)
 		u, err := g.GetUsage(ctx)
 		expect(t, err, nil)

@@ -99,7 +99,7 @@ func safety(t *testing.T, newStore func(*testing.T) rg.Store) {
 			now = now.Add(-2 * time.Second)
 			expect(t, g.MarkStarted(ctx, r.ID), rg.ErrConflict)
 			expect(t, g.ResetClock(ctx, now, "operator", "repair"), nil)
-			expect(t, g.Resume(ctx, "operator"), nil)
+			expect(t, g.Resume(ctx, "operator"), rg.ErrPaused)
 			expect(t, g.MarkStarted(ctx, r.ID), rg.ErrConflict)
 			expect(t, g.SettleExpired(ctx, r.ValidUntil), nil)
 			l, err := s.LoadCounters(ctx, r.Periods, r.ValidUntil, r.ValidUntil.Add(-24*time.Hour))
@@ -225,6 +225,30 @@ func safety(t *testing.T, newStore func(*testing.T) rg.Store) {
 			t.Fatal(u)
 		}
 	})
+	for _, emergency := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expired retention replay %t", emergency), func(t *testing.T) {
+			ctx, s := t.Context(), newStore(t)
+			now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+			g, err := rg.New(s, func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "a", Period: "month", Limit: 1000}}})
+			expect(t, err, nil)
+			cost := rg.ResourceCost{"a": 1}
+			r, err := g.Reserve(ctx, "hold", cost)
+			expect(t, err, nil)
+			expect(t, g.Commit(ctx, r.ID, cost), nil)
+			now = now.Add(7 * 24 * time.Hour)
+			stored, err := s.Get(ctx, r.ID)
+			expect(t, err, nil)
+			if stored.State != rg.Committed || stored.SettledAt == nil {
+				t.Fatal(stored)
+			}
+			if emergency {
+				_, err = g.ReserveEmergency(ctx, r.ID, cost)
+			} else {
+				_, err = g.Reserve(ctx, r.ID, cost)
+			}
+			expect(t, err, rg.ErrConflict)
+		})
+	}
 }
 
 func velocity(t *testing.T, newStore func(*testing.T) rg.Store) {

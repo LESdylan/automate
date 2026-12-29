@@ -2,6 +2,7 @@ package resourcegovernor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -46,12 +47,13 @@ func (g *Governor) settleExpired(ctx context.Context, now time.Time, firstVersio
 	if err != nil {
 		return unreliable(err)
 	}
+	var failures []error
 	for _, r := range expired {
 		if err := g.change(ctx, r.ID, Settled, nil, &sweep{now.UTC(), firstVersion}); err != nil {
-			return fmt.Errorf("expire %s: %w", r.ID, err)
+			failures = append(failures, fmt.Errorf("expire %s: %w", r.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func (g *Governor) change(ctx context.Context, id, action string, actual ResourceCost, expiry *sweep) error {

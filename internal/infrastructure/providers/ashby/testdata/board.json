@@ -6,7 +6,9 @@
       "department": "Engineering",
       "team": "Payments",
       "location": "Paris, France",
-      "secondaryLocations": [],
+      "secondaryLocations": [
+        {"location": "Lyon, France", "address": {"postalAddress": {"addressCountry": "FR", "addressLocality": "Lyon", "addressRegion": "Auvergne-Rhone-Alpes"}}}
+      ],
       "address": null,
       "isListed": true,
       "isRemote": false,
@@ -17,7 +19,26 @@
       "publishedAt": "2026-01-15T09:30:00Z",
       "jobUrl": "https://jobs.lumenforge.example/senior-backend-engineer",
       "applyUrl": "https://jobs.lumenforge.example/senior-backend-engineer/apply",
-      "compensation": {"SalaryMin":"60000","SalaryMax":"80000","Currency":"EUR","SalaryPeriod":"yearly"}
+      "compensation": {
+        "compensationTierSummary": "EUR 60K - 80K",
+        "scrapeableCompensationSalarySummary": "EUR 60K - 80K",
+        "summaryComponents": [
+          {"compensationType": "Salary", "currencyCode": "EUR", "interval": "1 YEAR", "minValue": 60000, "maxValue": 80000},
+          {"compensationType": "Bonus", "currencyCode": "EUR", "interval": "1 YEAR", "minValue": null, "maxValue": null},
+          {"compensationType": "EquityPercentage", "currencyCode": "EUR", "interval": "NONE", "minValue": null, "maxValue": null}
+        ],
+        "compensationTiers": [
+          {
+            "id": "tier-1",
+            "title": "Senior",
+            "tierSummary": "EUR 60K - 80K",
+            "additionalInformation": null,
+            "components": [
+              {"id": "component-1", "compensationType": "Salary", "currencyCode": "EUR", "interval": "1 YEAR", "minValue": 60000, "maxValue": 80000, "summary": "EUR 60K - 80K"}
+            ]
+          }
+        ]
+      }
     },
     {
       "title": "Platform Engineer",

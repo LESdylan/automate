@@ -232,11 +232,38 @@ func completeBaseline(cache sources.CacheState) bool {
 }
 
 type wirePosting struct {
-	ID            string          `json:"id"`
-	HostedURL     string          `json:"hostedUrl"`
-	ApplyURL      string          `json:"applyUrl"`
-	WorkplaceType string          `json:"workplaceType"`
-	CreatedAt     json.RawMessage `json:"createdAt"`
+	ID               string          `json:"id"`
+	Text             string          `json:"text"`
+	HostedURL        string          `json:"hostedUrl"`
+	ApplyURL         string          `json:"applyUrl"`
+	WorkplaceType    string          `json:"workplaceType"`
+	DescriptionPlain string          `json:"descriptionPlain"`
+	AdditionalPlain  string          `json:"additionalPlain"`
+	Lists            []wireList      `json:"lists"`
+	Categories       wireCategories  `json:"categories"`
+	Country          string          `json:"country"`
+	SalaryRange      *wireSalary     `json:"salaryRange"`
+	CreatedAt        json.RawMessage `json:"createdAt"`
+}
+
+type wireList struct {
+	Text    string `json:"text"`
+	Content string `json:"content"`
+}
+
+type wireCategories struct {
+	AllLocations []string `json:"allLocations"`
+	Location     string   `json:"location"`
+	Commitment   string   `json:"commitment"`
+	Department   string   `json:"department"`
+	Team         string   `json:"team"`
+}
+
+type wireSalary struct {
+	Currency string       `json:"currency"`
+	Interval string       `json:"interval"`
+	Min      *json.Number `json:"min"`
+	Max      *json.Number `json:"max"`
 }
 
 func decodePage(body []byte) ([]wirePosting, error) {
@@ -255,16 +282,90 @@ func (w wirePosting) posting() (jobs.Posting, error) {
 		return jobs.Posting{}, errors.New("posting has no usable id")
 	}
 	posting := jobs.Posting{
-		ExternalID:    w.ID,
-		ListingURL:    textPtr(w.HostedURL),
-		ApplyURL:      textPtr(w.ApplyURL),
-		WorkplaceType: textPtr(w.WorkplaceType),
+		ExternalID:     w.ID,
+		Title:          textPtr(w.Text),
+		ListingURL:     textPtr(w.HostedURL),
+		ApplyURL:       textPtr(w.ApplyURL),
+		Description:    w.description(),
+		Locations:      w.locations(),
+		WorkplaceType:  workplacePtr(w.WorkplaceType),
+		EmploymentType: textPtr(w.Categories.Commitment),
+		Department:     departmentPtr(w.Categories),
+		CountryCode:    textPtr(w.Country),
+		Compensation:   w.salary(),
 	}
 	if ms, ok := epochMillis(w.CreatedAt); ok {
 		published := time.UnixMilli(ms).UTC()
 		posting.PublishedAt = &published
 	}
 	return posting, nil
+}
+
+func (w wirePosting) description() *string {
+	parts := []string{w.DescriptionPlain}
+	for _, list := range w.Lists {
+		parts = append(parts, list.Text, list.Content)
+	}
+	parts = append(parts, w.AdditionalPlain)
+	var kept []string
+	for _, part := range parts {
+		if strings.TrimSpace(part) != "" {
+			kept = append(kept, part)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return new(strings.Join(kept, "\n\n"))
+}
+
+func (w wirePosting) locations() *[]string {
+	if len(w.Categories.AllLocations) > 0 {
+		return new(slices.Clone(w.Categories.AllLocations))
+	}
+	if location := textPtr(w.Categories.Location); location != nil {
+		return new([]string{*location})
+	}
+	return nil
+}
+
+func (w wirePosting) salary() json.RawMessage {
+	if w.SalaryRange == nil {
+		return nil
+	}
+	var disclosed jobs.Salary
+	if w.SalaryRange.Min != nil {
+		disclosed.SalaryMin = textPtr(w.SalaryRange.Min.String())
+	}
+	if w.SalaryRange.Max != nil {
+		disclosed.SalaryMax = textPtr(w.SalaryRange.Max.String())
+	}
+	disclosed.Currency = textPtr(w.SalaryRange.Currency)
+	if w.SalaryRange.Interval == "per-year-salary" {
+		disclosed.SalaryPeriod = new(jobs.Yearly)
+	}
+	if disclosed == (jobs.Salary{}) {
+		return nil
+	}
+	raw, err := json.Marshal(disclosed)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func workplacePtr(value string) *string {
+	if strings.EqualFold(strings.TrimSpace(value), "unspecified") {
+		return nil
+	}
+	return textPtr(value)
+}
+
+func departmentPtr(categories wireCategories) *string {
+	if department := textPtr(categories.Department); department != nil {
+		return department
+	}
+	return textPtr(categories.Team)
 }
 
 func textPtr(value string) *string {

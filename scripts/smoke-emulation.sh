@@ -100,7 +100,8 @@ resumed="$(compose exec -T jobradar-aws /jobradar admin status)"
 printf '%s' "$resumed" | grep -q '"Paused":false' || fail "status is still paused: $resumed"
 
 step "7/7 one bounded tick summary reports consumed capacity above zero"
-compose logs --no-color jobradar-aws | grep -Eq '"dynamodb_write_units":[1-9]' || fail "no tick summary reported consumed write units"
-compose logs --no-color jobradar-aws | grep -Eq '"dynamodb_read_units":[1-9]' || fail "no tick summary reported consumed read units"
+logs="$(compose logs --no-color jobradar-aws)"
+grep -Eq '"dynamodb_write_units":[1-9]' <<<"$logs" || fail "no tick summary reported consumed write units"
+grep -Eq '"dynamodb_read_units":[1-9]' <<<"$logs" || fail "no tick summary reported consumed read units"
 
 step "emulation smoke ok"

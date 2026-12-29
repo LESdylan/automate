@@ -49,11 +49,12 @@ func TestFetchMapsDocumentedFields(t *testing.T) {
 			ListingURL:     new("https://jobs.lumenforge.example/senior-backend-engineer"),
 			ApplyURL:       new("https://jobs.lumenforge.example/senior-backend-engineer/apply"),
 			Description:    new("Build payment services in Go. We ask for five years of backend experience."),
-			Locations:      &[]string{"Paris, France"},
+			Locations:      &[]string{"Paris, France", "Lyon, France"},
 			Remote:         new(false),
 			Listed:         new(true),
 			WorkplaceType:  new("Hybrid"),
 			EmploymentType: new("FullTime"),
+			Department:     new("Engineering"),
 			PublishedAt:    &firstPublished,
 			Compensation:   json.RawMessage(`{"SalaryMin":"60000","SalaryMax":"80000","Currency":"EUR","SalaryPeriod":"yearly"}`),
 		},
@@ -68,6 +69,7 @@ func TestFetchMapsDocumentedFields(t *testing.T) {
 			Listed:         new(true),
 			WorkplaceType:  new("Remote"),
 			EmploymentType: new("Contract"),
+			Department:     new("Engineering"),
 			PublishedAt:    &secondPublished,
 		},
 	}
@@ -203,20 +205,127 @@ func TestFetchPublication(t *testing.T) {
 func TestFetchCompensation(t *testing.T) {
 	for _, c := range []struct {
 		name, body string
-		want       json.RawMessage
+		want       jobs.Salary
 	}{
-		{"disclosed", `{"jobs":[{"id":"a","compensation":{"SalaryMin":"60000","Currency":"EUR"}}]}`, json.RawMessage(`{"SalaryMin":"60000","Currency":"EUR"}`)},
-		{"empty object", `{"jobs":[{"id":"a","compensation":{}}]}`, json.RawMessage(`{}`)},
-		{"null", `{"jobs":[{"id":"a","compensation":null}]}`, nil},
-		{"absent", `{"jobs":[{"id":"a"}]}`, nil},
+		{
+			"salary component",
+			`{"jobs":[{"id":"a","compensation":{"summaryComponents":[{"compensationType":"Salary","currencyCode":"EUR","interval":"1 YEAR","minValue":60000,"maxValue":80000}]}}]}`,
+			jobs.Salary{SalaryMin: new("60000"), SalaryMax: new("80000"), Currency: new("EUR"), SalaryPeriod: new(jobs.Yearly)},
+		},
+		{
+			"other interval leaves the period unknown",
+			`{"jobs":[{"id":"a","compensation":{"summaryComponents":[{"compensationType":"Salary","currencyCode":"EUR","interval":"NONE","minValue":60000}]}}]}`,
+			jobs.Salary{SalaryMin: new("60000"), Currency: new("EUR")},
+		},
+		{
+			"bonus commission and equity ignored",
+			`{"jobs":[{"id":"a","compensation":{"summaryComponents":[{"compensationType":"Bonus","currencyCode":"EUR","interval":"1 YEAR","minValue":1000,"maxValue":2000},{"compensationType":"Commission","currencyCode":"EUR","interval":"1 YEAR","minValue":3000},{"compensationType":"EquityPercentage","currencyCode":"EUR","interval":"NONE","minValue":1,"maxValue":2}]}}]}`,
+			jobs.Salary{},
+		},
+		{
+			"salary after other components",
+			`{"jobs":[{"id":"a","compensation":{"summaryComponents":[{"compensationType":"Bonus","currencyCode":"EUR","interval":"1 YEAR","minValue":1000},{"compensationType":"Salary","currencyCode":"USD","interval":"1 YEAR","minValue":90000,"maxValue":120000}]}}]}`,
+			jobs.Salary{SalaryMin: new("90000"), SalaryMax: new("120000"), Currency: new("USD"), SalaryPeriod: new(jobs.Yearly)},
+		},
+		{
+			"max only",
+			`{"jobs":[{"id":"a","compensation":{"summaryComponents":[{"compensationType":"Salary","currencyCode":"EUR","interval":"1 YEAR","maxValue":80000}]}}]}`,
+			jobs.Salary{SalaryMax: new("80000"), Currency: new("EUR"), SalaryPeriod: new(jobs.Yearly)},
+		},
+		{
+			"no numeric bound",
+			`{"jobs":[{"id":"a","compensation":{"summaryComponents":[{"compensationType":"Salary","currencyCode":"EUR","interval":"1 YEAR","minValue":null,"maxValue":null}]}}]}`,
+			jobs.Salary{},
+		},
+		{
+			"no currency",
+			`{"jobs":[{"id":"a","compensation":{"summaryComponents":[{"compensationType":"Salary","interval":"1 YEAR","minValue":60000}]}}]}`,
+			jobs.Salary{},
+		},
+		{
+			"tier components are not read",
+			`{"jobs":[{"id":"a","compensation":{"compensationTiers":[{"components":[{"compensationType":"Salary","currencyCode":"EUR","interval":"1 YEAR","minValue":60000,"maxValue":80000}]}]}}]}`,
+			jobs.Salary{},
+		},
+		{
+			"free text is not read",
+			`{"jobs":[{"id":"a","compensation":{"compensationTierSummary":"EUR 60K - 80K","scrapeableCompensationSalarySummary":"EUR 60K - 80K"}}]}`,
+			jobs.Salary{},
+		},
+		{"empty object", `{"jobs":[{"id":"a","compensation":{}}]}`, jobs.Salary{}},
+		{"null", `{"jobs":[{"id":"a","compensation":null}]}`, jobs.Salary{}},
+		{"absent", `{"jobs":[{"id":"a"}]}`, jobs.Salary{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			postings, _, _ := fetchBody(t, c.body)
 			if len(postings) != 1 {
 				t.Fatalf("postings = %+v, want one", postings)
 			}
-			if !reflect.DeepEqual(postings[0].Compensation, c.want) {
-				t.Errorf("compensation = %s, want %s", postings[0].Compensation, c.want)
+			var got jobs.Salary
+			if len(postings[0].Compensation) > 0 {
+				if err := json.Unmarshal(postings[0].Compensation, &got); err != nil {
+					t.Fatalf("compensation %s does not decode as jobs.Salary: %v", postings[0].Compensation, err)
+				}
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("compensation = %s, want %+v", postings[0].Compensation, c.want)
+			}
+		})
+	}
+}
+
+func TestFetchDepartmentAndLocations(t *testing.T) {
+	for _, c := range []struct {
+		name, body     string
+		wantDepartment *string
+		wantLocations  *[]string
+	}{
+		{
+			"department wins over team",
+			`{"jobs":[{"id":"a","department":"Engineering","team":"Payments"}]}`,
+			new("Engineering"), nil,
+		},
+		{
+			"team fallback",
+			`{"jobs":[{"id":"a","team":"Payments"}]}`,
+			new("Payments"), nil,
+		},
+		{
+			"blank department falls back",
+			`{"jobs":[{"id":"a","department":"  ","team":"Payments"}]}`,
+			new("Payments"), nil,
+		},
+		{
+			"secondary locations appended",
+			`{"jobs":[{"id":"a","location":"Paris, France","secondaryLocations":[{"location":"Lyon, France"},{"location":"Remote"}]}]}`,
+			nil, &[]string{"Paris, France", "Lyon, France", "Remote"},
+		},
+		{
+			"secondary locations without a primary",
+			`{"jobs":[{"id":"a","secondaryLocations":[{"location":"Lyon, France"}]}]}`,
+			nil, &[]string{"Lyon, France"},
+		},
+		{
+			"blank locations dropped",
+			`{"jobs":[{"id":"a","location":"  ","secondaryLocations":[{"location":""},{"location":"Lyon, France"}]}]}`,
+			nil, &[]string{"Lyon, France"},
+		},
+		{
+			"no location evidence",
+			`{"jobs":[{"id":"a","secondaryLocations":[]}]}`,
+			nil, nil,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			postings, _, _ := fetchBody(t, c.body)
+			if len(postings) != 1 {
+				t.Fatalf("postings = %+v, want one", postings)
+			}
+			if !reflect.DeepEqual(postings[0].Department, c.wantDepartment) {
+				t.Errorf("department = %v, want %v", postings[0].Department, c.wantDepartment)
+			}
+			if !reflect.DeepEqual(postings[0].Locations, c.wantLocations) {
+				t.Errorf("locations = %v, want %v", postings[0].Locations, c.wantLocations)
 			}
 		})
 	}

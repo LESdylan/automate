@@ -43,7 +43,7 @@ func evaluateCategory(cfg Config, profile candidates.CandidateProfile, job jobs.
 	if title != "" && profile.Titles != nil {
 		comparable = true
 		for _, accepted := range textSet(*profile.Titles) {
-			if strings.Contains(title, accepted) || strings.Contains(accepted, title) {
+			if titleCovers(accepted, title) {
 				return dimensionResult(Category, candidates.Compatible, 1, fmt.Sprintf("title %q matches accepted title %q", title, accepted))
 			}
 		}
@@ -126,11 +126,13 @@ func evaluateGeography(cfg Config, profile candidates.CandidateProfile, preferen
 	}
 	if hasLocation && hasAcceptedPlaces {
 		for _, city := range cities {
-			if slices.Contains(acceptedLocations, city) || slices.Contains(acceptedCountries, city) {
-				return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("location %s is accepted", city))
+			for _, part := range locationParts(city) {
+				if slices.Contains(acceptedLocations, part) || containsCountry(acceptedCountries, part) {
+					return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("location %s is accepted", part))
+				}
 			}
 		}
-		if country != "" && (slices.Contains(acceptedLocations, country) || slices.Contains(acceptedCountries, country)) {
+		if country != "" && (containsCountry(acceptedLocations, country) || containsCountry(acceptedCountries, country)) {
 			return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("country %s is accepted", country))
 		}
 	}
@@ -145,12 +147,7 @@ func evaluateGeography(cfg Config, profile candidates.CandidateProfile, preferen
 		if len(eligibility) == 0 && len(acceptedCountries) == 0 {
 			return unknown(Geography, cfg, "remote eligibility restrictions without candidate evidence")
 		}
-		for _, region := range restrictions {
-			if slices.Contains(eligibility, region) || slices.Contains(acceptedCountries, region) {
-				return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("remote eligibility region %s is accepted", region))
-			}
-		}
-		return dimensionResult(Geography, candidates.Incompatible, 0, fmt.Sprintf("remote eligibility restricted to %s", strings.Join(restrictions, ", ")))
+		return remoteRestrictionVerdict(cfg, restrictions, acceptedCountries, eligibility)
 	}
 	if job.RemotePolicy != nil && (*job.RemotePolicy == jobs.Onsite || *job.RemotePolicy == jobs.Hybrid) && hasLocation && hasAcceptedPlaces {
 		place := fmt.Sprintf("%s job in %s is outside accepted places", *job.RemotePolicy, strings.Join(locationEvidence(cities, country), ", "))
@@ -210,7 +207,7 @@ func evaluateSkills(cfg Config, profile candidates.CandidateProfile, job jobs.Jo
 	if profile.Skills == nil {
 		return unknown(Skills, cfg, "no candidate skills documented; "+reason), matched, missing
 	}
-	if len(missingRequired) > 0 {
+	if len(required) > 0 && len(matchedRequired) == 0 {
 		return dimensionResult(Skills, candidates.Incompatible, 0, reason), matched, missing
 	}
 	score := float64(2*len(matchedRequired)+len(matchedPreferred)) / float64(2*len(required)+len(preferred))

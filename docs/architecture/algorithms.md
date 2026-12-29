@@ -69,28 +69,136 @@ Unverified assumption — with one request per board, no retries, jitter or back
 
 | Dimension | Evidence and conflict rule | Default weight |
 |---|---|---|
-| Category and title | Compare normalized role families against accepted categories and titles | 0 |
+| Category and title | Compare normalized role families against accepted categories and titles. A confirmed mismatch is a conflict; an absent job title, absent category or absent accepted list stays unknown | 0 |
 | Seniority | Compare explicit levels to accepted levels | 25 |
 | Employment type | Compare explicit contract type to permitted types | 0 |
-| Geography and remote eligibility | Check location alternatives and remote restrictions together. Remote alone cannot establish work eligibility. | 20 |
-| Skills | Compare mandatory skills with documented abilities. Separate preferred skills and unconfirmed gaps. | 30 |
-| Experience | Compare stated minimum years with known experience. A positive gap up to and including two years is always soft. | 15 |
+| Geography and remote eligibility | Match accepted places against the comma-separated parts of each location and the job country by name or code, then check remote eligibility restrictions. Remote alone cannot establish work eligibility | 20 |
+| Skills | Weighted coverage of required and preferred skills. A partial gap lowers the score; only a required list with no matched skill is a conflict | 30 |
+| Experience | Compare stated minimum years with known experience. A positive gap up to and including two years is always soft | 15 |
 | Languages | Compare explicit requirements with documented language evidence | 10 |
 
-3. Reject only a confirmed incompatibility on a configured hard dimension, except for the soft experience gap. That gap can lower the experience score without vetoing the job. A zero-weight dimension can still enforce an explicit hard rule. Reject invalid configurations with negative weights or a nonpositive total.
+3. Reject only a confirmed incompatibility on a configured hard dimension, except for the soft experience gap. That gap can lower the experience score without vetoing the job. A zero-weight dimension can still enforce an explicit hard rule. The default hard dimensions are category, seniority, geography and languages, so a confirmed category or title mismatch rejects even though its weight is 0. Unknown never rejects. Reject invalid configurations with negative weights or a nonpositive total.
 4. Compute `score = 100 × Σ(weight × dimension score) / Σ(weight)`. The defaults sum to `30 + 25 + 20 + 15 + 10 = 100`. Compare the unrounded result in `[0, 100]` to the default threshold of 60. This score measures relevance. List every verdict, matched and missing skills, possible gaps and any hard rejection in the explanation.
 5. Store the result by user, job and input versions. Enqueue only an active, eligible, unsuppressed match at or above threshold with alerts enabled, outside the silent baseline. Deduplicate the intent atomically. Respect ignored jobs and prior deliveries. AI is deferred behind a no-op port.
 6. Drain through the outbox under a per-tick cap and at most one message per second per chat per [Telegram guidance](https://core.telegram.org/bots/faq). Include title, employer, location, remote policy, employment type, score, skills, experience, explanation, gaps, discovery time and validated application link when available. Show only disclosed salary and verified publication time. Conditionally mark the intent in flight before sending. Stamp notification time on confirmed delivery. Retry definite failures within budget. Hold ambiguous sends, including interrupted in-flight attempts, for review.
+
+### Skills coverage
+
+`coverage = (2 × matched required + matched preferred) / (2 × required + preferred)`. Required skills count twice, preferred skills once, and a preferred skill already required is counted once. Negated requirements are ignored. The dimension score is that coverage for every documented profile, not only for a fully matched one.
+
+| Evidence | Verdict | Score |
+|---|---|---|
+| No required and no preferred skill listed | unknown | 0.5 |
+| Candidate skills not documented | unknown | 0.5 |
+| Required list present, none of it matched | incompatible | 0 |
+| Required list present, at least one matched | compatible | coverage |
+| Preferred list only | compatible | coverage |
+
+The explanation keeps the counts, for example `matched 3 of 6 required and 0 of 0 preferred skills`, plus the matched and missing skill names. Worked example with the default weights: 3 of 6 required skills matched gives `coverage = (2 × 3) / (2 × 6) = 0.5` and `30 × 0.5 = 15` points. With seniority compatible (25), geography compatible (20), experience unknown (`15 × 0.5 = 7.5`) and languages unknown (`10 × 0.5 = 5`) the score is `25 + 20 + 15 + 7.5 + 5 = 72.5`, reported as 73, at or above the threshold of 60.
+
+### Places and country equivalence
+
+| Comparison | Rule |
+|---|---|
+| Job location against an accepted location | The accepted location equals one comma-separated part of the job location, case and accents ignored. `Madrid, Spain` yields the parts `madrid` and `spain` |
+| Job location against an accepted country | A part equals the accepted country, or both resolve to the same country code |
+| Job country against an accepted country or location | Equal strings, or both resolve to the same country code. `ES` matches `Spain` |
+| No accepted place matches, policy onsite or hybrid | The existing relocation rules apply unchanged |
+
+Country names and two-letter codes resolve through the country table in `internal/domain/normalize`, which covers `US`, `USA` and `UK`. A place word in neither the country table nor the region table resolves to nothing and stays unknown.
+
+### Remote eligibility restrictions
+
+Normalization records restrictions only for a job whose remote policy is `remote`. Each location string is split on `;` then on `/`. Generic remote words are removed, parentheses, brackets, `|` and `&` act as separators, the remainder is split on `,` and each part is trimmed of spaces and `- – — : ; . ' "`.
+
+| Part left after splitting | Recorded restriction |
+|---|---|
+| `remote`, `fully remote`, `full remote`, `remote first`, `remote-first`, `work from home`, `work from anywhere`, `wfh`, `telecommute`, `anywhere`, `worldwide`, `global`, alone or combined | none |
+| A country name or two-letter code from the country table | its code, for example `ES`, `US`, `GB`, `SG` |
+| A region name from the lexicon region table | its canonical key, for example `eu`, `americas` |
+| Any other place word | the word itself, which the matcher resolves as unknown |
+
+Only words present in the posting's locations are recorded. The country code field, the salary and the description contribute nothing, and an unrecognized word is never silently dropped.
+
+The lexicon holds the region table below. Members are the country codes the country table recognizes; a region lists the members that can be stated with certainty and omits the rest. Unverified assumption — these membership lists are a local convention, not a cited standard.
+
+| Region key | Also recorded as | Member country codes |
+|---|---|---|
+| `emea` | | the 36 `europe` members plus `TR`, `IL`, `AE`, `ZA` |
+| `europe` | | `AT`, `BE`, `BG`, `HR`, `CY`, `CZ`, `DK`, `EE`, `FI`, `FR`, `DE`, `GR`, `HU`, `IE`, `IT`, `LV`, `LT`, `LU`, `MT`, `NL`, `PL`, `PT`, `RO`, `SK`, `SI`, `ES`, `SE`, `GB`, `CH`, `NO`, `IS`, `LI`, `AD`, `MC`, `SM`, `UA` |
+| `eu` | `european union` | `AT`, `BE`, `BG`, `HR`, `CY`, `CZ`, `DK`, `EE`, `FI`, `FR`, `DE`, `GR`, `HU`, `IE`, `IT`, `LV`, `LT`, `LU`, `MT`, `NL`, `PL`, `PT`, `RO`, `SK`, `SI`, `ES`, `SE` (27) |
+| `dach` | | `DE`, `AT`, `CH` |
+| `benelux` | | `BE`, `NL`, `LU` |
+| `nordics` | | `SE`, `NO`, `DK`, `FI`, `IS` |
+| `americas` | `amer` | `US`, `CA`, `MX`, `BR`, `AR`, `CL`, `CO` |
+| `north america` | | `US`, `CA`, `MX` |
+| `latam` | | `MX`, `BR`, `AR`, `CL`, `CO` |
+| `apac` | | `AU`, `NZ`, `JP`, `CN`, `IN`, `SG` |
+
+The matcher resolves a restriction word through the same country and region tables. A region restriction is satisfied by membership or by name; a country restriction is satisfied only by that country, so an eligibility region does not cover a country restriction.
+
+| Restriction | Satisfied when |
+|---|---|
+| Country | An accepted country or a remote eligibility entry names the same country, by name or code |
+| Region | An accepted country is a member, or a remote eligibility entry names the same region, aliases included |
+| Word in neither table | Never satisfied. It makes the verdict unknown unless another restriction is satisfied |
+
+| Remote job evidence | Candidate evidence | Geography |
+|---|---|---|
+| No restriction | No remote eligibility list | compatible, 1 |
+| No restriction | A remote eligibility list | unknown, 0.5 |
+| Restrictions | No accepted country and no eligibility list | unknown, 0.5 |
+| At least one restriction satisfied | any | compatible, 1 |
+| None satisfied, at least one unrecognized word | any | unknown, 0.5 |
+| None satisfied, every word recognized | any | incompatible, 0 |
+
+### Measured replay
+
+Measured locally on 312 real postings replayed after the first round. Candidate: countries `["Spain"]`, locations `["Madrid", "Spain"]`, every remote policy accepted, relocation declined, no remote eligibility list.
+
+| Job locations | Policy | Geography |
+|---|---|---|
+| Remote, Spain | remote | compatible |
+| Remote | remote | compatible |
+| Remote, Worldwide | remote | compatible |
+| Remote, EMEA | remote | compatible |
+| Remote, Europe | remote | compatible |
+| Remote, United States | remote | incompatible |
+| Remote - US; Remote - Canada | remote | incompatible |
+| Remote, Canada; Remote, United States (one string) | remote | incompatible |
+| Remote, United Kingdom | remote | incompatible |
+| Remote, Americas | remote | incompatible |
+| Remote, APAC | remote | incompatible |
+| Remote, United Kingdom; Remote, Spain | remote | compatible |
+| Remote, Narnia | remote | unknown |
+| Madrid, Spain | onsite | compatible |
+| Barcelona, Spain | hybrid | compatible |
+| Paris, France | onsite | incompatible |
+| (none) | (none) | unknown |
+
+End to end through `Evaluate` with the default weights. Candidate: accepted titles `["Backend Developer"]`, accepted levels `["junior", "associate"]`, skills `["Go", "PostgreSQL", "Redis", "Git"]`, countries `["Spain"]`, locations `["Madrid", "Spain"]`.
+
+| Job | Result |
+|---|---|
+| "Associate Backend Engineer", remote without restriction, required skills git, postgresql, redis, security, ai, kubernetes | not rejected, score 73, at least 60 |
+| "Product Support Specialist", remote, no skills, no level | rejected by category |
+| "Backend Engineer", no level, remote restricted to the United States | rejected by geography |
+| "Senior Backend Engineer", remote | rejected by seniority |
 
 | Case | Setup | Expected result |
 |---|---|---|
 | All unknown | No requirements or usable title | All verdicts unknown, score 50, no hard rejection, no alert. |
 | Threshold | Only geography is confirmed compatible, all other dimensions unknown | `20 + 0.5 × 80 = 60`. Eligible for an alert. |
 | Hard conflict | Geography is hard and explicitly incompatible, other weighted dimensions compatible | Reject despite score 80. Report the restriction. |
+| Category conflict | Accepted titles present, job title and category confirmed outside them | Reject by category even though its weight is 0. |
+| Category unknown | No job title or category, or no accepted list | Unknown, no rejection. |
 | Remote ambiguity | Remote role without eligibility countries, candidate requires confirmed eligibility | Geography unknown. No rejection based on silence. |
+| Remote restriction | Remote role restricted to a country the candidate does not accept | Geography incompatible, rejection. A satisfied alternative in the same list wins. |
+| Partial skills | Documented profile matches 3 of 6 required skills | Coverage 0.5, 15 points, no rejection. Matched and missing counts stay in the explanation. |
 | Experience boundary | Hard experience setting, minimum two years then more than two years above the candidate | First gap is soft. Second confirmed gap rejects. |
 | Multilingual | Equivalent configured English, French and Spanish skill and level terms | Same verdicts, score and matched skills. Negated requirements do not count as mandatory. |
 | Missing skill | Explicit required skill absent from an incomplete profile | List the gap as unconfirmed. No confirmed incompatibility. |
+| Comma-separated place | Onsite job in `Madrid, Spain`, accepted locations `Madrid` and `Spain` | Compatible through the part `madrid`. |
 | Hostile text | Description instructs the reader to override scoring | No execution or policy change. Only requirement evidence contributes. |
 | Repeat | Unchanged job and profile, replay delivery intent | Same explanation and score. No second intent. |
 | Invalid configuration | Negative weight or zero total | Reject configuration before evaluating jobs. |
@@ -272,6 +380,9 @@ The [AWS Free plan](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2
 ## Open assumptions
 
 - Unverified assumption — validate EWMA smoothing, daily tier allocations, retry delay, configured fetch and message budgets, tracking-parameter rules, similarity threshold and lexicons against fixtures and workload measurements.
+- Unverified assumption — the region membership lists (`emea`, `europe`, `eu`, `dach`, `benelux`, `nordics`, `americas`, `north america`, `latam`, `apac`) are a local convention restricted to the country codes the country table recognizes. No cited source defines them. `europe` omits the transcontinental `RU` and `TR`; `emea` adds only `TR`, `IL`, `AE`, `ZA` beyond Europe; `americas`, `north america`, `latam` and `apac` list only the members present in the country table. A candidate country outside these lists does not satisfy the region.
+- Unverified assumption — the matcher resolves country and region words through the default tables in `internal/domain/normalize`, because `Evaluate` receives no lexicon. A custom lexicon changes which region names normalization records, not the membership the matcher applies.
+- Unverified assumption — a remote location word that is neither a country nor a region (a city or an unknown name) is recorded as a restriction and resolved as unknown, so a remote job naming only a city is not confirmed compatible for a candidate with no matching accepted place.
 - Unverified assumption — the three-host model, one request per board, scenario D mix, mean 150 KB board and 400 ms fetch latency are planning inputs. Measure retries, pages, body sizes and timeouts.
 - Unverified assumption — verify the legacy versus credit-based AWS account cutoff, regional account eligibility, sharing of Lambda allowances between x86 and Arm and current GB-second prices. No paid price is assumed.
 - Unverified assumption — verify whether secondary-index capacity counts against the DynamoDB allowance, whether monthly outbound transfer has a 100 GB allowance and whether a quota increase is free. Do not rely on a specific new-account concurrency limit.

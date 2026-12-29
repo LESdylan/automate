@@ -214,12 +214,68 @@ func (s sections) preferred(pos int) bool {
 	return out
 }
 
+var lowSeniority = wordSet("intern", "entry", "junior", "associate")
+
+type textSpan struct{ start, end int }
+
+func seniorityRoles(text string, langs map[string]Language) []textSpan {
+	var out []textSpan
+	for _, code := range langCodes(langs) {
+		for _, phrase := range langs[code].SeniorityRoles {
+			kw := Text(phrase)
+			for _, p := range findWord(text, kw) {
+				out = append(out, textSpan{start: p, end: p + len(kw)})
+			}
+		}
+	}
+	return out
+}
+
+func covers(spans []textSpan, m termMatch) bool {
+	for _, s := range spans {
+		if s.start <= m.pos && m.end <= s.end {
+			return true
+		}
+	}
+	return false
+}
+
 func seniority(text string, langs map[string]Language) *jobs.Seniority {
 	matches := findTerms(text, langs, func(l Language) []Terms { return l.Seniority })
 	if len(matches) == 0 {
 		return nil
 	}
-	return new(jobs.Seniority(matches[0].value))
+	roles := seniorityRoles(text, langs)
+	var best termMatch
+	found := false
+	for _, m := range matches {
+		if covers(roles, m) {
+			continue
+		}
+		if !found {
+			best, found = m, true
+			continue
+		}
+		if lowSeniority[m.value] != lowSeniority[best.value] {
+			if lowSeniority[m.value] {
+				best = m
+			}
+			continue
+		}
+		if lowSeniority[m.value] {
+			if m.order > best.order {
+				best = m
+			}
+			continue
+		}
+		if m.order < best.order {
+			best = m
+		}
+	}
+	if !found {
+		return nil
+	}
+	return new(jobs.Seniority(best.value))
 }
 
 func employment(structured *string, text string, langs map[string]Language) *jobs.EmploymentType {

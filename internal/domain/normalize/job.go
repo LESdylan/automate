@@ -76,6 +76,9 @@ func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedA
 		j.RelocationSupport = relocationSupport(text, langs)
 	}
 	j.RemotePolicy = remotePolicy(posting.Remote, posting.WorkplaceType, text, langs)
+	if j.RemotePolicy != nil && *j.RemotePolicy == jobs.Remote && j.Location != nil {
+		j.RemoteEligibilityRestrictions = remoteRestrictions(*j.Location, lexicon.Regions)
+	}
 	j.ExperienceMinYears, j.ExperienceMaxYears = experience(text, langs)
 	j.Languages = languages(text, langs, sec)
 	j.RequiredSkills, j.PreferredSkills = skills(text, langs, sec)

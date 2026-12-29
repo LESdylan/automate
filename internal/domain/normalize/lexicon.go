@@ -27,6 +27,7 @@ type Language struct {
 
 type Lexicon struct {
 	Languages map[string]Language `json:"languages"`
+	Regions   map[string][]string `json:"regions"`
 }
 
 func terms(value string, words ...string) Terms {
@@ -381,5 +382,5 @@ func DefaultLexicon() Lexicon {
 			Preferred:      preferred[code],
 		}
 	}
-	return Lexicon{Languages: langs}
+	return Lexicon{Languages: langs, Regions: defaultRegions()}
 }

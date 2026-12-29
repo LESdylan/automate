@@ -80,6 +80,7 @@ type Store struct {
 	sources      partition[sources.Source]
 	companies    map[string]sources.Company
 	members      partitions[string, sources.Membership]
+	jobMembers   partitions[string, sources.Membership]
 	jobs         map[string]jobs.Job
 	dedup        partitions[pair, jobs.DedupKey]
 	users        map[string]candidates.User
@@ -101,7 +102,8 @@ type Store struct {
 func New(clock app.Clock) *Store {
 	return &Store{clock: clock, leases: make(map[string]domain.SchedulerLease), cursors: make(map[string]domain.Cursor),
 		companies: make(map[string]sources.Company), members: make(partitions[string, sources.Membership]),
-		jobs: make(map[string]jobs.Job), dedup: make(partitions[pair, jobs.DedupKey]),
+		jobMembers: make(partitions[string, sources.Membership]),
+		jobs:       make(map[string]jobs.Job), dedup: make(partitions[pair, jobs.DedupKey]),
 		users: make(map[string]candidates.User), telegram: make(map[string]string), profiles: make(map[string]candidates.CandidateProfile), prefs: make(map[string]candidates.UserPreferences),
 		matches: make(partitions[string, candidates.JobMatch]), matchKeys: make(map[pair]string),
 		applications: make(partitions[string, applications.Application]), feedback: make(partitions[string, candidates.UserFeedback]),

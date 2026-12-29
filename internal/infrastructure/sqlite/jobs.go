@@ -255,6 +255,33 @@ func (s store) ListMemberships(ctx context.Context, id string, limit int, cursor
 	}), nil
 }
 
+func (s store) ListJobMemberships(ctx context.Context, jobID string, limit int, cursor string) (app.Page[sources.Membership], error) {
+	query := scope("jobmembers", jobID)
+	after, err := bounds(query, "", "", limit, cursor)
+	if err != nil {
+		return app.Page[sources.Membership]{}, err
+	}
+	sourceID, externalID := "", ""
+	if after != "" {
+		var ok bool
+		if sourceID, externalID, ok = splitMemberPointer(after); !ok {
+			return app.Page[sources.Membership]{}, app.ErrInvalidCursor
+		}
+	}
+	rows, err := s.db.handle.QueryContext(ctx, "SELECT "+memberColumns+" FROM source_memberships WHERE job_id = ? AND (source_id, external_id) > (?, ?) ORDER BY source_id, external_id LIMIT ?", jobID, sourceID, externalID, limit+1)
+	if err != nil {
+		return app.Page[sources.Membership]{}, fmt.Errorf("list job memberships: %w", err)
+	}
+	entries, err := collect(rows, scanMember, func(v sources.Membership) string { return memberPointer(v) })
+	if err != nil {
+		return app.Page[sources.Membership]{}, err
+	}
+	now := s.db.now()
+	return pageOf(query, entries, limit, func(v sources.Membership) (sources.Membership, bool) {
+		return v, v.EndedAt == nil || now.Before(v.EndedAt.Add(90*24*time.Hour))
+	}), nil
+}
+
 type dedupBucket struct{ kind, hash string }
 
 func bucket(k jobs.DedupKey) dedupBucket { return dedupBucket{k.Kind, k.Hash} }

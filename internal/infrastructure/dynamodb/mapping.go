@@ -57,6 +57,10 @@ func jobKey(id string) key { return key{"JOB#" + id, "META"} }
 
 func memberKey(m sources.Membership) key { return key{"SRC#" + m.SourceID, "J#" + m.ExternalID} }
 
+func jobMemberKey(m sources.Membership) key {
+	return key{"JOB#" + m.JobID, "M#" + m.SourceID + "#" + m.ExternalID}
+}
+
 func dedupKey(k jobs.DedupKey) key { return key{"DEDUP#" + k.Kind + "#" + k.Hash, k.JobID} }
 
 func userKey(id, sk string) key { return key{"USER#" + id, sk} }
@@ -211,7 +215,12 @@ func identity(k key, value any) error {
 	case *sources.Company:
 		v.CompanyID = strings.TrimPrefix(k.pk, "CO#")
 	case *sources.Membership:
-		v.SourceID, v.ExternalID = strings.TrimPrefix(k.pk, "SRC#"), strings.TrimPrefix(k.sk, "J#")
+		if strings.HasPrefix(k.pk, "JOB#") {
+			v.JobID = strings.TrimPrefix(k.pk, "JOB#")
+			v.SourceID, v.ExternalID, _ = strings.Cut(strings.TrimPrefix(k.sk, "M#"), "#")
+		} else {
+			v.SourceID, v.ExternalID = strings.TrimPrefix(k.pk, "SRC#"), strings.TrimPrefix(k.sk, "J#")
+		}
 	case *jobs.Job:
 		v.JobID = strings.TrimPrefix(k.pk, "JOB#")
 	case *jobs.DedupKey:

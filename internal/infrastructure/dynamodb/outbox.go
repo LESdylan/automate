@@ -137,6 +137,10 @@ func (s *Store) MarkUncertain(ctx context.Context, due time.Time, id string, exp
 	return s.finish(ctx, outboxKey(due, id), expected, "uncertain", time.Time{})
 }
 
+func (s *Store) Fail(ctx context.Context, due time.Time, id string, expected int64, at time.Time) error {
+	return s.finish(ctx, outboxKey(due, id), expected, "failed", at)
+}
+
 func (s *Store) finish(ctx context.Context, k key, expected int64, status string, at time.Time) error {
 	v, err := s.outbox(ctx, k, expected, "in_flight")
 	if err != nil {
@@ -154,7 +158,7 @@ func (s *Store) finish(ctx context.Context, k key, expected int64, status string
 	b := s.batch()
 	v.DispatchState = status
 	switch {
-	case status == "delivered":
+	case status == "delivered" || status == "failed":
 		n.NotifiedAt = &at
 		b.remove(k, expected)
 	case status == "pending" && !at.Equal(v.DueAt):

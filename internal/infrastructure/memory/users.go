@@ -134,6 +134,16 @@ func (s *Store) GetMatch(ctx context.Context, user, key string) (candidates.JobM
 	v, err := lookup(ctx, s.matches.read(user).rows, key)
 	return cloneMatch(v, s.clock.Now()), err
 }
+func (s *Store) GetMatchByJob(ctx context.Context, user, job string) (candidates.JobMatch, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	key, ok := s.matchKeys[pair{user, job}]
+	if !ok {
+		return candidates.JobMatch{}, app.ErrNotFound
+	}
+	v, err := lookup(ctx, s.matches.read(user).rows, key)
+	return cloneMatch(v, s.clock.Now()), err
+}
 func (s *Store) PutMatch(ctx context.Context, v candidates.JobMatch, expected int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

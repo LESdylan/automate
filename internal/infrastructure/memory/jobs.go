@@ -115,8 +115,29 @@ func (s *Store) PutMembership(ctx context.Context, v sources.Membership, expecte
 	if err != nil {
 		return err
 	}
+	old := s.members.read(v.SourceID).rows[v.ExternalID]
 	s.members.put(v.SourceID, v.ExternalID, next)
+	s.indexMember(old, next)
 	return nil
+}
+
+func memberPointerKey(m sources.Membership) string { return m.SourceID + "#" + m.ExternalID }
+
+func (s *Store) indexMember(old, v sources.Membership) {
+	if old.Version != 0 && old.JobID != v.JobID {
+		s.jobMembers.read(old.JobID).remove(memberPointerKey(old))
+	}
+	s.jobMembers.put(v.JobID, memberPointerKey(v), sources.Membership{SourceID: v.SourceID, ExternalID: v.ExternalID, JobID: v.JobID})
+}
+
+func (s *Store) ListJobMemberships(ctx context.Context, jobID string, limit int, cursor string) (app.Page[sources.Membership], error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := s.clock.Now()
+	return page(ctx, s.jobMembers.read(jobID), scope("jobmembers", jobID), "", "", limit, cursor, func(ref sources.Membership) (sources.Membership, bool) {
+		v := s.members.read(ref.SourceID).rows[ref.ExternalID]
+		return cloneMember(v), v.Version != 0 && (v.EndedAt == nil || now.Before(v.EndedAt.Add(90*24*time.Hour)))
+	})
 }
 
 func bucket(k jobs.DedupKey) pair { return pair{k.Kind, k.Hash} }
@@ -221,6 +242,7 @@ func (s *Store) ApplyDelta(ctx context.Context, d app.JobDelta) error {
 	}
 	s.jobs[j.JobID] = job
 	s.members.put(m.SourceID, m.ExternalID, member)
+	s.indexMember(oldMember, member)
 	for _, k := range d.Remove {
 		s.dedup.read(bucket(k)).remove(k.JobID)
 	}

@@ -15,5 +15,12 @@
     "allow_private_networks": false
   },
   "telegram": {"api_base_url": "https://api.telegram.org", "token_env": "JOBRADAR_TELEGRAM_TOKEN", "allowed_user_ids": []},
+  "discovery": {
+    "notify_threshold": 60,
+    "max_sources": 20,
+    "source_budget": "2s",
+    "user_ids": [],
+    "seeds": []
+  },
   "log": {"level": "info"}
 }

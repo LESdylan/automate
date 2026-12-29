@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/univers42/jobRadar42/internal/domain/sources"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
 
@@ -66,9 +67,23 @@ type Config struct {
 		TokenEnv       string  `json:"token_env"`
 		AllowedUserIDs []int64 `json:"allowed_user_ids"`
 	} `json:"telegram"`
+	Discovery struct {
+		NotifyThreshold int          `json:"notify_threshold"`
+		MaxSources      int          `json:"max_sources"`
+		SourceBudget    string       `json:"source_budget"`
+		UserIDs         []string     `json:"user_ids"`
+		Seeds           []SourceSeed `json:"seeds"`
+	} `json:"discovery"`
 	Log struct {
 		Level string `json:"level"`
 	} `json:"log"`
+}
+
+type SourceSeed struct {
+	Provider    string `json:"provider"`
+	Token       string `json:"token"`
+	CompanyName string `json:"company_name"`
+	Priority    string `json:"priority"`
 }
 
 func Default() Config {
@@ -82,6 +97,9 @@ func Default() Config {
 	c.Providers.Ashby = "https://api.ashbyhq.com"
 	c.Telegram.APIBaseURL = "https://api.telegram.org"
 	c.Telegram.TokenEnv = "JOBRADAR_TELEGRAM_TOKEN"
+	c.Discovery.NotifyThreshold = 60
+	c.Discovery.MaxSources = 20
+	c.Discovery.SourceBudget = "2s"
 	c.Log.Level = "info"
 	return c
 }
@@ -124,15 +142,19 @@ func (c Config) Validate() error {
 	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return fmt.Errorf("http port: %w", err)
 	}
-	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby, c.Telegram.APIBaseURL} {
-		u, err := url.Parse(raw)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && (u.Scheme != "http" || !c.Providers.AllowPrivateNetworks) {
-			return errors.New("invalid API base URL")
+	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby} {
+		if raw == "" {
+			continue
 		}
-		ip := net.ParseIP(u.Hostname())
-		if !c.Providers.AllowPrivateNetworks && (strings.EqualFold(u.Hostname(), "localhost") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate())) {
-			return errors.New("private API address disabled")
+		if err := validateAPIBaseURL(raw, c.Providers.AllowPrivateNetworks); err != nil {
+			return err
 		}
+	}
+	if err := validateAPIBaseURL(c.Telegram.APIBaseURL, c.Providers.AllowPrivateNetworks); err != nil {
+		return err
+	}
+	if err := c.validateDiscovery(); err != nil {
+		return err
 	}
 	if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", c.Telegram.TokenEnv); !ok {
 		return errors.New("invalid token environment variable name")
@@ -155,6 +177,50 @@ func (c Config) Validate() error {
 	}
 	if err := c.Policy().Validate(); err != nil {
 		return fmt.Errorf("governor: %w", err)
+	}
+	return nil
+}
+
+func validateAPIBaseURL(raw string, allowPrivate bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && (u.Scheme != "http" || !allowPrivate) {
+		return errors.New("invalid API base URL")
+	}
+	ip := net.ParseIP(u.Hostname())
+	if !allowPrivate && (strings.EqualFold(u.Hostname(), "localhost") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate())) {
+		return errors.New("private API address disabled")
+	}
+	return nil
+}
+
+func (c Config) validateDiscovery() error {
+	if c.Discovery.NotifyThreshold < 0 || c.Discovery.NotifyThreshold > 100 {
+		return errors.New("invalid notify threshold")
+	}
+	if c.Discovery.MaxSources <= 0 {
+		return errors.New("invalid max sources per tick")
+	}
+	budget, err := time.ParseDuration(c.Discovery.SourceBudget)
+	if err != nil || budget <= 0 {
+		return errors.New("invalid per-source budget")
+	}
+	for _, id := range c.Discovery.UserIDs {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("invalid discovery user ID")
+		}
+	}
+	for _, seed := range c.Discovery.Seeds {
+		if _, err := sources.NewID(sources.Provider(seed.Provider), seed.Token); err != nil {
+			return fmt.Errorf("seed source: %w", err)
+		}
+		if seed.Priority == "" {
+			continue
+		}
+		switch sources.Priority(seed.Priority) {
+		case sources.High, sources.Medium, sources.Normal, sources.Low:
+		default:
+			return errors.New("invalid seed priority")
+		}
 	}
 	return nil
 }

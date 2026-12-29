@@ -10,6 +10,7 @@ import (
 	"time"
 
 	app "github.com/univers42/jobRadar42/internal/application"
+	"github.com/univers42/jobRadar42/internal/domain/sources"
 )
 
 const timeLayout = "20060102150405.000000000"
@@ -184,6 +185,16 @@ func matchedAt(inverted string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("decode match time: %w", err)
 	}
 	return time.Unix(t.Unix(), int64(t.Nanosecond())).UTC(), nil
+}
+
+func memberPointer(m sources.Membership) string { return m.SourceID + "#" + m.ExternalID }
+
+func splitMemberPointer(key string) (string, string, bool) {
+	sourceID, externalID, ok := strings.Cut(key, "#")
+	if !ok || sourceID == "" || externalID == "" {
+		return "", "", false
+	}
+	return sourceID, externalID, true
 }
 
 func outboxKey(at time.Time, id string) string { return stamp(at) + "#" + id }

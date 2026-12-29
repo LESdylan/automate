@@ -1,9 +1,10 @@
 # AWS runbook
 
 Deploy JobRadar42 to AWS with Terraform. The baseline is one arm64 Lambda invoked by one
-EventBridge Scheduler schedule, one provisioned DynamoDB table, one dedicated log group, two
-notification-only budgets, and GitHub OIDC deployment identities. Everything validates offline;
-nothing in this repository talks to a real account during validation.
+EventBridge Scheduler schedule, one provisioned DynamoDB table, one dedicated log group, one
+notification-only cost budget plus an optional usage budget, and GitHub OIDC deployment
+identities. Everything validates offline; nothing in this repository talks to a real account
+during validation.
 
 **Apply and destroy are manual. They require the owner's explicit approval. No script in this
 repository runs `terraform apply` or `terraform destroy`.** The scripts only format, validate,
@@ -53,9 +54,9 @@ Run these read-only checks in the target account before anything is applied. Rec
 | Region | Confirm `var.region` | The DynamoDB allowance is per Region and per payer account. Two stacks in one Region share it |
 | Concurrency quota | `aws lambda get-account-settings --region <region>` | Read `AccountLimit.TotalConcurrency` and `AccountUsage.UnreservedConcurrentExecutions`. Reserve one only when unreserved − 100 ≥ 1. [Reservation is free and is both a floor and a cap](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html). [New accounts may have reduced quotas](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html) (Unverified assumption C) |
 | Shared usage | `GetFreeTierUsage` and the billing console | Other workloads consume the same payer-wide allowances. Page through [GetFreeTierUsage](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_freetier_GetFreeTierUsage.html) with `maxResults` 1 to 1,000 and `nextToken`. Freshness and price are Unverified assumption U |
-| Free-tier headroom | Compute remaining units | DynamoDB headroom before other tables is 25 − 10 = 15 RCU and 25 − 15 = 10 WCU. Two identical stacks need 2 × 15 = 30 WCU, exceeding 25 by 5 WCU. Keep development offline by default |
+| Free-tier headroom | Compute remaining units | Production alone leaves 25 − 10 = 15 RCU and 25 − 15 = 10 WCU for other tables. Development defaults to 5 RCU and 5 WCU, so both stacks need 10 + 5 = 15 RCU and 15 + 5 = 20 WCU, inside the 25 allowance. Two production-sized stacks would need 2 × 15 = 30 WCU, exceeding 25 by 5 WCU. The policy gate caps the sum across the plans it is given at 20 RCU and 20 WCU. Keep development offline by default |
 
-Fixed monthly consumption for one active deployment over 31 days, with T = 31 × 24 × 60 = 44,640
+Fixed monthly consumption for one active production deployment over 31 days, with T = 31 × 24 × 60 = 44,640
 ticks and H = 31 × 24 = 744 hours. Share = modeled use ÷ allowance × 100%.
 
 | Resource | Formula | Worst-case use | Allowance and source |
@@ -69,7 +70,8 @@ ticks and H = 31 × 24 = 744 hours. Share = modeled use ÷ allowance × 100%.
 Provisioned mode bills the capacity configured per hour, not what is consumed; on-demand is the
 default mode and gets only the storage allowance
 ([capacity mode](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/capacity-mode.html)).
-The table is explicitly `PROVISIONED` at 10 RCU and 15 WCU.
+The table is explicitly `PROVISIONED`: production at 10 RCU and 15 WCU, development at 5 RCU and
+5 WCU.
 
 ## Secret parameters out of band
 
@@ -125,17 +127,59 @@ policy; Lambda that is not arm64, memory above 256, timeout above 15, provisione
 function URL, a VPC configuration, async retries above zero, or ephemeral storage above 512; more
 than one schedule, a rate faster than one minute, scheduler retries above zero; log groups without
 retention or above 7 days; custom metrics, dashboards, alarms; budget actions and more than two
-budgets; IAM statements with a wildcard action or resource outside the documented exception; and
+budgets; IAM statements with a wildcard action or resource outside the documented exceptions; and
 any value the check needs that is unknown at plan time.
 
-The single documented IAM exception is `freetier:GetFreeTierUsage`, which does not support
-resource-level permissions, so its statement uses `Resource = "*"`. Every other statement uses
-exact resource ARNs and exact actions. The runtime role has no `Scan`, no table administration, no
-provisioning permission and no self-invocation; it may read and update only its own schedule and
-pass only the scheduler role to the scheduler service.
+The documented IAM exceptions are `freetier:GetFreeTierUsage`, which does not support
+resource-level permissions, and the log-stream pair on a log-group ARN ending in `:*`; see
+[IAM](#iam). Every other statement uses exact resource ARNs and exact actions. The runtime role has
+no `Scan`, no table administration, no provisioning permission and no self-invocation; it may read
+and update only its own schedule and pass only the scheduler role to the scheduler service.
 
 Review the exact plan against payer-wide headroom and current pricing before any real apply. Do
 not trust estimated plan costs alone. Recheck emergency state before enabling a schedule.
+
+## IAM
+
+Roles and their policies are created and changed only by the owner's manual apply. The CI
+deployment role holds no IAM write action, so **a CI apply that touches IAM fails by design**.
+That failure is not a defect to work around: apply the role change manually, then re-run the CI
+apply for the remaining resources.
+
+| Role | Assumed by | Trust condition | Permissions |
+|---|---|---|---|
+| runtime | `lambda.amazonaws.com` | none: the Lambda execution-role documentation shows no trust condition, and an unsupported one would stop the function from starting | table items, the named SSM parameters, log streams, `freetier:GetFreeTierUsage`, read and update of its own schedule, `iam:PassRole` of the scheduler role |
+| scheduler | `scheduler.amazonaws.com` | `aws:SourceAccount` = `<account-id>` and `aws:SourceArn` = `arn:<partition>:scheduler:<region>:<account-id>:schedule-group/<group>` | `lambda:InvokeFunction` on the one function |
+| deploy | GitHub OIDC | `sub` = `repo:<owner>/<repo>:environment:<environment>` | stack resource writes, IAM reads only, `iam:PassRole` conditioned on `iam:PassedToService` |
+| plan | GitHub OIDC | `sub` = `repo:<owner>/<repo>:ref:refs/heads/main` or `repo:<owner>/<repo>:pull_request` | read-only |
+
+The development root passes `environment = "development"`, so its deploy role never trusts the
+`production` GitHub environment. The plan role accepts only the two exact `sub` values above; a
+branch or tag ref other than `main` cannot assume it.
+
+| Deploy role IAM actions | State |
+|---|---|
+| `iam:CreateRole`, `iam:DeleteRole`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy`, `iam:TagRole`, `iam:UntagRole` | Removed. A role that can rewrite the runtime role can ship code that uses it |
+| `iam:GetRole`, `iam:GetRolePolicy`, `iam:ListRolePolicies`, `iam:ListAttachedRolePolicies` | Kept. Terraform needs them to refresh |
+| `iam:PassRole` | Kept, only with `iam:PassedToService` equal to `lambda.amazonaws.com` or `scheduler.amazonaws.com` |
+
+Log streams are separate resources from the log group: `logs:CreateLogStream` and
+`logs:PutLogEvents` are granted on `<log-group-arn>:*`, never on the bare log-group ARN.
+
+The policy gate rejects the following in any policy in the plan, including trust policies:
+
+| Rejected | Reason |
+|---|---|
+| `managed_policy_arns` and any policy attachment resource | A managed policy escapes the reviewed inline document |
+| `inline_policy` blocks | Permissions must stay in the one reviewed `aws_iam_role_policy` |
+| `Principal` `"*"` or `{"AWS":"*"}` | Any principal could assume the role |
+| `NotAction`, `NotResource`, `NotPrincipal` | A negated statement grants everything except a list |
+| `iam:Create*`, `iam:Put*`, `iam:Attach*`, `iam:Delete*`, `iam:Update*`, `iam:Tag*`, `iam:Untag*` | IAM writes belong to the owner's manual apply |
+| `iam:PassRole` without an `iam:PassedToService` condition | An unconditioned pass-role lets any service assume the role |
+| A wildcard resource outside the two exceptions | Exact ARNs only |
+
+The two wildcard-resource exceptions are `freetier:GetFreeTierUsage`, and a statement whose only
+actions are `logs:CreateLogStream` and `logs:PutLogEvents` on a log-group ARN ending in `:*`.
 
 ## Apply
 
@@ -146,18 +190,47 @@ Manual. Requires the owner's explicit approval. No script here runs apply.
 3. Build the arm64 artifact and check it against the zip limits.
 4. Copy `terraform.example.tfvars` to a gitignored `terraform.tfvars` and set real values:
    `account_id`, `region`, `name_prefix`, `table_name`, `package_path`, `parameter_names`,
-   `telegram_token_param`, `budget_email`, `usage_limit`, `usage_unit`. Keep `offline=false`.
+   `telegram_token_param`, `budget_email`, `usage_limit`, `usage_unit`, `config`. Keep
+   `offline=false`. Production refuses to plan unless `config` encodes JSON with
+   `governor.require_snapshot` set to `true`, so the function never runs without provider usage
+   data.
 5. Set `reserve_concurrency=true` only when unreserved − 100 ≥ 1. Otherwise keep the database
    lease, zero retries and the 15 s timeout shorter than the 60 s interval, and request a free
    quota increase.
 6. `terraform init`, then `terraform plan -out=plan`. Review the exact plan.
-7. With approval, `terraform apply plan`.
-8. Keep `schedule_enabled=false` until verification passes; enable the schedule only after a
+7. Gate the real plan before apply:
+
+   ```bash
+   terraform show -json plan > plan.json
+   scripts/policy-check.sh plan.json
+   ```
+
+   **Apply is forbidden unless this exits 0.** The gate reads the same JSON the reviewer reads, so
+   it checks the values that will actually be created, not the offline fixture plans. When several
+   environments share one account and Region, pass every plan JSON in one invocation: the gate then
+   also caps the summed provisioned capacity at 20 RCU and 20 WCU.
+8. With approval, `terraform apply plan`. An apply that creates or changes an IAM role or policy
+   fails with the CI deploy role; see [IAM](#iam).
+9. Keep `schedule_enabled=false` until verification passes; enable the schedule only after a
    reviewed recovery check.
 
-The usage budget threshold is `usage_limit × cutoff`; with the default cutoff 0.9 and a reviewed
-allowance of 400,000 GB-s the threshold is 400,000 × 0.9 = 360,000. The cost budget is USD 1 per
-month. Both are notification-only, with zero actions
+| Gate check | Rejected when |
+|---|---|
+| Plan shape | the file is empty, `{}`, or `resource_changes` is missing, not an array, or empty |
+| Cardinality | more than one function, log group, schedule or table; a function without exactly one event invoke config |
+| Retries and event age | a schedule or async configuration without an explicit 0 retries, or with an event age above 60 s. Missing is not zero |
+| Schedule target | the target ARN is not the plan's own function ARN, including any `aws-sdk:` universal target |
+| Table shape | keys other than `PK` (hash) and `SK` (range), a TTL attribute other than `ttl`, a table class other than `STANDARD` |
+| Risky attributes | a customer KMS key on the table, function or log group; X-Ray `Active`; a dead-letter config or async destination; reserved concurrency above 1; a cost budget limit above USD 5; a budget with actions |
+| IAM | any rule in [IAM](#iam) |
+| Combined capacity | the plans passed in one invocation sum to more than 20 RCU or more than 20 WCU |
+
+The cost budget is USD 1 per month with two notifications: ACTUAL above 1% of the limit
+(1 × 0.01 = USD 0.01) and FORECASTED above 100% of the limit (USD 1). The usage budget is optional
+and disabled by default (`usage_budget_enabled = false`) because its usage-type filter is not
+verified against a real account; see Open assumptions. When it is enabled, its threshold is
+`usage_limit × cutoff`; with the default cutoff 0.9 and a reviewed allowance of 400,000 GB-s the
+threshold is 400,000 × 0.9 = 360,000. Both budgets are notification-only, with zero actions
 ([Budgets pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/)). Billing data
 updates at least daily
 ([budgets best practices](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-best-practices.html)),
@@ -171,9 +244,9 @@ so an alert can follow a charge; independent enforcement is the resource governo
 | Concurrency | `aws lambda get-function-concurrency --function-name <name>` | 1 when reserved, otherwise unreserved |
 | Async config | `aws lambda get-function-event-invoke-config --function-name <name>` | 0 retries, 60 s event age |
 | Schedule | `aws scheduler get-schedule --name <name>` | `rate(1 minute)`, 0 retries, approved state |
-| Table | `aws dynamodb describe-table --table-name <name>` | PROVISIONED, 10 RCU, 15 WCU, no index, TTL on |
+| Table | `aws dynamodb describe-table --table-name <name>` | PROVISIONED, 10 RCU and 15 WCU in production or 5 RCU and 5 WCU in development, no index, TTL on |
 | Log group | `aws logs describe-log-groups --log-group-name-prefix /aws/lambda/<name>` | retention 7 days |
-| Budgets | `aws budgets describe-budgets --account-id <account>` | two notification-only budgets, no actions |
+| Budgets | `aws budgets describe-budgets --account-id <account>` | the cost budget with ACTUAL and FORECASTED notifications, the usage budget only when enabled, no actions |
 | Control tick | `/health` and `/budget` | readable ledger, one lease holder, next ledger entry present |
 
 Confirm budget recipients and delivery before enablement. Verify the schedule is in the approved
@@ -237,4 +310,6 @@ Every row is an Unverified assumption.
 | L | JSON logging with system level WARN suppressing platform lines and the 400-byte summary estimate | Measure system logs and added log and API volume |
 | X | IAM, OIDC, encryption, local and remote state, artifact storage, runner eligibility and ancillary costs | The baseline assumes zero additional charges; only [standard GitHub-hosted runners in public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions) are assumed covered when eligible |
 | Unit | The example `usage_unit` value `GB-Seconds` is the correct AWS Budgets usage unit for the monitored dimension | Confirm the unit and dimension against the account before apply |
+| Usage budget | The usage-type filter of the usage budget is not verified against a real account, so `usage_budget_enabled` defaults to false | Confirm the usage type, unit and threshold in the account, then enable the budget in a reviewed change |
+| Trust | The Scheduler trust conditions follow the EventBridge Scheduler confused-deputy page (`aws:SourceAccount` plus `aws:SourceArn` of the schedule group). The `<log-group-arn>:*` shape for log-stream permissions is not yet exercised | Confirm the function writes logs on its first invocation in a real account |
 | Policy | The example deployment and plan policies in the environment roots are illustrative and scoped for offline validation | Review and supply the complete real policies through gitignored tfvars at apply time |

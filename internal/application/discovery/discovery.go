@@ -28,6 +28,8 @@ import (
 
 const pageSize = 100
 
+const failureMargin = time.Second
+
 var errSkipJob = errors.New("job delta conflicted twice")
 var errPersistSource = errors.New("persist source")
 
@@ -35,6 +37,26 @@ type storageError struct{ cause error }
 
 func (e storageError) Error() string { return e.cause.Error() }
 func (e storageError) Unwrap() error { return e.cause }
+
+type fetchError struct{ cause error }
+
+func (e fetchError) Error() string { return e.cause.Error() }
+func (e fetchError) Unwrap() error { return e.cause }
+
+func endsStep(err error) bool {
+	if errors.Is(err, errPersistSource) {
+		return true
+	}
+	var fetch fetchError
+	if errors.As(err, &fetch) {
+		return false
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func skippableStoreError(err error) bool {
+	return errors.Is(err, app.ErrConflict) || errors.Is(err, app.ErrNotFound)
+}
 
 type Deps struct {
 	Sources   app.SourceStore
@@ -58,13 +80,15 @@ type Config struct {
 }
 
 type Result struct {
-	Skipped int64
+	Skipped            int64
+	UnreportedFailures int64
 }
 
 type Step struct {
-	deps    Deps
-	cfg     Config
-	skipped atomic.Int64
+	deps       Deps
+	cfg        Config
+	skipped    atomic.Int64
+	unreported atomic.Int64
 }
 
 func New(deps Deps, cfg Config) *Step {
@@ -79,10 +103,13 @@ func (s *Step) Name() string { return "discovery" }
 
 func (s *Step) Control() bool { return false }
 
-func (s *Step) Result() Result { return Result{Skipped: s.skipped.Load()} }
+func (s *Step) Result() Result {
+	return Result{Skipped: s.skipped.Load(), UnreportedFailures: s.unreported.Load()}
+}
 
 func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 	s.skipped.Store(0)
+	s.unreported.Store(0)
 	mode := scheduling.Mode(run.Mode)
 	all, err := s.listSources(ctx)
 	if err != nil {
@@ -90,28 +117,31 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 	}
 	now := s.deps.Clock.Now()
 	selected := scheduling.Select(s.cfg.Policy, all, mode, now, scheduling.Budget{MaxFetches: s.cfg.MaxSources})
+	var failures error
 	for _, src := range selected {
 		if err := ctx.Err(); err != nil {
-			return err
+			return errors.Join(failures, err)
 		}
 		if run.Remaining() < s.cfg.SourceBudget {
 			break
 		}
 		if err := s.process(ctx, run, src, mode); err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return errors.Join(failures, ctx.Err())
 			}
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errPersistSource) {
-				return err
+			if endsStep(err) {
+				return errors.Join(failures, err)
 			}
 			if failErr := s.fail(ctx, src, mode, s.deps.Clock.Now(), err); failErr != nil {
-				if errors.Is(failErr, context.Canceled) || errors.Is(failErr, context.DeadlineExceeded) || errors.Is(failErr, errPersistSource) {
-					return failErr
+				if endsStep(failErr) {
+					return errors.Join(failures, failErr)
 				}
+				s.unreported.Add(1)
+				failures = errors.Join(failures, failErr)
 			}
 		}
 	}
-	return nil
+	return failures
 }
 
 func (s *Step) process(ctx context.Context, run *tick.Run, src sources.Source, mode scheduling.Mode) error {
@@ -124,13 +154,15 @@ func (s *Step) process(ctx context.Context, run *tick.Run, src sources.Source, m
 	if src.SyncPending {
 		cache = sources.CacheState{}
 	}
-	postings, next, notModified, stats, err := provider.Fetch(ctx, src, cache)
+	fetchCtx, cancel := s.fetchContext(ctx, run)
+	postings, next, notModified, stats, err := provider.Fetch(fetchCtx, src, cache)
+	cancel()
 	run.Counters.Add(tick.Counters{Requests: stats.Requests, BytesIn: stats.BytesIn, BytesOut: stats.BytesOut})
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return err
+		return fetchError{cause: err}
 	}
 	if notModified {
 		updated := scheduling.OnSuccess(s.cfg.Policy, src, now, -1)
@@ -144,10 +176,28 @@ func (s *Step) process(ctx context.Context, run *tick.Run, src sources.Source, m
 	return nil
 }
 
+func (s *Step) fetchContext(ctx context.Context, run *tick.Run) (context.Context, context.CancelFunc) {
+	budget := s.cfg.SourceBudget
+	if remaining := run.Remaining(); remaining > 0 {
+		available := remaining - failureMargin
+		if available <= 0 {
+			available = remaining
+		}
+		if budget <= 0 || available < budget {
+			budget = available
+		}
+	}
+	if budget <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, budget)
+}
+
 type syncState struct {
 	src             sources.Source
 	members         map[string]sources.Membership
 	present         map[string]bool
+	loadedPending   bool
 	started         bool
 	users           []matchContext
 	loaded          bool
@@ -180,9 +230,10 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 		return err
 	}
 	st := &syncState{
-		src:     src,
-		members: make(map[string]sources.Membership, len(members)),
-		present: make(map[string]bool, len(postings)),
+		src:           src,
+		members:       make(map[string]sources.Membership, len(members)),
+		present:       make(map[string]bool, len(postings)),
+		loadedPending: src.SyncPending,
 	}
 	for _, m := range members {
 		st.members[m.ExternalID] = m
@@ -198,7 +249,10 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 			continue
 		}
 		if err := s.resume(ctx, st, m, now); err != nil {
-			return err
+			if !errors.Is(err, errSkipJob) {
+				return err
+			}
+			st.conflictSkipped = true
 		}
 	}
 	for _, posting := range postings {
@@ -236,7 +290,7 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 		}
 	}
 	if pending {
-		updated := st.src
+		updated := scheduling.OnFailure(s.cfg.Policy, st.src, now, 0)
 		updated.SyncPending = true
 		updated = s.schedule(updated, mode, now)
 		_, err := s.persistSource(ctx, updated, st.src.Version)
@@ -270,6 +324,9 @@ func (s *Step) applyPosting(ctx context.Context, st *syncState, job jobs.Job, no
 	member, known := st.members[job.ExternalID]
 	if known && member.State == "active" && member.ContentHash == job.ContentHash {
 		if !member.PendingMatch {
+			if st.loadedPending {
+				return s.reactivateUnchanged(ctx, st, member, now)
+			}
 			return nil
 		}
 		if err := s.resume(ctx, st, member, now); err != nil {
@@ -306,6 +363,14 @@ func (s *Step) applyPosting(ctx context.Context, st *syncState, job jobs.Job, no
 		return err
 	}
 	return nil
+}
+
+func (s *Step) reactivateUnchanged(ctx context.Context, st *syncState, member sources.Membership, now time.Time) error {
+	job, changed, err := s.reactivateJob(ctx, member.JobID, now)
+	if err != nil || !changed {
+		return err
+	}
+	return s.appendJobEvent(ctx, events.JobUpdated, job, st.src, now)
 }
 
 func (s *Step) resume(ctx context.Context, st *syncState, member sources.Membership, now time.Time) error {
@@ -474,9 +539,14 @@ func (s *Step) reopen(ctx context.Context, st *syncState, member sources.Members
 	}
 	silent := member.Silent
 	if member.JobID != job.JobID {
-		reactivated, changed, err := s.reactivateJob(ctx, member.JobID, now)
+		reactivated, _, err := s.reactivateJob(ctx, member.JobID, now)
 		if err != nil {
 			return "", job, err
+		}
+		if reactivated.JobID != "" {
+			if err := s.appendJobEvent(ctx, events.JobUpdated, reactivated, st.src, now); err != nil {
+				return "", job, err
+			}
 		}
 		m := sources.Membership{
 			SourceID:     st.src.SourceID,
@@ -494,11 +564,6 @@ func (s *Step) reopen(ctx context.Context, st *syncState, member sources.Members
 		}
 		m.Version = member.Version + 1
 		st.members[job.ExternalID] = m
-		if changed {
-			if err := s.appendJobEvent(ctx, events.JobUpdated, reactivated, st.src, now); err != nil {
-				return "", job, err
-			}
-		}
 		return dedup.Alias, job, nil
 	}
 	oldJob, err := s.deps.Jobs.GetJob(ctx, member.JobID)
@@ -861,12 +926,21 @@ func (s *Step) applyDelta(ctx context.Context, st *syncState, delta app.JobDelta
 	}
 	job, jobErr := s.deps.Jobs.GetJob(ctx, delta.Job.JobID)
 	member, known := st.members[delta.Member.ExternalID]
-	if jobErr != nil || !known {
+	if jobErr != nil {
+		if !skippableStoreError(jobErr) {
+			return fmt.Errorf("reload conflicted job: %w", jobErr)
+		}
+		return fmt.Errorf("%w: %w", errSkipJob, jobErr)
+	}
+	if !known {
 		return fmt.Errorf("%w: %w", errSkipJob, err)
 	}
 	delta.Job.Version = job.Version
 	delta.Member.Version = member.Version
 	if err := s.deps.Jobs.ApplyDelta(ctx, delta); err != nil {
+		if !skippableStoreError(err) {
+			return err
+		}
 		return fmt.Errorf("%w: %w", errSkipJob, err)
 	}
 	return nil

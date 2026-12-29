@@ -169,6 +169,15 @@ an empty database and applies the migrations again.
 | Smoke test fails at step 3 | Ticks are paused or the governor refused a reservation | `docker compose exec jobradar-dev /jobradar admin status` and `admin usage` before the teardown removes the stack |
 | `make audit` fails to reach the database | No network access | Re-run with network access; the vulnerability database is fetched at run time |
 
+## Governor clock reset
+
+Use this procedure when a confirmed bad clock reading put `LastActedAt` more than one minute ahead of the correct UTC time and admissions return `ErrUnreliable`. The reset is a governor API operation.
+
+1. Stop workers and scheduled ticks. Correct the clocks on every writer and verify the current UTC time independently.
+2. On the affected store, call `governor.ResetClock(ctx, now, actor, reason)` with the verified time, the operator identity and the reason for the correction. Both strings must be nonempty. If the conditional write conflicts, check for another writer and verify the time again.
+3. Check `governor.PauseState(ctx)` for a manual pause with the supplied actor and reason. Review open holds, usage and the provider snapshot before resuming. **Usage recorded during the bad reading stays in the future period.** The reset leaves counters, holds and the ledger unchanged. Keep work paused if current charges cannot be verified.
+4. Call `governor.Resume(ctx, actor)` through the existing resume control. If the governor refuses, resolve the accounting or mode restriction first. Verify the operating mode and current period before restarting workers and ticks.
+
 ## Open assumptions
 
 Every row is an Unverified assumption. Docker is not available in the authoring sandbox, so the

@@ -142,6 +142,14 @@ The outbox is bounded whether or not anyone consumes it: TTL 7 days, cap 10000 i
 at the cap. A cursor that points into dropped history returns 409 `cursor_gap` with
 `details.oldest_cursor`; the consumer resets to that cursor and rebuilds from current state.
 
+## Quota events
+
+The control step appends `quota.warning` when one resource reaches 50% of its limit and
+`quota.critical` when it reaches 70%, counting projected use and open reservations. Each is appended
+at most once per resource and period, also while paused. A failed append is logged as `quota events`,
+does not fail the tick and is retried on the next one. The store remembers a key for 7 days, so a
+process restarted later in the same month can report the same monthly level again.
+
 ## Writes
 
 Every write requires an `Idempotency-Key` header (1–256 characters). A replay with the same key and

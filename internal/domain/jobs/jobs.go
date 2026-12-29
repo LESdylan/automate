@@ -52,7 +52,7 @@ type Posting struct {
 	ExternalID                               string
 	Title, ListingURL, ApplyURL, Description *string
 	Locations                                *[]string
-	Remote, Listed                           *bool
+	Remote, Listed, RelocationSupport        *bool
 	WorkplaceType, EmploymentType, Language  *string
 	PublishedAt, ProviderUpdatedAt           *time.Time
 	Compensation                             json.RawMessage
@@ -74,6 +74,7 @@ type Job struct {
 	Languages, Location                                  *[]string
 	Country                                              *string
 	RemotePolicy                                         *RemotePolicy
+	RelocationSupport                                    *bool
 	RemoteEligibilityRestrictions                        *[]string
 	Salary
 	PublishedAt, ProviderUpdatedAt                 *time.Time

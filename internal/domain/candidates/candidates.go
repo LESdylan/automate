@@ -17,6 +17,8 @@ type User struct {
 
 type CandidateProfile struct {
 	UserID                                  string
+	AcceptedSeniorityLevels                 []string
+	SkillAliases                            map[string][]string
 	Categories, Titles, Skills              *[]string
 	ExperienceYears                         *float64
 	Seniority                               *string
@@ -26,6 +28,8 @@ type CandidateProfile struct {
 
 type UserPreferences struct {
 	UserID                                     string
+	ExcludedCompanyIDs, ExcludedTitleKeywords  []string
+	AcceptsRelocation                          bool
 	CompanyIDs                                 []string
 	EmploymentTypes, Locations, RemotePolicies *[]string
 	HardDimensions                             []string
@@ -130,8 +134,12 @@ func (p CandidateProfile) Validate() error {
 	if p.ExperienceYears != nil && !nonnegative(*p.ExperienceYears) {
 		return errors.New("invalid experience")
 	}
+	levels := p.AcceptedSeniorityLevels
 	if p.Seniority != nil {
-		switch *p.Seniority {
+		levels = append([]string{*p.Seniority}, levels...)
+	}
+	for _, level := range levels {
+		switch level {
 		case "intern", "entry", "junior", "associate", "mid", "senior", "lead", "staff", "principal", "manager", "director", "executive":
 		default:
 			return errors.New("invalid seniority")
@@ -141,7 +149,7 @@ func (p CandidateProfile) Validate() error {
 }
 
 func (p UserPreferences) Validate() error {
-	if missing(p.UserID) || missing(p.CompanyIDs...) {
+	if missing(p.UserID) || missing(p.CompanyIDs...) || missing(p.ExcludedCompanyIDs...) {
 		return errors.New("missing preference identifier")
 	}
 	if p.EmploymentTypes != nil {

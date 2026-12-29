@@ -1,0 +1,252 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/univers42/jobRadar42/internal/config"
+	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
+	"github.com/univers42/jobRadar42/internal/runtime"
+)
+
+var version = "dev"
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, out, logs io.Writer) int {
+	var level slog.LevelVar
+	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: &level}))
+	flags := flag.NewFlagSet("jobradar", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	path := flags.String("config", "", "JSON file")
+	if flags.Parse(args) != nil || flags.NArg() == 0 {
+		logger.ErrorContext(ctx, "expected tick, serve, admin, mock, health or version")
+		return 2
+	}
+	command := flags.Arg(0)
+	rest := flags.Args()[1:]
+	if command == "version" && len(rest) == 0 {
+		if _, err := fmt.Fprintln(out, version); err != nil {
+			return 1
+		}
+		return 0
+	}
+	if flags.Parse(rest) != nil {
+		return 2
+	}
+	rest = flags.Args()
+	var action, reason string
+	if command == "admin" && len(rest) > 0 {
+		action = rest[0]
+		if action == "pause" {
+			flags.StringVar(&reason, "reason", "", "pause reason")
+		}
+		if flags.Parse(rest[1:]) != nil || flags.NArg() != 0 {
+			return 2
+		}
+	}
+	if command != "admin" && len(rest) != 0 {
+		return 2
+	}
+	c, err := config.Load(ctx, *path)
+	if err != nil {
+		msg := "invalid configuration"
+		if strings.Contains(err.Error(), "not built in this binary") {
+			msg = "storage driver not built in this binary"
+		}
+		logger.ErrorContext(ctx, msg)
+		return 1
+	}
+	var configured slog.Level
+	if err := configured.UnmarshalText([]byte(c.Log.Level)); err != nil {
+		return 1
+	}
+	level.Set(configured)
+	logger.DebugContext(ctx, "configuration", "config", c.Redacted())
+	if command == "health" {
+		if err := probe(ctx, c.HTTP.Listen); err != nil {
+			logger.ErrorContext(ctx, "health probe failed", "error", err)
+			return 1
+		}
+		return 0
+	}
+	r, err := runtime.New(ctx, c, logger)
+	if err != nil {
+		logger.ErrorContext(ctx, "runtime initialization failed")
+		return 1
+	}
+	defer func() { _ = r.Close() }()
+	switch command {
+	case "tick":
+		_, err = r.Run(ctx)
+	case "admin":
+		err = admin(ctx, r, action, reason, out)
+	case "serve", "mock":
+		var lc net.ListenConfig
+		var l net.Listener
+		l, err = lc.Listen(ctx, "tcp", c.HTTP.Listen)
+		if err == nil {
+			if command == "mock" {
+				err = serve(ctx, l, mockHandler(r), nil, logger)
+			} else {
+				err = serve(ctx, l, health(r), r.Serve, logger)
+			}
+		}
+	default:
+		logger.ErrorContext(ctx, "unknown command")
+		return 2
+	}
+	if err != nil {
+		if command != "tick" {
+			logger.ErrorContext(ctx, "command failed", "command", command)
+		}
+		return 1
+	}
+	return 0
+}
+
+func admin(ctx context.Context, r *runtime.Runtime, action, reason string, out io.Writer) error {
+	var result any
+	var err error
+	switch action {
+	case "pause":
+		if strings.TrimSpace(reason) == "" {
+			return errors.New("missing reason")
+		}
+		err = r.Control.Pause(ctx, reason, "admin")
+	case "resume":
+		err = r.Control.Resume(ctx, "admin")
+	case "status":
+	case "usage":
+		result, err = r.Governor.GetUsage(ctx)
+	default:
+		return errors.New("unknown admin action")
+	}
+	if result == nil && err == nil {
+		result, err = r.Control.Status(ctx)
+	}
+	if err != nil {
+		return fmt.Errorf("admin: %w", err)
+	}
+	if err := json.NewEncoder(out).Encode(result); err != nil {
+		return fmt.Errorf("admin output: %w", err)
+	}
+	return nil
+}
+
+func mockHandler(r *runtime.Runtime) http.Handler {
+	mux := health(r)
+	mux.Handle("/", mock.New())
+	return mux
+}
+
+func probe(ctx context.Context, listen string) error {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return fmt.Errorf("health address: %w", err)
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/readyz", nil)
+	if err != nil {
+		return fmt.Errorf("health request: %w", err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("health probe: %w", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("health status: %d", res.StatusCode)
+	}
+	return nil
+}
+
+func health(r *runtime.Runtime) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"alive":true}`)
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, req *http.Request) {
+		age, err := r.Ready(req.Context())
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		var seconds *float64
+		if age != nil {
+			seconds = new(age.Seconds())
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ready": err == nil, "last_tick_age_seconds": seconds})
+	})
+	return mux
+}
+
+func serve(ctx context.Context, l net.Listener, h http.Handler, schedule func(context.Context) error, logger *slog.Logger) error {
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return work }}
+	httpDone := make(chan error, 1)
+	go func() { httpDone <- srv.Serve(l) }()
+	scheduled := make(chan error, 1)
+	if schedule != nil {
+		go func() { scheduled <- schedule(work) }()
+	}
+	logger.InfoContext(ctx, "listening", "address", l.Addr().String())
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-httpDone:
+		httpDone = nil
+	case err = <-scheduled:
+		scheduled = nil
+	}
+	cancel()
+	shutdown, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stop()
+	if e := srv.Shutdown(shutdown); e != nil {
+		_ = srv.Close()
+		return fmt.Errorf("shutdown: %w", e)
+	}
+	if httpDone != nil {
+		if e := <-httpDone; !errors.Is(e, http.ErrServerClosed) {
+			err = errors.Join(err, e)
+		}
+	}
+	if schedule != nil && scheduled != nil {
+		select {
+		case e := <-scheduled:
+			err = errors.Join(err, e)
+		case <-shutdown.Done():
+			return fmt.Errorf("scheduler shutdown: %w", shutdown.Err())
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	return nil
+}

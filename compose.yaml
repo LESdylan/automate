@@ -1,0 +1,79 @@
+name: jobradar42
+
+x-jobradar: &jobradar
+  image: jobradar42:${JOBRADAR_IMAGE_TAG:-dev}
+  build:
+    context: .
+    args:
+      VERSION: ${JOBRADAR_IMAGE_TAG:-dev}
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  cpus: "0.50"
+  mem_limit: 256m
+  mem_reservation: 64m
+  restart: unless-stopped
+  stop_grace_period: 15s
+  healthcheck:
+    test:
+      - CMD
+      - /jobradar
+      - health
+    interval: 10s
+    timeout: 5s
+    retries: 3
+    start_period: 10s
+
+services:
+  jobradar:
+    <<: *jobradar
+    profiles:
+      - core
+    command:
+      - serve
+    environment:
+      JOBRADAR_CONFIG: /etc/jobradar/jobradar.container.json
+      JOBRADAR_TELEGRAM_TOKEN: ${JOBRADAR_TELEGRAM_TOKEN:-}
+    volumes:
+      - jobradar-data:/data
+      - ./configs:/etc/jobradar:ro
+    ports:
+      - "127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}:8080"
+
+  mock:
+    <<: *jobradar
+    profiles:
+      - development
+    command:
+      - mock
+    environment:
+      JOBRADAR_STORAGE_DRIVER: memory
+      JOBRADAR_HTTP_LISTEN: 0.0.0.0:8081
+    ports:
+      - "127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}:8081"
+
+  jobradar-dev:
+    <<: *jobradar
+    profiles:
+      - development
+    command:
+      - serve
+    environment:
+      JOBRADAR_CONFIG: /etc/jobradar/jobradar.dev.json
+      JOBRADAR_TELEGRAM_TOKEN: ${JOBRADAR_TELEGRAM_TOKEN:-dev-token}
+    volumes:
+      - jobradar-dev-data:/data
+      - ./configs:/etc/jobradar:ro
+    ports:
+      - "127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}:8080"
+    depends_on:
+      mock:
+        condition: service_healthy
+
+volumes:
+  jobradar-data:
+  jobradar-dev-data:

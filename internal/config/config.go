@@ -107,7 +107,11 @@ func (c Config) Policy() rg.Policy {
 func (c Config) Validate() error {
 	switch c.Storage.Driver {
 	case "memory":
-	case "sqlite", "dynamodb":
+	case "sqlite":
+		if strings.TrimSpace(c.Storage.Path) == "" {
+			return errors.New("sqlite storage path required")
+		}
+	case "dynamodb":
 		return fmt.Errorf("%s not built in this binary", c.Storage.Driver)
 	default:
 		return errors.New("invalid storage driver")

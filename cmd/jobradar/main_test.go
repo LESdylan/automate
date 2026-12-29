@@ -7,7 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +46,7 @@ func TestTickFailure(t *testing.T) {
 }
 
 func TestAdmin(t *testing.T) {
-	r, err := runtime.New(config.Default(), slog.New(slog.DiscardHandler))
+	r, err := runtime.New(t.Context(), config.Default(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +81,7 @@ func (l listener) Addr() net.Addr { return &net.TCPAddr{} }
 func TestServe(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	r, err := runtime.New(config.Default(), slog.New(slog.DiscardHandler))
+	r, err := runtime.New(t.Context(), config.Default(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,5 +112,64 @@ func TestServe(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("shutdown blocked")
+	}
+}
+
+func TestHealthCommand(t *testing.T) {
+	t.Setenv("JOBRADAR_CONFIG", "")
+	var lc net.ListenConfig
+	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unused := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		listen string
+		driver string
+		want   int
+	}{
+		{"ready", http.StatusOK, "", "", 0},
+		{"unready", http.StatusServiceUnavailable, "", "", 1},
+		{"missing", http.StatusNotFound, "", "", 1},
+		{"unreachable", 0, unused, "", 1},
+		{"storage untouched", http.StatusOK, "", "sqlite", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			address := tc.listen
+			if address == "" {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status) }))
+				defer srv.Close()
+				address = strings.TrimPrefix(srv.URL, "http://")
+			}
+			t.Setenv("JOBRADAR_HTTP_LISTEN", address)
+			if tc.driver != "" {
+				t.Setenv("JOBRADAR_STORAGE_DRIVER", tc.driver)
+				t.Setenv("JOBRADAR_STORAGE_PATH", filepath.Join(t.TempDir(), "absent", "jobradar.db"))
+			}
+			var out, logs bytes.Buffer
+			if code := run(t.Context(), []string{"health"}, &out, &logs); code != tc.want {
+				t.Fatal(tc, code, logs.String())
+			}
+		})
+	}
+}
+
+func TestMockHealth(t *testing.T) {
+	r, err := runtime.New(t.Context(), config.Default(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := mockHandler(r)
+	for _, path := range []string{"/healthz", "/readyz", "/v1/boards/orbit/jobs?content=true"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "GET", path, nil))
+		if w.Code != http.StatusOK || !json.Valid(w.Body.Bytes()) {
+			t.Fatal(path, w.Code, w.Body.String())
+		}
 	}
 }

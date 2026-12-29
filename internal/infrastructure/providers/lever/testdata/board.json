@@ -6,11 +6,25 @@
     "workplaceType": "remote",
     "text": "Senior Widget Engineer",
     "categories": {
-      "location": "Remote",
-      "team": "Engineering"
+      "allLocations": ["Remote", "Paris, France"],
+      "location": "Paris, France",
+      "commitment": "Regular Full Time (Salary)",
+      "department": "Engineering",
+      "team": "Widgets"
+    },
+    "country": "FR",
+    "salaryRange": {
+      "currency": "EUR",
+      "interval": "per-year-salary",
+      "min": 60000,
+      "max": 80000
     },
     "descriptionPlain": "Build widgets at Aurora Widgets.",
     "description": "<p>Build widgets at Aurora Widgets.</p>",
+    "lists": [
+      {"text": "What you will do", "content": "<ul><li>Ship widget services.</li></ul>"}
+    ],
+    "additionalPlain": "Aurora Widgets welcomes every applicant.",
     "unknownProperty": {
       "nested": [1, 2, 3]
     }

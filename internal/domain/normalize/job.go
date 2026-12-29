@@ -42,12 +42,17 @@ func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedA
 	}
 	j.Title = optionalText(posting.Title)
 	j.Location = normalizedLocations(posting.Locations)
+	j.Category = optionalText(posting.Department)
 	original := posting.ApplyURL
 	if original == nil {
 		original = posting.ListingURL
 	}
+	listed := posting.ListingURL
+	if listed == nil {
+		listed = original
+	}
 	if original != nil {
-		canonical, err := CanonicalURL(*original)
+		canonical, err := CanonicalURL(*listed)
 		if err != nil {
 			return jobs.Job{}, fmt.Errorf("normalize application URL: %w", err)
 		}
@@ -64,13 +69,16 @@ func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedA
 	}
 	text := strings.TrimSpace(title + " " + desc)
 	sec := buildSections(text, langs)
-	j.Seniority = seniority(text, langs)
+	j.Seniority = seniority(title, langs)
 	j.EmploymentType = employment(posting.EmploymentType, text, langs)
 	j.RelocationSupport = posting.RelocationSupport
 	if j.RelocationSupport == nil {
 		j.RelocationSupport = relocationSupport(text, langs)
 	}
 	j.RemotePolicy = remotePolicy(posting.Remote, posting.WorkplaceType, text, langs)
+	if j.RemotePolicy != nil && *j.RemotePolicy == jobs.Remote && j.Location != nil {
+		j.RemoteEligibilityRestrictions = remoteRestrictions(*j.Location, lexicon.Regions)
+	}
 	j.ExperienceMinYears, j.ExperienceMaxYears = experience(text, langs)
 	j.Languages = languages(text, langs, sec)
 	j.RequiredSkills, j.PreferredSkills = skills(text, langs, sec)
@@ -78,7 +86,10 @@ func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedA
 	if j.Location != nil {
 		locationText = strings.Join(*j.Location, " ")
 	}
-	j.Country = country(strings.TrimSpace(title + " " + locationText))
+	j.Country = countryCode(posting.CountryCode)
+	if j.Country == nil {
+		j.Country = country(strings.TrimSpace(title + " " + locationText))
+	}
 	j.Salary = salary(posting.Compensation)
 	j.ContentHash = jobs.ContentHash(j)
 	return j, nil
@@ -98,6 +109,17 @@ func languageCode(raw string) string {
 		return "es"
 	}
 	return code
+}
+
+func countryCode(raw *string) *string {
+	if raw == nil {
+		return nil
+	}
+	code := strings.ToUpper(strings.TrimSpace(*raw))
+	if code == "" {
+		return nil
+	}
+	return new(code)
 }
 
 func optionalText(raw *string) *string {

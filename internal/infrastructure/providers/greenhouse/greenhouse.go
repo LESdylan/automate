@@ -95,15 +95,16 @@ type board struct {
 }
 
 type job struct {
-	ID          int64   `json:"id"`
-	Title       string  `json:"title"`
-	UpdatedAt   string  `json:"updated_at"`
-	AbsoluteURL string  `json:"absolute_url"`
-	Language    string  `json:"language"`
-	Location    *named  `json:"location"`
-	Content     string  `json:"content"`
-	Departments []named `json:"departments"`
-	Offices     []named `json:"offices"`
+	ID             int64   `json:"id"`
+	Title          string  `json:"title"`
+	FirstPublished string  `json:"first_published"`
+	UpdatedAt      string  `json:"updated_at"`
+	AbsoluteURL    string  `json:"absolute_url"`
+	Language       string  `json:"language"`
+	Location       *named  `json:"location"`
+	Content        string  `json:"content"`
+	Departments    []named `json:"departments"`
+	Offices        []named `json:"offices"`
 }
 
 type named struct {
@@ -144,6 +145,8 @@ func toPosting(j job) jobs.Posting {
 		ListingURL:        text(j.AbsoluteURL),
 		ApplyURL:          text(j.AbsoluteURL),
 		Language:          text(j.Language),
+		Department:        department(j),
+		PublishedAt:       timestamp(j.FirstPublished),
 		ProviderUpdatedAt: timestamp(j.UpdatedAt),
 		Description:       description(j),
 	}
@@ -151,6 +154,13 @@ func toPosting(j job) jobs.Posting {
 		p.Locations = &[]string{j.Location.Name}
 	}
 	return p
+}
+
+func department(j job) *string {
+	if len(j.Departments) == 0 || strings.TrimSpace(j.Departments[0].Name) == "" {
+		return nil
+	}
+	return &j.Departments[0].Name
 }
 
 func description(j job) *string {

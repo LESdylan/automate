@@ -66,15 +66,64 @@ func TestJobUnknowns(t *testing.T) {
 }
 
 func TestJobURLs(t *testing.T) {
-	apply := "https://jobs.lever.co/acme/abc?utm_source=x"
-	listing := "https://boards.greenhouse.io/acme/jobs/1"
+	apply := "https://jobs.lever.co/acme/abc/apply?utm_source=x"
+	listing := "https://boards.greenhouse.io/acme/jobs/1?gh_src=feed"
+	canonicalListing := "https://boards.greenhouse.io/acme/jobs/1"
 	j := build(t, jobs.Posting{ExternalID: "42", ApplyURL: new(apply), ListingURL: new(listing)})
-	if *j.OriginalApplicationURL != apply || *j.CanonicalURL != "https://jobs.lever.co/acme/abc" {
-		t.Errorf("apply preferred: %+v", j)
+	if *j.OriginalApplicationURL != apply || *j.CanonicalURL != canonicalListing {
+		t.Errorf("listing canonical, application preserved: %+v", j)
+	}
+	j = build(t, jobs.Posting{ExternalID: "42", ApplyURL: new(apply)})
+	if *j.OriginalApplicationURL != apply || *j.CanonicalURL != "https://jobs.lever.co/acme/abc/apply" {
+		t.Errorf("application fallback: %+v", j)
 	}
 	j = build(t, jobs.Posting{ExternalID: "42", ListingURL: new(listing)})
-	if *j.OriginalApplicationURL != listing || *j.CanonicalURL != listing {
-		t.Errorf("listing fallback: %+v", j)
+	if *j.OriginalApplicationURL != listing || *j.CanonicalURL != canonicalListing {
+		t.Errorf("listing only: %+v", j)
+	}
+}
+
+func TestJobCategory(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		department *string
+		want       *string
+	}{
+		{"absent", nil, nil},
+		{"blank", new("   "), nil},
+		{"normalized", new("  Engineering  "), new("engineering")},
+		{"markup", new("<p>People &amp; Talent</p>"), new("people & talent")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			j := build(t, jobs.Posting{ExternalID: "42", Department: c.department})
+			if !reflect.DeepEqual(j.Category, c.want) {
+				t.Errorf("category = %v, want %v", j.Category, c.want)
+			}
+		})
+	}
+}
+
+func TestJobCountryCode(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		title     string
+		locations *[]string
+		code      *string
+		want      *string
+	}{
+		{"code wins over text", "Software Engineer - France", nil, new("US"), new("US")},
+		{"code wins over location", "", &[]string{"Paris, France"}, new("DE"), new("DE")},
+		{"code trimmed and uppercased", "", nil, new(" fr "), new("FR")},
+		{"blank code falls back", "", &[]string{"Paris, France"}, new("   "), new("FR")},
+		{"no code keeps the guess", "", &[]string{"Paris, France"}, nil, new("FR")},
+		{"no evidence", "", nil, nil, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			j := build(t, jobs.Posting{ExternalID: "42", Title: new(c.title), Locations: c.locations, CountryCode: c.code})
+			if !reflect.DeepEqual(j.Country, c.want) {
+				t.Errorf("country = %v, want %v", j.Country, c.want)
+			}
+		})
 	}
 }
 
@@ -130,6 +179,22 @@ func TestSeniority(t *testing.T) {
 		{"Engineer at an early stage startup", nil},
 		{"Data Entry Clerk", nil},
 		{"Engineer (Associate degree required)", nil},
+		{"Enterprise Account Executive - DACH", nil},
+		{"Executive Assistant to the CEO", nil},
+		{"Chief Technology Officer", new(jobs.Executive)},
+		{"Engineering Manager - Canada", new(jobs.Manager)},
+		{"Senior Manager, Platform", new(jobs.Manager)},
+		{"Product Support Specialist - Americas", nil},
+		{"Backend Engineer, Source Code", nil},
+		{"Associate Backend Engineer", new(jobs.Associate)},
+		{"Associate Product Manager", new(jobs.Associate)},
+		{"Junior Talent Operations Specialist", new(jobs.Junior)},
+		{"Senior Staff Engineer", new(jobs.Staff)},
+		{"Ingénieur logiciel senior", new(jobs.Senior)},
+		{"Desarrollador junior", new(jobs.Junior)},
+		{"Ejecutivo de cuentas", nil},
+		{"Asistente ejecutivo", nil},
+		{"Chief Executive Officer", new(jobs.Executive)},
 	} {
 		j := build(t, jobs.Posting{ExternalID: "42", Title: new(c.title)})
 		if !reflect.DeepEqual(j.Seniority, c.want) {
@@ -137,8 +202,12 @@ func TestSeniority(t *testing.T) {
 		}
 	}
 	j := build(t, jobs.Posting{ExternalID: "42", Title: new("Software Engineer"), Description: new("We are looking for a senior engineer.")})
-	if j.Seniority == nil || *j.Seniority != jobs.Senior {
-		t.Errorf("description fallback: %v", j.Seniority)
+	if j.Seniority != nil {
+		t.Errorf("the description set seniority: %v", j.Seniority)
+	}
+	j = build(t, jobs.Posting{ExternalID: "42", Description: new("Reporting to the Engineering Manager, you will lead the team.")})
+	if j.Seniority != nil {
+		t.Errorf("a description without a title set seniority: %v", j.Seniority)
 	}
 }
 

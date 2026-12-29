@@ -151,10 +151,17 @@ func TestFetchMapsDocumentedFields(t *testing.T) {
 	}
 	want := []jobs.Posting{
 		{
-			ExternalID:    "f47ac10b-58cc-4372-a567-0e02b2c3d479",
-			ListingURL:    new("https://jobs.lever.example/aurora-widgets/f47ac10b-58cc-4372-a567-0e02b2c3d479"),
-			ApplyURL:      new("https://jobs.lever.example/aurora-widgets/f47ac10b-58cc-4372-a567-0e02b2c3d479/apply"),
-			WorkplaceType: new("remote"),
+			ExternalID:     "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+			Title:          new("Senior Widget Engineer"),
+			ListingURL:     new("https://jobs.lever.example/aurora-widgets/f47ac10b-58cc-4372-a567-0e02b2c3d479"),
+			ApplyURL:       new("https://jobs.lever.example/aurora-widgets/f47ac10b-58cc-4372-a567-0e02b2c3d479/apply"),
+			Description:    new("Build widgets at Aurora Widgets.\n\nWhat you will do\n\n<ul><li>Ship widget services.</li></ul>\n\nAurora Widgets welcomes every applicant."),
+			Locations:      &[]string{"Remote", "Paris, France"},
+			WorkplaceType:  new("remote"),
+			EmploymentType: new("Regular Full Time (Salary)"),
+			Department:     new("Engineering"),
+			CountryCode:    new("FR"),
+			Compensation:   json.RawMessage(`{"SalaryMin":"60000","SalaryMax":"80000","Currency":"EUR","SalaryPeriod":"yearly"}`),
 		},
 		{
 			ExternalID:    "9c858901-8a57-4791-81fe-4c455b099bc9",
@@ -581,18 +588,34 @@ func TestFetchAgainstMock(t *testing.T) {
 	if notModified {
 		t.Error("notModified = true on a first fetch")
 	}
+	description := "Build navigation tools for Orbit Workshop.\n\nWhat you will do\n\n<ul><li>Build navigation tools.</li></ul>\n\nOrbit Workshop welcomes every applicant."
+	compensation := json.RawMessage(`{"SalaryMin":"90000","SalaryMax":"120000","Currency":"USD","SalaryPeriod":"yearly"}`)
 	want := []jobs.Posting{
 		{
-			ExternalID:    "1",
-			ListingURL:    new("https://orbit.example/jobs/orbit/1"),
-			ApplyURL:      new("https://orbit.example/jobs/orbit/1/apply"),
-			WorkplaceType: new("remote"),
+			ExternalID:     "1",
+			Title:          new("Junior Backend Engineer"),
+			ListingURL:     new("https://orbit.example/jobs/orbit/1"),
+			ApplyURL:       new("https://orbit.example/jobs/orbit/1/apply"),
+			Description:    new(description),
+			Locations:      &[]string{"Remote"},
+			WorkplaceType:  new("remote"),
+			EmploymentType: new("Regular Full Time (Salary)"),
+			Department:     new("Engineering"),
+			CountryCode:    new("US"),
+			Compensation:   compensation,
 		},
 		{
-			ExternalID:    "2",
-			ListingURL:    new("https://orbit.example/jobs/orbit/2"),
-			ApplyURL:      new("https://orbit.example/jobs/orbit/2/apply"),
-			WorkplaceType: new("remote"),
+			ExternalID:     "2",
+			Title:          new("Platform Engineer"),
+			ListingURL:     new("https://orbit.example/jobs/orbit/2"),
+			ApplyURL:       new("https://orbit.example/jobs/orbit/2/apply"),
+			Description:    new(description),
+			Locations:      &[]string{"Remote"},
+			WorkplaceType:  new("remote"),
+			EmploymentType: new("Regular Full Time (Salary)"),
+			Department:     new("Engineering"),
+			CountryCode:    new("US"),
+			Compensation:   compensation,
 		},
 	}
 	if !reflect.DeepEqual(postings, want) {

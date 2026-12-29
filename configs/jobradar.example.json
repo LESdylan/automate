@@ -19,7 +19,13 @@
     "token_env": "JOBRADAR_TELEGRAM_TOKEN",
     "allowed_user_ids": [],
     "chat_id": 0,
-    "max_messages_per_tick": 10
+    "max_messages_per_tick": 10,
+    "mode": "polling",
+    "webhook": {
+      "listen": "127.0.0.1:8443",
+      "path": "/telegram/webhook",
+      "secret_env": "JOBRADAR_TELEGRAM_WEBHOOK_SECRET"
+    }
   },
   "discovery": {
     "notify_threshold": 60,

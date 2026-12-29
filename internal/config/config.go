@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,6 +23,13 @@ import (
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
+
+const (
+	TelegramPolling = "polling"
+	TelegramWebhook = "webhook"
+)
+
+var ErrWebhookSecret = errors.New("telegram webhook secret missing or malformed")
 
 type Limit struct {
 	Resource          string `json:"resource"`
@@ -121,6 +129,13 @@ type Config struct {
 		AllowedUserIDs     []int64 `json:"allowed_user_ids"`
 		ChatID             int64   `json:"chat_id"`
 		MaxMessagesPerTick int     `json:"max_messages_per_tick"`
+		Mode               string  `json:"mode"`
+		Webhook            struct {
+			Listen    string `json:"listen"`
+			Path      string `json:"path"`
+			SecretEnv string `json:"secret_env"`
+			Secret    string `json:"-"`
+		} `json:"webhook"`
 	} `json:"telegram"`
 	Discovery struct {
 		NotifyThreshold int          `json:"notify_threshold"`
@@ -180,6 +195,10 @@ func Default() Config {
 	c.Telegram.APIBaseURL = "https://api.telegram.org"
 	c.Telegram.TokenEnv = "JOBRADAR_TELEGRAM_TOKEN"
 	c.Telegram.MaxMessagesPerTick = 10
+	c.Telegram.Mode = TelegramPolling
+	c.Telegram.Webhook.Listen = "127.0.0.1:8443"
+	c.Telegram.Webhook.Path = "/telegram/webhook"
+	c.Telegram.Webhook.SecretEnv = "JOBRADAR_TELEGRAM_WEBHOOK_SECRET"
 	c.Discovery.NotifyThreshold = 60
 	c.Discovery.MaxSources = 20
 	c.Discovery.SourceBudget = "2s"
@@ -199,6 +218,7 @@ func (c Config) Redacted() map[string]any {
 		"level":                  c.Log.Level,
 		"allow_private_networks": c.Providers.AllowPrivateNetworks,
 		"require_snapshot":       c.Governor.RequireSnapshot,
+		"telegram_mode":          c.Telegram.Mode,
 	}
 }
 
@@ -274,6 +294,9 @@ func (c Config) Validate() error {
 	if c.Telegram.MaxMessagesPerTick <= 0 {
 		return errors.New("invalid per-tick message cap")
 	}
+	if err := c.validateWebhook(); err != nil {
+		return err
+	}
 	if err := c.validateCandidate(); err != nil {
 		return err
 	}
@@ -290,6 +313,35 @@ func (c Config) Validate() error {
 	}
 	if err := c.Policy().Validate(); err != nil {
 		return fmt.Errorf("governor: %w", err)
+	}
+	return nil
+}
+
+func (c Config) validateWebhook() error {
+	hook := c.Telegram.Webhook
+	if _, port, err := net.SplitHostPort(hook.Listen); err != nil {
+		return fmt.Errorf("telegram webhook listen address: %w", err)
+	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("telegram webhook port: %w", err)
+	}
+	if ok, _ := regexp.MatchString(`^(/[A-Za-z0-9._~-]+)+$`, hook.Path); !ok || path.Clean(hook.Path) != hook.Path {
+		return errors.New("invalid telegram webhook path")
+	}
+	if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", hook.SecretEnv); !ok {
+		return errors.New("invalid webhook secret environment variable name")
+	}
+	switch c.Telegram.Mode {
+	case TelegramPolling:
+		return nil
+	case TelegramWebhook:
+		return c.CheckWebhookSecret()
+	}
+	return errors.New("invalid telegram mode")
+}
+
+func (c Config) CheckWebhookSecret() error {
+	if ok, _ := regexp.MatchString("^[A-Za-z0-9_-]{1,256}$", c.Telegram.Webhook.Secret); !ok {
+		return fmt.Errorf("%w: %s must hold 1 to 256 characters of A-Z a-z 0-9 _ -", ErrWebhookSecret, c.Telegram.Webhook.SecretEnv)
 	}
 	return nil
 }
@@ -619,7 +671,9 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby,
 		"TELEGRAM_API_BASE_URL": &c.Telegram.APIBaseURL, "TELEGRAM_TOKEN_ENV": &c.Telegram.TokenEnv, "LOG_LEVEL": &c.Log.Level,
 		"HTTP_TOKEN_ENV": &c.HTTP.TokenEnv,
-		"TICK_INTERVAL":  &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
+		"TELEGRAM_MODE":  &c.Telegram.Mode, "TELEGRAM_WEBHOOK_LISTEN": &c.Telegram.Webhook.Listen,
+		"TELEGRAM_WEBHOOK_PATH": &c.Telegram.Webhook.Path, "TELEGRAM_WEBHOOK_SECRET_ENV": &c.Telegram.Webhook.SecretEnv,
+		"TICK_INTERVAL": &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
 	} {
 		if v, ok := lookup(key); ok {
 			*dest = v
@@ -662,6 +716,7 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		*dest = d
 	}
 	c.Telegram.Token = os.Getenv(c.Telegram.TokenEnv)
+	c.Telegram.Webhook.Secret = os.Getenv(c.Telegram.Webhook.SecretEnv)
 	c.HTTP.Token = os.Getenv(c.HTTP.TokenEnv)
 	if err := c.Validate(); err != nil {
 		return Config{}, err

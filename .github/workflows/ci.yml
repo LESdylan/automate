@@ -71,11 +71,16 @@ jobs:
   kubernetes:
     needs: gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .tools
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-tools.sh', 'go.sum') }}
+      - run: make init
       - run: |
           curl -fsSL --retry 3 --max-time 300 -o /tmp/helm.tar.gz https://get.helm.sh/helm-v3.20.1-linux-amd64.tar.gz
           echo "0165ee4a2db012cc657381001e593e981f42aa5707acdd50658326790c9d0dc3  /tmp/helm.tar.gz" | sha256sum -c -
@@ -86,4 +91,50 @@ jobs:
           tar -C /tmp -xf /tmp/shellcheck.tar.xz
           sudo install -m 0755 /tmp/shellcheck-v0.10.0/shellcheck /usr/local/bin/shellcheck
       - run: make k8s-lint
-      - run: shellcheck scripts/k8s-up.sh scripts/k8s-down.sh scripts/k8s-smoke.sh
+      - run: shellcheck scripts/*.sh
+      - run: make k8s-up
+      - run: make k8s-smoke
+      - if: always()
+        run: make k8s-down
+
+  infra:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .tools
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-tools.sh', 'go.sum') }}
+      - run: make init
+      - run: make infra-validate
+      - run: make infra-policy
+
+  contract:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: scripts/check-api.sh
+      - run: scripts/check-n8n.sh
+
+  dynamodb:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .tools
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-tools.sh', 'go.sum') }}
+      - run: make init
+      - run: scripts/test-dynamodb.sh

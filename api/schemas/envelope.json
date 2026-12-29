@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Integration event envelope",
+  "description": "Common envelope for every integration event. Field names follow internal/domain/events.Envelope. user_id is present only for user-scoped events and is omitted otherwise. The payload validates against api/schemas/<type>.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "type",
+    "schema_version",
+    "occurred_at",
+    "correlation_id",
+    "idempotency_key",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Sortable monotonic event identifier assigned by the backend; also the EVT sort key. Treated as opaque by consumers."
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "job.discovered",
+        "job.updated",
+        "job.matched",
+        "job.expired",
+        "application.created",
+        "application.status_changed",
+        "source.discovered",
+        "source.failed",
+        "quota.warning",
+        "quota.critical",
+        "system.paused",
+        "system.resumed"
+      ]
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Starts at 1. A breaking payload change increments it; both versions are emitted during migration."
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "description": "RFC 3339 UTC, read from the Clock port, never from a payload."
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "The tick identifier for tick events; propagated into logs and into every event of that tick."
+    },
+    "user_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Present only for user-scoped events."
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Stable across retries of the same logical fact; consumers deduplicate on it."
+    },
+    "payload": {
+      "type": "object",
+      "description": "Validated against api/schemas/<type>.json before the item is written."
+    }
+  }
+}

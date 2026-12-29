@@ -1,0 +1,16 @@
+{
+  "id": "20260101000000.000000000#app/00000000000000000001",
+  "type": "application.created",
+  "schema_version": 1,
+  "occurred_at": "2026-01-01T00:00:00Z",
+  "correlation_id": "tick-20260101000000",
+  "user_id": "u_0001",
+  "idempotency_key": "application.created:u_0001:3f9a1c04b7e25d8a6c10f4b9e27d3a58:1",
+  "payload": {
+    "job_id": "3f9a1c04b7e25d8a6c10f4b9e27d3a58",
+    "state": "discovered",
+    "origin": "telegram",
+    "changed_at": "2026-01-01T00:00:00Z",
+    "external_ref": null
+  }
+}

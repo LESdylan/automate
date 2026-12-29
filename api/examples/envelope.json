@@ -1,0 +1,55 @@
+{
+  "id": "20260101000000.000000000#match/00000000000000000001",
+  "type": "job.matched",
+  "schema_version": 1,
+  "occurred_at": "2026-01-01T00:00:00Z",
+  "correlation_id": "tick-20260101000000",
+  "user_id": "u_0001",
+  "idempotency_key": "job.matched:u_0001:3f9a1c04b7e25d8a6c10f4b9e27d3a58:1",
+  "payload": {
+    "job_id": "3f9a1c04b7e25d8a6c10f4b9e27d3a58",
+    "score": 77,
+    "threshold": 60,
+    "verdicts": {
+      "category": {
+        "result": "compatible",
+        "score": 1,
+        "evidence": "category backend is accepted"
+      },
+      "seniority": {
+        "result": "compatible",
+        "score": 0.9,
+        "evidence": "job level senior is at or below accepted level senior"
+      },
+      "employment_type": {
+        "result": "compatible",
+        "score": 1,
+        "evidence": "employment type full_time is accepted"
+      },
+      "geography": {
+        "result": "unknown",
+        "score": 0.5,
+        "evidence": "no job location"
+      },
+      "skills": {
+        "result": "compatible",
+        "score": 0.8,
+        "evidence": "matched 3 of 4 required and 0 of 0 preferred skills"
+      },
+      "experience": {
+        "result": "compatible",
+        "score": 0.7,
+        "evidence": "required 5 years exceeds candidate 4 years by 1 within tolerance 2"
+      },
+      "languages": {
+        "result": "compatible",
+        "score": 1,
+        "evidence": "required languages matched: english"
+      }
+    },
+    "matched_skills": ["go", "sql", "linux"],
+    "missing_skills": ["kubernetes"],
+    "explanation": "Seniority and skills fit; geography could not be determined from the posting.",
+    "notified": true
+  }
+}

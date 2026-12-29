@@ -1,0 +1,15 @@
+{
+  "id": "20260103000000.000000000#job/00000000000000000003",
+  "type": "job.expired",
+  "schema_version": 1,
+  "occurred_at": "2026-01-03T00:00:00Z",
+  "correlation_id": "tick-20260103000000",
+  "idempotency_key": "job.expired:3f9a1c04b7e25d8a6c10f4b9e27d3a58:1",
+  "payload": {
+    "job_id": "3f9a1c04b7e25d8a6c10f4b9e27d3a58",
+    "source_id": "greenhouse:orbit",
+    "last_observed_at": "2026-01-02T00:00:00Z",
+    "reason": "no longer listed by the source",
+    "expired_at": "2026-01-03T00:00:00Z"
+  }
+}

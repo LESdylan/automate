@@ -194,7 +194,8 @@ step "9/9 /sources confirms the baseline of the seeded board completed"
 send_update 103 1001 "/sources" || fail "the mock did not accept the sources update"
 tries=0
 while [ "$tries" -lt 60 ]; do
-  if curl -fsS --max-time 10 "$mock/_mock/sent" | grep -q 'baseline: complete'; then
+  sent="$(curl -fsS --max-time 10 "$mock/_mock/sent")" || sent=""
+  if grep -q 'baseline: complete' <<<"$sent"; then
     break
   fi
   tries=$((tries + 1))

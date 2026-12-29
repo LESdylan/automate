@@ -37,7 +37,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "JSON file")
 	if flags.Parse(args) != nil || flags.NArg() == 0 {
-		logger.ErrorContext(ctx, "expected tick, serve, admin, mock, health or version")
+		logger.ErrorContext(ctx, "expected tick, serve, admin, mock, estimate, health or version")
 		return 2
 	}
 	command := flags.Arg(0)
@@ -47,6 +47,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 			return 1
 		}
 		return 0
+	}
+	var allowOver bool
+	if command == "estimate" {
+		flags.BoolVar(&allowOver, "allow-over", false, "report scenarios above the cutoff without failing")
 	}
 	if flags.Parse(rest) != nil {
 		return 2
@@ -83,6 +87,20 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 	if command == "health" {
 		if err := probe(ctx, c.HTTP.Listen); err != nil {
 			logger.ErrorContext(ctx, "health probe failed", "error", err)
+			return 1
+		}
+		return 0
+	}
+	if command == "estimate" {
+		if err := estimate(ctx, c, out, allowOver); err != nil {
+			logger.ErrorContext(ctx, "estimate failed", "error", err)
+			return 1
+		}
+		return 0
+	}
+	if command == "admin" && action == "create-table" {
+		if err := createTable(ctx, c, out); err != nil {
+			logger.ErrorContext(ctx, "create table failed", "error", err)
 			return 1
 		}
 		return 0

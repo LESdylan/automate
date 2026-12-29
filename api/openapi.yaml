@@ -1701,8 +1701,7 @@ components:
         utilization:
           type: number
           minimum: 0
-          maximum: 100
-          description: 100 * used / limit, in percent.
+          description: 100 * used / limit, in percent. Above 100 when use exceeds the limit.
         forecast:
           type: integer
           minimum: 0

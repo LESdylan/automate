@@ -67,6 +67,10 @@ func titleCovers(accepted, title string) bool {
 	if len(want) == 0 {
 		return false
 	}
+	return containsAll(have, want)
+}
+
+func containsAll(have, want []string) bool {
 	for _, token := range want {
 		if !slices.Contains(have, token) {
 			return false

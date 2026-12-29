@@ -23,6 +23,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
 	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
+	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
 )
 
 func newServer(t *testing.T, h http.HandlerFunc) *httptest.Server {
@@ -80,17 +81,13 @@ func hashOf(body []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-type kinded interface{ Kind() string }
-
-type cooled interface{ CooldownUntil() (time.Time, bool) }
-
 func kindOf(t *testing.T, err error) string {
 	t.Helper()
-	var k kinded
-	if !errors.As(err, &k) {
+	kind := fetcherr.KindOf(err)
+	if kind == "" {
 		t.Fatalf("error without kind: %v", err)
 	}
-	return k.Kind()
+	return string(kind)
 }
 
 func timeEqual(a, b *time.Time) bool {
@@ -212,11 +209,15 @@ func TestFetchMapsBoard(t *testing.T) {
 			t.Errorf("posting %s carries undocumented fields: %+v", p.ExternalID, p)
 		}
 	}
-	wantStats := application.FetchStats{Requests: 1, BytesIn: int64(len(body)), BytesOut: 0}
+	requestURL := srv.URL + "/v1/boards/orbit/jobs?content=true"
+	wantStats := application.FetchStats{
+		Requests: 1,
+		BytesIn:  int64(len(body)),
+		BytesOut: sentBytes(t, requestURL, nil),
+	}
 	if stats != wantStats {
 		t.Errorf("stats = %+v, want %+v", stats, wantStats)
 	}
-	requestURL := srv.URL + "/v1/boards/orbit/jobs?content=true"
 	wantCache := sources.CacheState{
 		Pages: map[string]sources.PageCache{
 			requestURL: {ETag: sp(`"board-v1"`), LastModified: sp("Wed, 31 Dec 2025 23:59:59 GMT")},
@@ -248,7 +249,7 @@ func TestFetchEmptyBoard(t *testing.T) {
 	if postings == nil || len(postings) != 0 {
 		t.Errorf("postings = %+v, want a complete empty snapshot", postings)
 	}
-	if stats.Requests != 1 || stats.BytesIn != int64(len(body)) || stats.BytesOut != 0 {
+	if stats.Requests != 1 || stats.BytesIn != int64(len(body)) || stats.BytesOut <= 0 {
 		t.Errorf("stats = %+v", stats)
 	}
 	if next.SnapshotHash == nil || *next.SnapshotHash != hashOf(body) {
@@ -439,8 +440,8 @@ func TestFetchNotFound(t *testing.T) {
 	if !reflect.DeepEqual(next, prior) {
 		t.Errorf("cache replaced on 404: %+v", next)
 	}
-	if stats != (application.FetchStats{}) {
-		t.Errorf("stats = %+v, want the client's zero response", stats)
+	if stats.Requests != 1 || stats.BytesIn != 0 || stats.BytesOut <= 0 {
+		t.Errorf("stats = %+v, want the refused request measured", stats)
 	}
 }
 
@@ -462,9 +463,7 @@ func TestFetchRateLimited(t *testing.T) {
 			})
 			a := New(newClient(t, clientConfig(t, srv.URL)), srv.URL)
 			prior := sources.CacheState{SnapshotHash: sp("keep")}
-			before := time.Now()
 			postings, next, notModified, _, err := a.Fetch(context.Background(), testSource(t, "orbit"), prior)
-			after := time.Now()
 			if err == nil {
 				t.Fatal("expected an error")
 			}
@@ -478,17 +477,8 @@ func TestFetchRateLimited(t *testing.T) {
 			if fe.RetryAfter != c.wantDelay {
 				t.Errorf("RetryAfter = %v, want %v", fe.RetryAfter, c.wantDelay)
 			}
-			var cd cooled
-			if !errors.As(err, &cd) {
-				t.Fatalf("cooldown accessor lost from the chain: %v", err)
-			}
-			until, ok := cd.CooldownUntil()
-			if c.wantDelay == 0 {
-				if ok {
-					t.Errorf("unexpected cooldown %v", until)
-				}
-			} else if !ok || until.Before(before.Add(c.wantDelay)) || until.After(after.Add(c.wantDelay)) {
-				t.Errorf("cooldown = %v (present %v), want about %v from now", until, ok, c.wantDelay)
+			if got := fetcherr.RetryAfter(err); got != c.wantDelay {
+				t.Errorf("cooldown = %v, want %v", got, c.wantDelay)
 			}
 			if postings != nil || notModified || !reflect.DeepEqual(next, prior) {
 				t.Errorf("postings = %+v, notModified = %v, cache = %+v", postings, notModified, next)
@@ -557,7 +547,7 @@ func TestFetchNotModified(t *testing.T) {
 	if gotTag.Load() != `"board-v1"` || gotSince.Load() != "Wed, 31 Dec 2025 23:59:59 GMT" {
 		t.Errorf("sent validators %v %v", gotTag.Load(), gotSince.Load())
 	}
-	if stats.Requests != 1 || stats.BytesIn != 0 || stats.BytesOut != 0 {
+	if stats.Requests != 1 || stats.BytesIn != 0 || stats.BytesOut <= 0 {
 		t.Errorf("stats = %+v", stats)
 	}
 }
@@ -812,7 +802,7 @@ func TestFetchAgainstMock(t *testing.T) {
 	if !postingsEqual(postings, want) {
 		t.Errorf("postings = %+v, want %+v", postings, want)
 	}
-	if stats.Requests != 1 || stats.BytesIn <= 0 || stats.BytesOut != 0 {
+	if stats.Requests != 1 || stats.BytesIn <= 0 || stats.BytesOut <= 0 {
 		t.Errorf("stats = %+v", stats)
 	}
 

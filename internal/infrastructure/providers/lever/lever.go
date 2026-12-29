@@ -18,6 +18,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/domain/jobs"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
+	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
 )
 
 const (
@@ -68,12 +69,12 @@ func (a *Adapter) Fetch(ctx context.Context, source sources.Source, cache source
 			}
 		}
 		resp, err := a.client.Get(ctx, req)
-		if err != nil {
-			stats.Requests++
-			return httpfetch.Response{}, fmt.Errorf("lever: get %s: %w", raw, classify(err))
-		}
 		stats.Requests += int64(resp.Attempts)
 		stats.BytesIn += resp.Bytes
+		stats.BytesOut += resp.Sent
+		if err != nil {
+			return httpfetch.Response{}, fmt.Errorf("lever: get %s: %w", raw, fetcherr.Classify("lever", err))
+		}
 		return resp, nil
 	}
 	urlFor := func(skip int) string {
@@ -111,26 +112,26 @@ func (a *Adapter) Fetch(ctx context.Context, source sources.Source, cache source
 	for page := range maxPages {
 		items, err := decodePage(resp.Body)
 		if err != nil {
-			return fail(fmt.Errorf("lever: page %d: %w", page, malformed(err)))
+			return fail(fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", err)))
 		}
 		added := 0
 		for _, item := range items {
 			posting, err := item.posting()
 			if err != nil {
-				return fail(fmt.Errorf("lever: page %d: %w", page, malformed(err)))
+				return fail(fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", err)))
 			}
 			if previous, ok := seen[posting.ExternalID]; ok {
 				if reflect.DeepEqual(previous, posting) {
 					continue
 				}
-				return fail(fmt.Errorf("lever: page %d: %w", page, malformed(fmt.Errorf("conflicting postings for id %q", posting.ExternalID))))
+				return fail(fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", fmt.Errorf("conflicting postings for id %q", posting.ExternalID))))
 			}
 			seen[posting.ExternalID] = posting
 			postings = append(postings, posting)
 			added++
 		}
 		if len(items) > 0 && added == 0 {
-			return fail(fmt.Errorf("lever: page %d: %w", page, malformed(errors.New("repeated page without new postings"))))
+			return fail(fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", errors.New("repeated page without new postings"))))
 		}
 		pages[raw] = pageCache(resp)
 		bodies = append(bodies, resp.Body)
@@ -155,10 +156,11 @@ func (a *Adapter) Fetch(ctx context.Context, source sources.Source, cache source
 		}
 	}
 	if !complete {
-		return fail(fmt.Errorf("lever: %w", httpfetch.Error{
-			Kind: httpfetch.TooLarge,
-			Err:  fmt.Errorf("board did not finish within %d pages of %d postings", maxPages, pageLimit),
-		}))
+		return fail(&fetcherr.Error{
+			Provider: "lever",
+			Kind:     httpfetch.TooLarge,
+			Err:      fmt.Errorf("board did not finish within %d pages of %d postings", maxPages, pageLimit),
+		})
 	}
 	hash := snapshotHash(bodies)
 	next := sources.CacheState{Pages: pages, SnapshotHash: &hash}
@@ -167,39 +169,20 @@ func (a *Adapter) Fetch(ctx context.Context, source sources.Source, cache source
 
 func validateSource(source sources.Source) error {
 	if source.Provider != sources.Lever {
-		return fmt.Errorf("lever: %w", httpfetch.Error{
-			Kind: httpfetch.Forbidden,
-			Err:  fmt.Errorf("provider %q is not lever", source.Provider),
-		})
+		return forbidden(fmt.Errorf("provider %q is not lever", source.Provider))
 	}
 	id, err := sources.NewID(sources.Lever, source.Token)
 	if err != nil {
-		return fmt.Errorf("lever: %w", httpfetch.Error{Kind: httpfetch.Forbidden, Err: err})
+		return forbidden(err)
 	}
 	if source.SourceID != id {
-		return fmt.Errorf("lever: %w", httpfetch.Error{
-			Kind: httpfetch.Forbidden,
-			Err:  fmt.Errorf("source ID %q does not match %q", source.SourceID, id),
-		})
+		return forbidden(fmt.Errorf("source ID %q does not match %q", source.SourceID, id))
 	}
 	return nil
 }
 
-func classify(err error) error {
-	var failure httpfetch.Error
-	if errors.As(err, &failure) && failure.Kind == httpfetch.Blocked {
-		return httpfetch.Error{
-			Kind:       httpfetch.Forbidden,
-			Status:     failure.Status,
-			RetryAfter: failure.RetryAfter,
-			Err:        err,
-		}
-	}
-	return err
-}
-
-func malformed(err error) error {
-	return httpfetch.Error{Kind: httpfetch.Malformed, Err: err}
+func forbidden(err error) *fetcherr.Error {
+	return &fetcherr.Error{Provider: "lever", Kind: httpfetch.Forbidden, Err: err}
 }
 
 func boardUnchanged(cache sources.CacheState, firstURL, base, token string, get func(string, sources.PageCache, bool) (httpfetch.Response, error)) (bool, error) {

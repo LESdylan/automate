@@ -77,8 +77,13 @@ func TestFetchMapsDocumentedFields(t *testing.T) {
 	if notModified {
 		t.Error("notModified = true on a first fetch")
 	}
-	if want := (application.FetchStats{Requests: 1, BytesIn: int64(len(body))}); stats != want {
-		t.Errorf("stats = %+v, want %+v", stats, want)
+	wantStats := application.FetchStats{
+		Requests: 1,
+		BytesIn:  int64(len(body)),
+		BytesOut: sentBytes(t, pageKey(srv.URL, "lumenforge"), nil),
+	}
+	if stats != wantStats {
+		t.Errorf("stats = %+v, want %+v", stats, wantStats)
 	}
 	wantCache := sources.CacheState{
 		Pages: map[string]sources.PageCache{pageKey(srv.URL, "lumenforge"): {

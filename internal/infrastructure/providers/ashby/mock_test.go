@@ -13,6 +13,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/domain/jobs"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
+	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
 )
 
 func mockBoard(t *testing.T) (*httptest.Server, *Adapter, sources.Source) {
@@ -127,7 +128,7 @@ func TestMockMissingBoard(t *testing.T) {
 	if err == nil {
 		t.Fatal("Fetch accepted an unknown board")
 	}
-	if kind := classification(t, err).Kind(); kind != "not_found" {
+	if kind := string(classification(t, err).Kind); kind != "not_found" {
 		t.Errorf("kind = %q, want not_found", kind)
 	}
 	if postings != nil || notModified || len(next.Pages) != 0 {
@@ -138,18 +139,16 @@ func TestMockMissingBoard(t *testing.T) {
 func TestMockRateLimit(t *testing.T) {
 	srv, a, source := mockBoard(t)
 	mockControl(t, srv, http.MethodPost, "/_mock/failures", `{"path":"/posting-api/job-board/orbit","status":429,"retry_after":"9"}`)
-	before := time.Now()
 	_, _, _, _, err := a.Fetch(context.Background(), source, sources.CacheState{})
 	if err == nil {
 		t.Fatal("Fetch accepted a rate limited board")
 	}
 	failure := classification(t, err)
-	if failure.Kind() != "rate_limited" {
-		t.Errorf("kind = %q, want rate_limited", failure.Kind())
+	if string(failure.Kind) != "rate_limited" {
+		t.Errorf("kind = %q, want rate_limited", string(failure.Kind))
 	}
-	until, ok := failure.CooldownUntil()
-	if !ok || until.Before(before.Add(9*time.Second)) || until.After(time.Now().Add(9*time.Second)) {
-		t.Errorf("cooldown = %v (present %v), want about nine seconds from now", until, ok)
+	if got := fetcherr.RetryAfter(err); got != 9*time.Second {
+		t.Errorf("cooldown = %v, want nine seconds", got)
 	}
 	if got := transportError(t, err).RetryAfter; got != 9*time.Second {
 		t.Errorf("Retry-After = %v, want 9s", got)
@@ -163,7 +162,7 @@ func TestMockOversizedBoard(t *testing.T) {
 	if err == nil {
 		t.Fatal("Fetch accepted an oversized board")
 	}
-	if kind := classification(t, err).Kind(); kind != "too_large" {
+	if kind := string(classification(t, err).Kind); kind != "too_large" {
 		t.Errorf("kind = %q, want too_large", kind)
 	}
 	if postings != nil || notModified {

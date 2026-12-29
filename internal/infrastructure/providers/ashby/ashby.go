@@ -12,6 +12,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/domain/jobs"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
+	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
 )
 
 const defaultBaseURL = "https://api.ashbyhq.com"
@@ -39,9 +40,9 @@ func (a *Adapter) Fetch(ctx context.Context, source sources.Source, cache source
 		ETag:         value(page.ETag),
 		LastModified: value(page.LastModified),
 	})
-	stats = application.FetchStats{Requests: int64(response.Attempts), BytesIn: response.Bytes}
+	stats = application.FetchStats{Requests: int64(response.Attempts), BytesIn: response.Bytes, BytesOut: response.Sent}
 	if err != nil {
-		return nil, cache, false, stats, classify(err)
+		return nil, cache, false, stats, fetcherr.Classify("ashby", err)
 	}
 	if response.NotModified || unchanged(page, response) {
 		return nil, cache, true, stats, nil
@@ -55,14 +56,14 @@ func (a *Adapter) Fetch(ctx context.Context, source sources.Source, cache source
 
 func validateSource(source sources.Source) error {
 	if source.Provider != sources.Ashby {
-		return fetchFailure(string(httpfetch.Forbidden), fmt.Errorf("provider %q is not ashby", source.Provider))
+		return forbidden(fmt.Errorf("provider %q is not ashby", source.Provider))
 	}
 	id, err := sources.NewID(sources.Ashby, source.Token)
 	if err != nil {
-		return fetchFailure(string(httpfetch.Forbidden), fmt.Errorf("board token: %w", err))
+		return forbidden(fmt.Errorf("board token: %w", err))
 	}
 	if id != source.SourceID {
-		return fetchFailure(string(httpfetch.Forbidden), fmt.Errorf("source ID %q does not match %q", source.SourceID, id))
+		return forbidden(fmt.Errorf("source ID %q does not match %q", source.SourceID, id))
 	}
 	return nil
 }

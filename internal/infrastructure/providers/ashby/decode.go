@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/univers42/jobRadar42/internal/domain/jobs"
+	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
 )
 
 type board struct {
@@ -34,10 +35,10 @@ type wireJob struct {
 func decode(body []byte) ([]jobs.Posting, error) {
 	var payload board
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, malformed(fmt.Errorf("decode board: %w", err))
+		return nil, fetcherr.Malformed("ashby", fmt.Errorf("decode board: %w", err))
 	}
 	if payload.Jobs == nil {
-		return nil, malformed(errors.New("board carries no jobs array"))
+		return nil, fetcherr.Malformed("ashby", errors.New("board carries no jobs array"))
 	}
 	postings := make([]jobs.Posting, 0, len(*payload.Jobs))
 	seen := make(map[string]int, len(*payload.Jobs))
@@ -51,7 +52,7 @@ func decode(body []byte) ([]jobs.Posting, error) {
 		}
 		if at, ok := seen[posting.ExternalID]; ok {
 			if !reflect.DeepEqual(postings[at], posting) {
-				return nil, malformed(fmt.Errorf("conflicting postings for external ID %q", posting.ExternalID))
+				return nil, fetcherr.Malformed("ashby", fmt.Errorf("conflicting postings for external ID %q", posting.ExternalID))
 			}
 			continue
 		}
@@ -64,7 +65,7 @@ func decode(body []byte) ([]jobs.Posting, error) {
 func project(raw wireJob) (jobs.Posting, error) {
 	id := externalID(raw)
 	if id == "" {
-		return jobs.Posting{}, malformed(errors.New("job carries neither a usable id nor a jobUrl path segment"))
+		return jobs.Posting{}, fetcherr.Malformed("ashby", errors.New("job carries neither a usable id nor a jobUrl path segment"))
 	}
 	posting := jobs.Posting{
 		ExternalID:     id,

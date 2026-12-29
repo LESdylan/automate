@@ -207,7 +207,7 @@ func newBotFixture(t *testing.T) botFixture {
 		Clock:        clock,
 		Log:          slog.New(slog.DiscardHandler),
 	}
-	cfg := bot.Config{AllowedUserIDs: []int64{allowedUser}, UserIDs: []string{domainUser}}
+	cfg := bot.Config{AllowedUserIDs: []int64{allowedUser}, AdminUserIDs: []int64{allowedUser}, UserIDs: []string{domainUser}}
 	return botFixture{store: store, state: state, clock: clock, messenger: messenger, control: control, governor: governor, deps: deps, cfg: cfg}
 }
 

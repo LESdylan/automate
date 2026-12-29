@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,7 @@ type Deps struct {
 	Outbox   app.OutboxStore
 	Jobs     app.JobStore
 	Matches  app.MatchStore
+	State    app.StateStore
 	Notifier app.Notifier
 	Clock    app.Clock
 	Sleep    func(context.Context, time.Duration) error
@@ -40,6 +42,8 @@ type Config struct {
 	Spacing       time.Duration
 	BaseBackoff   time.Duration
 	MaxBackoff    time.Duration
+	DailyLimit    int
+	UserIDs       []string
 }
 
 type Result struct {
@@ -68,6 +72,7 @@ func New(deps Deps, cfg Config) *Step {
 	if cfg.MaxBackoff <= 0 {
 		cfg.MaxBackoff = defaultMaxBackoff
 	}
+	cfg.UserIDs = slices.Clone(cfg.UserIDs)
 	if deps.Log == nil {
 		deps.Log = slog.New(slog.DiscardHandler)
 	}
@@ -112,39 +117,59 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 	if run.Mode == rg.Critical || run.Mode == rg.Paused {
 		return nil
 	}
-	now := s.deps.Clock.Now()
-	paced := make(map[int64]time.Time)
-	attempts := 0
-	cursor := ""
-	for attempts < s.cfg.MaxMessages {
-		page, err := s.deps.Outbox.ListDue(ctx, now, pageSize, cursor)
-		if err != nil {
-			return fmt.Errorf("list due notifications: %w", err)
-		}
-		for _, item := range page.Items {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if attempts >= s.cfg.MaxMessages || run.Remaining() < s.cfg.MessageBudget {
-				return nil
-			}
-			sent, err := s.deliver(ctx, run, item, now, paced)
-			if err != nil {
-				return err
-			}
-			if sent {
-				attempts++
-			}
-		}
-		if page.Cursor == "" {
-			return nil
-		}
-		cursor = page.Cursor
+	if s.cfg.DailyLimit > 0 && s.deps.State == nil {
+		return errors.New("a daily notification limit needs a state store")
 	}
-	return nil
+	if run.Remaining() < s.cfg.MessageBudget {
+		return nil
+	}
+	now := s.deps.Clock.Now()
+	order, err := s.collect(ctx, now)
+	if err != nil || len(order) == 0 {
+		return err
+	}
+	turn, err := s.loadRotation(ctx)
+	if err != nil {
+		return err
+	}
+	last, err := s.serve(ctx, run, startAfter(order, turn.last), now)
+	return errors.Join(err, s.saveRotation(ctx, turn, last))
 }
 
-func (s *Step) deliver(ctx context.Context, run *tick.Run, item candidates.NotificationOutbox, now time.Time, paced map[int64]time.Time) (bool, error) {
+func (s *Step) serve(ctx context.Context, run *tick.Run, order []*recipient, now time.Time) (string, error) {
+	paced := make(map[int64]time.Time)
+	attempts, last := 0, ""
+	for waiting := true; waiting; {
+		waiting = false
+		for _, r := range order {
+			for len(r.queue) > 0 && !r.blocked {
+				if err := ctx.Err(); err != nil {
+					return last, err
+				}
+				if attempts >= s.cfg.MaxMessages || run.Remaining() < s.cfg.MessageBudget {
+					return last, nil
+				}
+				item := r.queue[0]
+				r.queue = r.queue[1:]
+				waiting = true
+				sent, err := s.deliver(ctx, run, r, item, now, paced)
+				if sent {
+					attempts++
+					last = r.userID
+				}
+				if err != nil {
+					return last, err
+				}
+				if sent {
+					break
+				}
+			}
+		}
+	}
+	return last, nil
+}
+
+func (s *Step) deliver(ctx context.Context, run *tick.Run, r *recipient, item candidates.NotificationOutbox, now time.Time, paced map[int64]time.Time) (bool, error) {
 	claimed, err := s.deps.Outbox.Claim(ctx, item.DueAt, item.ID, item.Version)
 	if errors.Is(err, app.ErrNotFound) || errors.Is(err, app.ErrConflict) {
 		return false, nil
@@ -185,7 +210,11 @@ func (s *Step) deliver(ctx context.Context, run *tick.Run, item candidates.Notif
 	sendErr := s.deps.Notifier.Send(ctx, message)
 	run.Counters.Add(tick.Counters{Messages: 1})
 	paced[chatID] = s.deps.Clock.Now()
-	return true, s.settle(ctx, claimed, now, sendErr)
+	err = s.settle(ctx, claimed, now, sendErr)
+	if sendErr == nil || telegram.Uncertain(sendErr) {
+		err = errors.Join(err, s.countSent(ctx, r))
+	}
+	return true, err
 }
 
 func (s *Step) settle(ctx context.Context, item candidates.NotificationOutbox, now time.Time, sendErr error) error {

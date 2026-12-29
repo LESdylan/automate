@@ -124,6 +124,9 @@ func (s *aiStep) load(ctx context.Context, id string) (candidates.User, candidat
 		s.warn(ctx, "ai load user", err)
 		return candidates.User{}, candidates.CandidateProfile{}, candidates.UserPreferences{}, false
 	}
+	if !user.Enabled {
+		return candidates.User{}, candidates.CandidateProfile{}, candidates.UserPreferences{}, false
+	}
 	profile, err := s.matches.GetProfile(ctx, id)
 	if err != nil {
 		s.warn(ctx, "ai load profile", err)
@@ -171,15 +174,17 @@ func (s *aiStep) scan(ctx context.Context, run *tick.Run, user candidates.User, 
 }
 
 func (s *aiStep) consider(ctx context.Context, run *tick.Run, user candidates.User, profile candidates.CandidateProfile, prefs candidates.UserPreferences, match candidates.JobMatch, now time.Time) {
-	result := matchResult(match, s.threshold)
-	if !enrichment.Select(s.cfg, result, run.Mode) {
+	cfg := s.cfg
+	cfg.Matching.NotifyThreshold = prefs.NotifyThreshold(s.threshold)
+	result := matchResult(match, cfg.Matching.NotifyThreshold)
+	if !enrichment.Select(cfg, result, run.Mode) {
 		return
 	}
 	job, err := s.jobs.GetJob(ctx, match.JobID)
 	if err != nil || job.Status != jobs.Active || job.ContentHash != match.JobHash {
 		return
 	}
-	request := enrichment.NewRequest(s.cfg, profile, prefs, job, result)
+	request := enrichment.NewRequest(cfg, profile, prefs, job, result)
 	key := enrichment.KeyFor(request, s.model)
 	analyzed, hit, err := s.store.Get(ctx, key)
 	if err != nil {
@@ -205,7 +210,7 @@ func (s *aiStep) consider(ctx context.Context, run *tick.Run, user candidates.Us
 		}
 		s.log.InfoContext(ctx, "ai analysis", "outcome", "ok", "job_id", match.JobID)
 	}
-	updated := enrichment.Apply(s.cfg, result, analyzed)
+	updated := enrichment.Apply(cfg, result, analyzed)
 	if updated.Score == result.Score && slices.Equal(updated.Dimensions, result.Dimensions) {
 		return
 	}

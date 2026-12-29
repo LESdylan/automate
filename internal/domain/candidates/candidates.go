@@ -101,6 +101,13 @@ type NotificationOutbox struct {
 	Version                     int64
 }
 
+func (p UserPreferences) NotifyThreshold(fallback int) int {
+	if p.Threshold <= 0 {
+		return fallback
+	}
+	return int(math.Ceil(p.Threshold))
+}
+
 func missing(ids ...string) bool {
 	for _, id := range ids {
 		if strings.TrimSpace(id) == "" {

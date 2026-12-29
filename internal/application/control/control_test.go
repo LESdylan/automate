@@ -2,6 +2,7 @@ package control_test
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ func TestControl(t *testing.T) {
 			if name == "failed notice" {
 				notifier.Err = errors.New("offline")
 			}
-			deps := control.Deps{Governor: g, Store: store, Notifier: notifier, NoticeCost: rg.ResourceCost{"messages": 1}}
+			deps := control.Deps{Governor: g, Store: store, Notifier: notifier, ChatID: 42, NoticeCost: rg.ResourceCost{"messages": 1}}
 			c := control.New(deps)
 			if name == "concurrent pause" {
 				var wg sync.WaitGroup
@@ -87,6 +88,11 @@ func TestControl(t *testing.T) {
 			for i, e := range page.Items {
 				if e.Type != want[i] || e.Validate() != nil || !e.OccurredAt.Equal(clock.Now()) {
 					t.Fatal(e)
+				}
+			}
+			for i, m := range notifier.Messages() {
+				if m.ChatID != 42 || len(m.Buttons) != 0 || !strings.HasPrefix(m.Text, string(want[i])) {
+					t.Fatal(m)
 				}
 			}
 			u, err := g.GetUsage(ctx)

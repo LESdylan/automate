@@ -29,6 +29,7 @@ type Runtime struct {
 	Control    *control.Control
 	Governor   *rg.Governor
 	store      app.StateStore
+	notifier   *memory.Notifier
 	lastTick   atomic.Pointer[time.Time]
 	interval   time.Duration
 	purge      func(context.Context, time.Time) (int64, error)
@@ -82,8 +83,13 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 			cost[l.Resource] = 1
 		}
 	}
-	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: &memory.Notifier{}, NoticeCost: free})
-	r := &Runtime{Control: ctl, Governor: g, store: store, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger}
+	var chatID int64
+	if len(c.Telegram.AllowedUserIDs) > 0 {
+		chatID = c.Telegram.AllowedUserIDs[0]
+	}
+	notifier := &memory.Notifier{}
+	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notifier, ChatID: chatID, NoticeCost: free})
+	r := &Runtime{Control: ctl, Governor: g, store: store, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger}
 	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: func(time.Duration, tick.Counters) rg.ResourceCost { return cost }},
 		tick.Deps{Governor: g, State: store, Reservations: s.ledger, Control: ctl}, controlStep{ctl}, heartbeat{store}).Execute
 	return r, nil

@@ -13,6 +13,7 @@ type Skill struct {
 type Language struct {
 	Seniority     []Terms  `json:"seniority"`
 	Employment    []Terms  `json:"employment"`
+	Relocation    []Terms  `json:"relocation"`
 	Remote        []Terms  `json:"remote"`
 	Experience    []string `json:"experience"`
 	ExperienceMin []string `json:"experienceMin"`
@@ -275,6 +276,21 @@ func DefaultLexicon() Lexicon {
 			terms("onsite", "presencial", "en oficina", "trabajo presencial"),
 		},
 	}
+	relocation := map[string][]Terms{
+		"en": {
+			terms("false", "no relocation", "no visa sponsorship", "relocation is not provided", "relocation not available", "visa sponsorship is not available", "visa sponsorship is not provided", "visa sponsorship is not offered",
+				"relocation assistance is not available", "relocation assistance is not provided", "relocation support is not available", "relocation support is not provided", "relocation package is not offered", "cannot sponsor visas", "cannot provide visa sponsorship"),
+			terms("true", "relocation support", "relocation assistance", "relocation package", "relocation provided", "relocation available", "relocation offered", "relocation is offered", "relocation is provided", "relocation benefits", "relocation supported", "relocation is available", "we offer relocation", "visa sponsorship", "visa-sponsorship", "sponsor visas"),
+		},
+		"fr": {
+			terms("false", "sans relocation", "pas de relocation", "sans relocalisation", "pas de relocalisation", "aucune aide au déménagement", "aucune aide à la relocalisation", "aucun parrainage de visa", "pas d'aide au déménagement", "pas d'aide à la relocalisation"),
+			terms("true", "aide au déménagement", "aide à la mobilité", "aide à la relocalisation", "aide à la relocation", "accompagnement à la relocalisation", "aide au visa", "prise en charge du déménagement", "relocalisation prise en charge", "parrainage de visa", "sponsoring de visa", "sponsorship de visa"),
+		},
+		"es": {
+			terms("false", "sin reubicación", "sin traslado", "no se ofrece reubicación", "sin patrocinio de visa", "sin patrocinio de visado"),
+			terms("true", "ayuda para la reubicación", "ayuda a la reubicación", "apoyo a la reubicación", "ayuda para reubicación", "asistencia de reubicación", "ayuda de traslado", "ayuda de reubicación", "apoyo para la reubicación", "paquete de reubicación", "reubicación disponible", "ayuda para el traslado", "ayuda con la mudanza", "patrocinio de visa", "patrocinio de visado"),
+		},
+	}
 	experience := map[string][]string{
 		"en": {
 			"years of experience", "years experience", "years' experience", "yrs of experience",
@@ -349,6 +365,7 @@ func DefaultLexicon() Lexicon {
 			Seniority:     seniority[code],
 			Employment:    employment[code],
 			Remote:        remote[code],
+			Relocation:    relocation[code],
 			Experience:    experience[code],
 			ExperienceMin: experienceMin[code],
 			Proficiency:   proficiency[code],

@@ -132,8 +132,13 @@ func Evaluate(cfg Config, profile candidates.CandidateProfile, preferences candi
 		return Result{Rejected: true, Explanation: []string{"configuration rejected: " + err.Error()}}
 	}
 	skills, matched, missing := evaluateSkills(cfg, profile, job)
+	category := evaluateCategory(cfg, profile, job)
+	exclusion := excludedBy(preferences, job)
+	if exclusion != "" {
+		category = dimensionResult(Category, candidates.Incompatible, 0, exclusion)
+	}
 	dimensions := []DimensionResult{
-		evaluateCategory(cfg, profile, job),
+		category,
 		evaluateSeniority(cfg, profile, job),
 		evaluateEmploymentType(cfg, preferences, job),
 		evaluateGeography(cfg, profile, preferences, job),
@@ -144,6 +149,9 @@ func Evaluate(cfg Config, profile candidates.CandidateProfile, preferences candi
 	hard := make(map[Dimension]bool, len(cfg.HardDimensions))
 	for _, d := range cfg.HardDimensions {
 		hard[d] = true
+	}
+	if exclusion != "" {
+		hard[Category] = true
 	}
 	var rejectedBy []Dimension
 	weighted := 0.0

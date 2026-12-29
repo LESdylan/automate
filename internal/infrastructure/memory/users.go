@@ -46,6 +46,11 @@ func (s *Store) PutUser(ctx context.Context, v candidates.User, expected int64) 
 }
 
 func cloneProfile(v candidates.CandidateProfile) candidates.CandidateProfile {
+	v.AcceptedSeniorityLevels = slices.Clone(v.AcceptedSeniorityLevels)
+	v.SkillAliases = maps.Clone(v.SkillAliases)
+	for name, aliases := range v.SkillAliases {
+		v.SkillAliases[name] = slices.Clone(aliases)
+	}
 	v.Categories, v.Titles, v.Skills = listCopy(v.Categories), listCopy(v.Titles), listCopy(v.Skills)
 	v.ExperienceYears, v.Seniority = ptr(v.ExperienceYears), ptr(v.Seniority)
 	v.Languages, v.Countries, v.RemoteEligibility = listCopy(v.Languages), listCopy(v.Countries), listCopy(v.RemoteEligibility)
@@ -75,6 +80,8 @@ func (s *Store) PutProfile(ctx context.Context, v candidates.CandidateProfile, e
 }
 
 func clonePreferences(v candidates.UserPreferences) candidates.UserPreferences {
+	v.ExcludedCompanyIDs = slices.Clone(v.ExcludedCompanyIDs)
+	v.ExcludedTitleKeywords = slices.Clone(v.ExcludedTitleKeywords)
 	v.CompanyIDs, v.HardDimensions = slices.Clone(v.CompanyIDs), slices.Clone(v.HardDimensions)
 	v.EmploymentTypes, v.Locations, v.RemotePolicies = listCopy(v.EmploymentTypes), listCopy(v.Locations), listCopy(v.RemotePolicies)
 	v.Weights = maps.Clone(v.Weights)

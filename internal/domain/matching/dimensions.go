@@ -17,6 +17,19 @@ func unknown(d Dimension, cfg Config, reason string) DimensionResult {
 	return dimensionResult(d, candidates.Unknown, cfg.UnknownScore, reason)
 }
 
+func excludedBy(p candidates.UserPreferences, j jobs.Job) string {
+	if j.CompanyID != "" && slices.Contains(p.ExcludedCompanyIDs, j.CompanyID) {
+		return fmt.Sprintf("excluded company %q", j.CompanyID)
+	}
+	title := normalize(deref(j.Title))
+	for _, keyword := range textSet(p.ExcludedTitleKeywords) {
+		if strings.Contains(title, keyword) {
+			return fmt.Sprintf("excluded title keyword %q", keyword)
+		}
+	}
+	return ""
+}
+
 func evaluateCategory(cfg Config, profile candidates.CandidateProfile, job jobs.Job) DimensionResult {
 	category := normalize(deref(job.Category))
 	title := normalize(deref(job.Title))
@@ -48,14 +61,23 @@ func evaluateSeniority(cfg Config, profile candidates.CandidateProfile, job jobs
 	if job.Seniority == nil {
 		return unknown(Seniority, cfg, "no job seniority level")
 	}
+	jobLevel := normalize(string(*job.Seniority))
+	jobRank, jobKnown := seniorityRank(jobLevel)
+	if !jobKnown {
+		return unknown(Seniority, cfg, "unrecognized seniority level")
+	}
+	if len(profile.AcceptedSeniorityLevels) > 0 {
+		if slices.Contains(textSet(profile.AcceptedSeniorityLevels), jobLevel) {
+			return dimensionResult(Seniority, candidates.Compatible, 1, fmt.Sprintf("job level %s is explicitly accepted", jobLevel))
+		}
+		return dimensionResult(Seniority, candidates.Incompatible, 0, fmt.Sprintf("job level %s is outside accepted levels", jobLevel))
+	}
 	if profile.Seniority == nil {
 		return unknown(Seniority, cfg, "no candidate seniority level")
 	}
-	jobLevel := normalize(string(*job.Seniority))
 	acceptedLevel := normalize(*profile.Seniority)
-	jobRank, jobKnown := seniorityRank(jobLevel)
 	acceptedRank, acceptedKnown := seniorityRank(acceptedLevel)
-	if !jobKnown || !acceptedKnown {
+	if !acceptedKnown {
 		return unknown(Seniority, cfg, "unrecognized seniority level")
 	}
 	if jobRank <= acceptedRank {
@@ -130,8 +152,18 @@ func evaluateGeography(cfg Config, profile candidates.CandidateProfile, preferen
 		}
 		return dimensionResult(Geography, candidates.Incompatible, 0, fmt.Sprintf("remote eligibility restricted to %s", strings.Join(restrictions, ", ")))
 	}
-	if job.RemotePolicy != nil && hasLocation && hasAcceptedPlaces {
-		return dimensionResult(Geography, candidates.Incompatible, 0, fmt.Sprintf("%s job in %s is outside accepted places and offers no relocation support", normalize(string(*job.RemotePolicy)), strings.Join(locationEvidence(cities, country), ", ")))
+	if job.RemotePolicy != nil && (*job.RemotePolicy == jobs.Onsite || *job.RemotePolicy == jobs.Hybrid) && hasLocation && hasAcceptedPlaces {
+		place := fmt.Sprintf("%s job in %s is outside accepted places", *job.RemotePolicy, strings.Join(locationEvidence(cities, country), ", "))
+		switch {
+		case !preferences.AcceptsRelocation:
+			return dimensionResult(Geography, candidates.Incompatible, 0, place+" and the candidate declines relocation")
+		case job.RelocationSupport == nil:
+			return unknown(Geography, cfg, place+" and relocation support is unknown")
+		case !*job.RelocationSupport:
+			return dimensionResult(Geography, candidates.Incompatible, 0, place+" and offers no relocation support")
+		default:
+			return dimensionResult(Geography, candidates.Compatible, 0.75, place+" with accepted relocation support")
+		}
 	}
 	if !hasLocation {
 		return unknown(Geography, cfg, "no job location")
@@ -151,8 +183,9 @@ func locationEvidence(cities []string, country string) []string {
 }
 
 func evaluateSkills(cfg Config, profile candidates.CandidateProfile, job jobs.Job) (DimensionResult, []string, []string) {
-	required, requiredIgnored := mandatory(derefStrings(job.RequiredSkills), canonicalSkill)
-	preferredAll, preferredIgnored := mandatory(derefStrings(job.PreferredSkills), canonicalSkill)
+	canonical := skillResolver(profile.SkillAliases)
+	required, requiredIgnored := mandatory(derefStrings(job.RequiredSkills), canonical)
+	preferredAll, preferredIgnored := mandatory(derefStrings(job.PreferredSkills), canonical)
 	preferred := difference(preferredAll, required)
 	ignored := union(requiredIgnored, preferredIgnored)
 	if len(required) == 0 && len(preferred) == 0 {
@@ -164,7 +197,7 @@ func evaluateSkills(cfg Config, profile candidates.CandidateProfile, job jobs.Jo
 	}
 	var spoken map[string]bool
 	if profile.Skills != nil {
-		spoken = membership(skillSet(*profile.Skills))
+		spoken = membership(normalizedSet(*profile.Skills, canonical))
 	}
 	matchedRequired, missingRequired := partition(required, spoken)
 	matchedPreferred, missingPreferred := partition(preferred, spoken)

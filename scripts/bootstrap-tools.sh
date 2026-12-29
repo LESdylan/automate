@@ -9,6 +9,7 @@ go_version=1.27.5
 terraform_version=1.17.3
 kind_version=0.33.0
 golangci_version=2.16.0
+govulncheck_version=1.11.0
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)
@@ -70,6 +71,11 @@ if ! installed "kind-$kind_version"; then
   fetch "https://github.com/kubernetes-sigs/kind/releases/download/v$kind_version/kind-linux-$arch" "$kind_sum" "$tmp/kind"
   install -m 0755 "$tmp/kind" "$bin/kind"
   touch "$tools/.kind-$kind_version"
+fi
+
+if ! installed "govulncheck-$govulncheck_version"; then
+  GOBIN="$bin" "$tools/go/bin/go" install "golang.org/x/vuln/cmd/govulncheck@v$govulncheck_version"
+  touch "$tools/.govulncheck-$govulncheck_version"
 fi
 
 echo "tools ready in $tools"

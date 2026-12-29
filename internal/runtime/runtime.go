@@ -14,35 +14,66 @@ import (
 	"github.com/univers42/jobRadar42/internal/application/tick"
 	"github.com/univers42/jobRadar42/internal/config"
 	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
+	"github.com/univers42/jobRadar42/internal/infrastructure/sqlite"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 	"github.com/univers42/jobRadar42/pkg/resourcegovernor/memstore"
 )
+
+const purgeInterval = time.Hour
 
 type clock struct{}
 
 func (clock) Now() time.Time { return time.Now().UTC() }
 
 type Runtime struct {
-	Control  *control.Control
-	Governor *rg.Governor
-	store    *memory.Store
-	notifier *memory.Notifier
-	lastTick atomic.Pointer[time.Time]
-	interval time.Duration
-	log      *slog.Logger
-	execute  func(context.Context, string, time.Time) (tick.Report, error)
+	Control    *control.Control
+	Governor   *rg.Governor
+	store      app.StateStore
+	notifier   *memory.Notifier
+	lastTick   atomic.Pointer[time.Time]
+	interval   time.Duration
+	purge      func(context.Context, time.Time) (int64, error)
+	purgeEvery time.Duration
+	close      func() error
+	log        *slog.Logger
+	execute    func(context.Context, string, time.Time) (tick.Report, error)
 }
 
-func New(c config.Config, logger *slog.Logger) (*Runtime, error) {
+type storage struct {
+	state  app.StateStore
+	ledger rg.Store
+	purge  func(context.Context, time.Time) (int64, error)
+	close  func() error
+}
+
+func openStorage(ctx context.Context, c config.Config) (storage, error) {
+	if c.Storage.Driver == "sqlite" {
+		db, err := sqlite.Open(ctx, c.Storage.Path)
+		if err != nil {
+			return storage{}, fmt.Errorf("open storage: %w", err)
+		}
+		return storage{state: db.State(), ledger: db.Governor(), purge: db.Purge, close: db.Close}, nil
+	}
+	store := memory.New(clock{})
+	return storage{state: store, ledger: memstore.New()}, nil
+}
+
+func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, error) {
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("runtime config: %w", err)
 	}
-	ledger := memstore.New()
-	g, err := rg.New(ledger, time.Now, c.Policy())
+	s, err := openStorage(ctx, c)
 	if err != nil {
+		return nil, err
+	}
+	g, err := rg.New(s.ledger, time.Now, c.Policy())
+	if err != nil {
+		if s.close != nil {
+			_ = s.close()
+		}
 		return nil, fmt.Errorf("create governor: %w", err)
 	}
-	store := memory.New(clock{})
+	store := s.state
 	cost, free := rg.ResourceCost{}, rg.ResourceCost{}
 	for _, l := range c.Governor.Limits {
 		free[l.Resource] = 0
@@ -58,10 +89,17 @@ func New(c config.Config, logger *slog.Logger) (*Runtime, error) {
 	}
 	notifier := &memory.Notifier{}
 	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notifier, ChatID: chatID, NoticeCost: free})
-	r := &Runtime{Control: ctl, Governor: g, store: store, notifier: notifier, interval: c.Tick.Interval, log: logger}
+	r := &Runtime{Control: ctl, Governor: g, store: store, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger}
 	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: func(time.Duration, tick.Counters) rg.ResourceCost { return cost }},
-		tick.Deps{Governor: g, State: store, Reservations: ledger, Control: ctl}, controlStep{ctl}, heartbeat{store}).Execute
+		tick.Deps{Governor: g, State: store, Reservations: s.ledger, Control: ctl}, controlStep{ctl}, heartbeat{store}).Execute
 	return r, nil
+}
+
+func (r *Runtime) Close() error {
+	if r.close == nil {
+		return nil
+	}
+	return r.close()
 }
 
 type controlStep struct{ ctl *control.Control }
@@ -123,7 +161,16 @@ func (r *Runtime) Run(ctx context.Context) (tick.Report, error) {
 func (r *Runtime) Serve(ctx context.Context) error {
 	timer := time.NewTicker(r.interval)
 	defer timer.Stop()
+	var purged time.Time
 	for ctx.Err() == nil {
+		if r.purge != nil && (purged.IsZero() || time.Since(purged) >= r.purgeEvery) {
+			purged = time.Now()
+			if removed, err := r.purge(ctx, purged); err != nil {
+				r.log.ErrorContext(ctx, "purge", "error", err)
+			} else {
+				r.log.DebugContext(ctx, "purge", "removed", removed)
+			}
+		}
 		_, _ = r.Run(ctx)
 		select {
 		case <-ctx.Done():

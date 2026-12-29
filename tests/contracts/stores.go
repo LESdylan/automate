@@ -141,10 +141,13 @@ func delta(id string) app.JobDelta {
 }
 
 func RunJobStore(t *testing.T, newStore func(*testing.T) app.JobStore) {
-	for _, name := range []string{"rollback", "order and removal", "expiry", "unchanged", "pending"} {
+	for _, name := range []string{"relocation", "rollback", "order and removal", "expiry", "unchanged", "pending"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, s := t.Context(), newStore(t)
 			d := delta("b")
+			if name == "relocation" {
+				d.Job.RelocationSupport = new(true)
+			}
 			_, err := s.GetJob(ctx, "b")
 			check(t, err, app.ErrNotFound)
 			check(t, s.ApplyDelta(ctx, d), nil)
@@ -153,6 +156,23 @@ func RunJobStore(t *testing.T, newStore func(*testing.T) app.JobStore) {
 			}
 			keys := func(n int, c string) (app.Page[jobs.DedupKey], error) { return s.ListDedup(ctx, "U", "url", n, c) }
 			switch name {
+			case "relocation":
+				for i, support := range []*bool{d.Job.RelocationSupport, new(false), new(true), nil} {
+					if i > 0 {
+						d.Job.RelocationSupport = support
+						check(t, s.PutJob(ctx, d.Job, int64(i)), nil)
+					}
+					got, err := s.GetJob(ctx, "b")
+					check(t, err, nil)
+					equal(t, got.FirstObservedAt, Now())
+					equal(t, got.RelocationSupport, support)
+					if support != nil {
+						*support = !*support
+						again, err := s.GetJob(ctx, "b")
+						check(t, err, nil)
+						equal(t, again.RelocationSupport, new(!*support))
+					}
+				}
 			case "rollback":
 				stale := d
 				stale.Add = []jobs.DedupKey{{Kind: "K", Hash: "new", JobID: "b"}}

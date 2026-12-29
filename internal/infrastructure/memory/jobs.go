@@ -17,6 +17,7 @@ func cloneJob(v jobs.Job) jobs.Job {
 	v.ExperienceMinYears, v.ExperienceMaxYears = ptr(v.ExperienceMinYears), ptr(v.ExperienceMaxYears)
 	v.Seniority, v.EmploymentType, v.Category = ptr(v.Seniority), ptr(v.EmploymentType), ptr(v.Category)
 	v.Languages, v.Location = listCopy(v.Languages), listCopy(v.Location)
+	v.RelocationSupport = ptr(v.RelocationSupport)
 	v.Country, v.RemotePolicy, v.RemoteEligibilityRestrictions = ptr(v.Country), ptr(v.RemotePolicy), listCopy(v.RemoteEligibilityRestrictions)
 	v.SalaryMin, v.SalaryMax, v.Currency, v.SalaryPeriod = ptr(v.SalaryMin), ptr(v.SalaryMax), ptr(v.Currency), ptr(v.SalaryPeriod)
 	v.PublishedAt, v.ProviderUpdatedAt = ptr(v.PublishedAt), ptr(v.ProviderUpdatedAt)

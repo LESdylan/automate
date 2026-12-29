@@ -50,13 +50,20 @@ func RunMatchStore(t *testing.T, newStore func(*testing.T) app.MatchStore) {
 				m.MatchedAt = Now().Add(time.Second)
 				check(t, s.PutMatch(ctx, m, 0), app.ErrConflict)
 			case "profile":
-				p := candidates.CandidateProfile{UserID: "u", Skills: new([]string{}), ExperienceYears: new(0.0)}
+				p := candidates.CandidateProfile{UserID: "u", Skills: new([]string{}), ExperienceYears: new(0.0),
+					AcceptedSeniorityLevels: []string{"junior", "mid"}, SkillAliases: map[string][]string{"go": {"golang", "go lang"}}}
 				check(t, s.PutProfile(ctx, p, 0), nil)
 				check(t, s.PutProfile(ctx, p, 0), app.ErrConflict)
 				got, err := s.GetProfile(ctx, "u")
 				check(t, err, nil)
 				p.Version = 1
 				equal(t, got, p)
+				got.SkillAliases["go"][0] = "changed"
+				got.AcceptedSeniorityLevels[0] = "entry"
+				again, err := s.GetProfile(ctx, "u")
+				check(t, err, nil)
+				equal(t, again.SkillAliases["go"], []string{"golang", "go lang"})
+				equal(t, again.AcceptedSeniorityLevels, []string{"junior", "mid"})
 			case "user":
 				u := candidates.User{UserID: "u", TelegramUserID: "tg"}
 				check(t, s.PutUser(ctx, u, 0), nil)
@@ -67,13 +74,19 @@ func RunMatchStore(t *testing.T, newStore func(*testing.T) app.MatchStore) {
 				u.UserID = "other"
 				check(t, s.PutUser(ctx, u, 0), app.ErrConflict)
 			case "preferences":
-				p := candidates.UserPreferences{UserID: "u", Weights: map[string]float64{"skills": 0}}
+				p := candidates.UserPreferences{UserID: "u", Weights: map[string]float64{"skills": 0},
+					ExcludedCompanyIDs: []string{"acme"}, ExcludedTitleKeywords: []string{"sales"}, AcceptsRelocation: true}
 				check(t, s.PutPreferences(ctx, p, 0), nil)
 				p.Weights["skills"] = 1
+				p.ExcludedCompanyIDs[0] = "changed"
+				p.ExcludedTitleKeywords[0] = "changed"
 				got, err := s.GetPreferences(ctx, "u")
 				check(t, err, nil)
 				equal(t, got.Weights["skills"], 0.0)
 				equal(t, got.AlertsEnabled, false)
+				equal(t, got.ExcludedCompanyIDs, []string{"acme"})
+				equal(t, got.ExcludedTitleKeywords, []string{"sales"})
+				equal(t, got.AcceptsRelocation, true)
 			}
 		})
 	}

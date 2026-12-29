@@ -11,6 +11,7 @@ provider "aws" {
 locals {
   function_name        = "${var.name_prefix}-discovery"
   schedule_name        = "${var.name_prefix}-tick"
+  schedule_group       = "default"
   log_group_name       = "/aws/lambda/${local.function_name}"
   runtime_role_name    = "${var.name_prefix}-runtime"
   scheduler_role_name  = "${var.name_prefix}-scheduler"
@@ -21,7 +22,7 @@ locals {
 
   table_arn           = "arn:${var.partition}:dynamodb:${var.region}:${var.account_id}:table/${var.table_name}"
   function_arn        = "arn:${var.partition}:lambda:${var.region}:${var.account_id}:function:${local.function_name}"
-  schedule_arn        = "arn:${var.partition}:scheduler:${var.region}:${var.account_id}:schedule:default/${local.schedule_name}"
+  schedule_arn        = "arn:${var.partition}:scheduler:${var.region}:${var.account_id}:schedule:${local.schedule_group}/${local.schedule_name}"
   log_group_arn       = "arn:${var.partition}:logs:${var.region}:${var.account_id}:log-group:${local.log_group_name}"
   parameter_arns      = [for n in var.parameter_names : "arn:${var.partition}:ssm:${var.region}:${var.account_id}:parameter/${n}"]
   runtime_role_arn    = "arn:${var.partition}:iam::${var.account_id}:role/${local.runtime_role_name}"
@@ -95,16 +96,10 @@ locals {
       {
         Effect = "Allow"
         Action = [
-          "iam:CreateRole",
           "iam:GetRole",
-          "iam:DeleteRole",
-          "iam:PutRolePolicy",
           "iam:GetRolePolicy",
-          "iam:DeleteRolePolicy",
           "iam:ListRolePolicies",
-          "iam:ListAttachedRolePolicies",
-          "iam:TagRole",
-          "iam:UntagRole"
+          "iam:ListAttachedRolePolicies"
         ]
         Resource = [local.runtime_role_arn, local.scheduler_role_arn]
       },
@@ -190,6 +185,8 @@ module "iam" {
 
   partition           = var.partition
   account_id          = var.account_id
+  region              = var.region
+  schedule_group      = local.schedule_group
   runtime_role_name   = local.runtime_role_name
   scheduler_role_name = local.scheduler_role_name
   table_arn           = local.table_arn
@@ -218,6 +215,7 @@ module "scheduler" {
   source = "../../modules/scheduler"
 
   schedule_name   = local.schedule_name
+  schedule_group  = local.schedule_group
   schedule_arn    = local.schedule_arn
   function_arn    = module.lambda.function_arn
   invoke_role_arn = module.iam.scheduler_role_arn
@@ -227,12 +225,13 @@ module "scheduler" {
 module "budgets" {
   source = "../../modules/budgets"
 
-  budget_email      = var.budget_email
-  cost_budget_name  = local.cost_budget_name
-  usage_budget_name = local.usage_budget_name
-  usage_limit       = var.usage_limit
-  usage_unit        = var.usage_unit
-  cutoff            = var.cutoff
+  budget_email         = var.budget_email
+  cost_budget_name     = local.cost_budget_name
+  usage_budget_name    = local.usage_budget_name
+  usage_budget_enabled = var.usage_budget_enabled
+  usage_limit          = var.usage_limit
+  usage_unit           = var.usage_unit
+  cutoff               = var.cutoff
 }
 
 module "github_oidc" {
@@ -242,6 +241,7 @@ module "github_oidc" {
   existing_provider_arn = var.existing_oidc_provider_arn
   partition             = var.partition
   account_id            = var.account_id
+  environment           = "production"
   deployment_role_name  = local.deployment_role_name
   plan_role_name        = local.plan_role_name
   deployment_policy     = local.deployment_policy

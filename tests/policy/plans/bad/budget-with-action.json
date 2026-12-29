@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_budgets_budget","change":{"actions":["create"],"after":{"name":"jobradar-test-cost","budget_type":"COST","limit_amount":"1","limit_unit":"USD","time_unit":"MONTHLY"}}},{"type":"aws_budgets_budget_action","change":{"actions":["create"],"after":{"budget_name":"jobradar-test-cost","action_type":"APPLY_IAM_POLICY"}}}]}

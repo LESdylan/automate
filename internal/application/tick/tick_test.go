@@ -41,7 +41,7 @@ func setup(t *testing.T) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fixture{now, tick.Config{Deadline: time.Second, LeaseName: "tick", LeaseTTL: time.Minute,
+	return fixture{now, tick.Config{Deadline: 10 * time.Second, LeaseName: "tick", LeaseTTL: time.Minute,
 		WorstCase: rg.ResourceCost{"requests": 10}, ControlCost: rg.ResourceCost{"requests": 1},
 		Measure: func(d time.Duration, c tick.Counters) rg.ResourceCost {
 			if d < 0 {

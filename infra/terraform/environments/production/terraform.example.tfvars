@@ -13,5 +13,12 @@ prevent_destroy_table = true
 budget_email          = "alerts@example.com"
 usage_limit           = 400000
 usage_unit            = "GB-Seconds"
+usage_budget_enabled  = false
 cutoff                = 0.9
 create_oidc_provider  = true
+
+config = {
+  governor = {
+    require_snapshot = true
+  }
+}

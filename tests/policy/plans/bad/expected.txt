@@ -44,3 +44,45 @@ unknown-nested.json unknown target
 unknown-policy.json unknown policy
 unknown-index.json unknown global_secondary_index
 unknown-after.json unknown after
+empty-file.json empty or invalid plan
+empty-object.json empty or invalid plan
+changes-null.json empty or invalid plan
+changes-object.json empty or invalid plan
+changes-empty.json empty or invalid plan
+schedule-no-retry.json scheduler retries must be zero
+schedule-event-age.json scheduler maximum_event_age_in_seconds must be at most 60
+async-age.json maximum_event_age_in_seconds must be at most 60
+async-age-missing.json maximum_event_age_in_seconds must be at most 60
+async-missing.json function must have exactly one event invoke config
+async-two.json function must have exactly one event invoke config
+functions.json more than one function
+log-groups.json more than one log group
+iam-managed.json managed_policy_arns prohibited
+iam-attachment.json policy attachment
+iam-inline.json inline_policy prohibited
+iam-principal-star.json wildcard IAM principal
+iam-principal-aws.json wildcard IAM principal
+iam-notaction.json NotAction prohibited
+iam-notresource.json NotResource prohibited
+iam-notprincipal.json NotPrincipal prohibited
+iam-write.json IAM write action prohibited
+iam-passrole.json iam:PassRole requires iam:PassedToService
+iam-logs-mixed.json wildcard IAM resource
+iam-logs-other-arn.json wildcard IAM resource
+target-sdk.json schedule target must be the plan function
+target-other-function.json schedule target must be the plan function
+table-class.json table_class must be STANDARD
+kms-table.json customer KMS key prohibited
+kms-function.json customer KMS key prohibited
+kms-log-group.json customer KMS key prohibited
+tracing.json tracing mode must not be Active
+dead-letter.json dead-letter config prohibited
+destination.json async destination prohibited
+schedule-dlq.json dead-letter config prohibited
+reserved.json reserved_concurrent_executions must be at most 1
+budget-limit.json cost budget limit must be at most 5
+budget-with-action.json budget actions
+capacity-a.json,capacity-b.json combined write_capacity must be at most 20
+hash-key.json hash_key must be PK
+range-key.json range_key must be SK
+ttl-attribute.json ttl attribute_name must be ttl

@@ -42,9 +42,10 @@ resource "aws_iam_role" "plan" {
       Condition = {
         StringEquals = {
           "${local.issuer_host}:aud" = var.audience
-        }
-        StringLike = {
-          "${local.issuer_host}:sub" = "repo:${var.repository}:*"
+          "${local.issuer_host}:sub" = [
+            "repo:${var.repository}:ref:refs/heads/main",
+            "repo:${var.repository}:pull_request"
+          ]
         }
       }
     }]

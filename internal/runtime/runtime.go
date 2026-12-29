@@ -10,6 +10,7 @@ import (
 	"math"
 	mrand "math/rand/v2"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,9 +35,11 @@ import (
 	"github.com/univers42/jobRadar42/internal/infrastructure/dynamodb"
 	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
 	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
+	"github.com/univers42/jobRadar42/internal/infrastructure/postgres"
 	"github.com/univers42/jobRadar42/internal/infrastructure/providers/ashby"
 	"github.com/univers42/jobRadar42/internal/infrastructure/providers/greenhouse"
 	"github.com/univers42/jobRadar42/internal/infrastructure/providers/lever"
+	"github.com/univers42/jobRadar42/internal/infrastructure/providers/rss"
 	"github.com/univers42/jobRadar42/internal/infrastructure/sqlite"
 	"github.com/univers42/jobRadar42/internal/infrastructure/telegram"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
@@ -111,6 +114,15 @@ func openStorage(ctx context.Context, c config.Config) (storage, error) {
 		db, err := sqlite.Open(ctx, c.Storage.Path)
 		if err != nil {
 			return storage{}, fmt.Errorf("open storage: %w", err)
+		}
+		return storage{
+			state: db.State(), sources: db.Sources(), jobs: db.Jobs(), matches: db.Matches(), applications: db.Applications(),
+			outbox: db.Outbox(), events: db.Events(), ledger: db.Governor(), purge: db.Purge, close: db.Close,
+		}, nil
+	case "postgres":
+		db, err := postgres.Open(ctx, c.Storage.DSN, postgres.Options{})
+		if err != nil {
+			return storage{}, fmt.Errorf("open postgres storage from %s: connection or schema initialization failed", c.Storage.DSNEnv)
 		}
 		return storage{
 			state: db.State(), sources: db.Sources(), jobs: db.Jobs(), matches: db.Matches(), applications: db.Applications(),
@@ -360,11 +372,19 @@ func buildProviders(c config.Config) (map[sources.Provider]app.Provider, error) 
 	if err != nil {
 		return nil, fmt.Errorf("fetch client: %w", err)
 	}
-	return map[sources.Provider]app.Provider{
+	providers := map[sources.Provider]app.Provider{
 		sources.Greenhouse: greenhouse.New(client, c.Providers.Greenhouse),
 		sources.Lever:      lever.New(client, c.Providers.Lever),
 		sources.Ashby:      ashby.New(client, c.Providers.Ashby),
-	}, nil
+	}
+	if len(c.Providers.Feeds) > 0 {
+		adapter, err := rss.New(client, c.Providers.Feeds)
+		if err != nil {
+			return nil, fmt.Errorf("rss provider: %w", err)
+		}
+		providers[sources.RSS] = adapter
+	}
+	return providers, nil
 }
 
 func hostFor(c config.Config, provider sources.Provider) string {
@@ -399,6 +419,17 @@ func providerHosts(c config.Config) []string {
 	}
 	if c.Providers.Lever == "" && !seen["api.eu.lever.co"] {
 		hosts = append(hosts, "api.eu.lever.co")
+	}
+	for _, feed := range c.Providers.Feeds {
+		u, err := url.Parse(feed)
+		if err != nil {
+			continue
+		}
+		host := strings.ToLower(u.Hostname())
+		if host != "" && !seen[host] {
+			seen[host] = true
+			hosts = append(hosts, host)
+		}
 	}
 	return hosts
 }
@@ -456,20 +487,36 @@ func seedCandidate(ctx context.Context, s storage, c config.Config) error {
 		return fmt.Errorf("seed candidate user: %w", err)
 	}
 	profile := c.CandidateProfile()
-	if _, err := s.matches.GetProfile(ctx, profile.UserID); errors.Is(err, app.ErrNotFound) {
+	storedProfile, err := s.matches.GetProfile(ctx, profile.UserID)
+	if errors.Is(err, app.ErrNotFound) {
 		if err := s.matches.PutProfile(ctx, profile, 0); err != nil {
 			return fmt.Errorf("seed candidate profile: %w", err)
 		}
 	} else if err != nil {
 		return fmt.Errorf("seed candidate profile: %w", err)
+	} else {
+		profile.Version = storedProfile.Version
+		if !reflect.DeepEqual(profile, storedProfile) {
+			if err := s.matches.PutProfile(ctx, profile, storedProfile.Version); err != nil {
+				return fmt.Errorf("update candidate profile: %w", err)
+			}
+		}
 	}
 	prefs := c.CandidatePreferences()
-	if _, err := s.matches.GetPreferences(ctx, prefs.UserID); errors.Is(err, app.ErrNotFound) {
+	storedPrefs, err := s.matches.GetPreferences(ctx, prefs.UserID)
+	if errors.Is(err, app.ErrNotFound) {
 		if err := s.matches.PutPreferences(ctx, prefs, 0); err != nil {
 			return fmt.Errorf("seed candidate preferences: %w", err)
 		}
 	} else if err != nil {
 		return fmt.Errorf("seed candidate preferences: %w", err)
+	} else {
+		prefs.Version = storedPrefs.Version
+		if !reflect.DeepEqual(prefs, storedPrefs) {
+			if err := s.matches.PutPreferences(ctx, prefs, storedPrefs.Version); err != nil {
+				return fmt.Errorf("update candidate preferences: %w", err)
+			}
+		}
 	}
 	return nil
 }
@@ -597,6 +644,9 @@ func (r *Runtime) RunMeasured(ctx context.Context, started time.Time) (tick.Repo
 	attrs := []any{"correlation_id", id, "outcome", report.Outcome, "mode", report.Mode}
 	if r.meter != nil {
 		attrs = append(attrs, "dynamodb_read_units", measured["dynamodb_read_units"], "dynamodb_write_units", measured["dynamodb_write_units"])
+	}
+	if errors.Is(err, rg.ErrClock) {
+		attrs = append(attrs, "clock", "refused", "remedy", "admin reset-clock")
 	}
 	r.log.Log(ctx, level, "tick", attrs...)
 	if err != nil {

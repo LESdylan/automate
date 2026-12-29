@@ -46,3 +46,6 @@ done
 
 go test -race -count=1 -v ./internal/infrastructure/postgres/... 2>&1 |
   awk '{ print } /--- SKIP:/ { skipped = 1 } END { exit skipped }'
+
+go test -race -count=1 -v -run 'TestCandidateProfileUpdate' ./internal/runtime/ 2>&1 |
+  awk '{ print } /--- SKIP:/ { skipped = 1 } END { exit skipped }'

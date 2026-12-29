@@ -1,8 +1,9 @@
 # Local runbook
 
-Run JobRadar42 on a workstation with no cloud account and no credentials. Three paths exist:
-a local process with the memory driver, the `core` Compose profile with SQLite, and the
-`development` Compose profile with SQLite and the mock providers.
+Run JobRadar42 on a workstation with no cloud account and no credentials. Four paths exist:
+a local process with the memory driver, the `core` Compose profile with SQLite, the
+`development` Compose profile with SQLite and the mock providers, and the optional `extended`
+Compose profile with PostgreSQL and the mock providers.
 
 ## Prerequisites
 
@@ -58,8 +59,9 @@ environment variables. `configs/jobradar.example.json` documents every field.
 | Variable | Example | Effect |
 |---|---|---|
 | `JOBRADAR_CONFIG` | `configs/jobradar.container.json` | Configuration file to load |
-| `JOBRADAR_STORAGE_DRIVER` | `memory`, `sqlite` | Persistence adapter; `dynamodb` is not built into this binary |
+| `JOBRADAR_STORAGE_DRIVER` | `memory`, `sqlite`, `postgres` | Persistence adapter; `dynamodb` is not built into this binary |
 | `JOBRADAR_STORAGE_PATH` | `/data/jobradar.db` | SQLite file, required for the `sqlite` driver |
+| `JOBRADAR_POSTGRES_DSN` | `postgres://user:pass@host:5432/db` | PostgreSQL connection string, read only from the environment variable named by `storage.dsn_env`; required for the `postgres` driver and never written to a config file or log |
 | `JOBRADAR_HTTP_LISTEN` | `127.0.0.1:8080` | HTTP listener for `serve` and `mock` |
 | `JOBRADAR_TICK_INTERVAL` | `2s` | Interval of the internal ticker |
 | `JOBRADAR_TELEGRAM_TOKEN` | a bot token | Read from the environment only, never from a config file |
@@ -75,11 +77,23 @@ lists the names with placeholder values.
 | `core` | `jobradar` | `serve` | `configs/jobradar.container.json` | `jobradar-data` | `127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}` |
 | `development` | `mock` | `mock` | None, environment only | None | `127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}` |
 | `development` | `jobradar-dev` | `serve` | `configs/jobradar.dev.json` | `jobradar-dev-data` | `127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}` |
+| `extended` | `postgres` | server image entrypoint | None | `jobradar-postgres-data` | None, compose network only |
+| `extended` | `mock-extended` | `mock` | None, environment only | None | `127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}` |
+| `extended` | `jobradar-extended` | `serve` | `configs/jobradar.extended.json` | None, state in PostgreSQL | `127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}` |
 
 `configs/` is mounted at `/etc/jobradar` read-only. `jobradar-dev` points the provider and Telegram
 base URLs at `http://mock:8081`, sets `allow_private_networks` to true, ticks every 2 s, and starts
 only once `mock` is healthy. Its Telegram token defaults to `dev-token` and is overridden by
 `JOBRADAR_TELEGRAM_TOKEN`.
+
+The `extended` profile mirrors `development` but stores state in PostgreSQL. `postgres` runs the
+pinned image `postgres:17.12-alpine` with a health check, CPU and memory limits and its own volume;
+it publishes no port outside the compose network. Its password comes only from `POSTGRES_PASSWORD`
+with no default in `compose.yaml`; `.env.example` lists the name with an empty value.
+`jobradar-extended` reads `configs/jobradar.extended.json`, points the provider and Telegram base
+URLs at `http://mock-extended:8081`, and receives `JOBRADAR_POSTGRES_DSN` built from that password.
+Migrations run at startup, as with SQLite. Set `POSTGRES_PASSWORD` before `extended-up`; the smoke
+test generates a random one for its own run.
 
 Every service runs as `65532:65532` with a read-only root filesystem, `/tmp` on tmpfs, all
 capabilities dropped, `no-new-privileges:true`, 0.50 CPU, a 256 MiB memory limit and a 64 MiB
@@ -91,7 +105,9 @@ reservation, `restart: unless-stopped` and a 15 s stop grace period.
 | `make docker-buildx` | Build linux/amd64 and linux/arm64 by cross-compilation, no push, no local load |
 | `make docker-up` / `make docker-down` | Start and stop the `core` profile |
 | `make dev-up` / `make dev-down` | Start and stop the `development` profile |
+| `make extended-up` / `make extended-down` | Start and stop the `extended` profile; set `POSTGRES_PASSWORD` first |
 | `make smoke` | Run `scripts/smoke-compose.sh` |
+| `make extended-smoke` | Run `scripts/smoke-extended.sh` |
 
 `VERSION` overrides the stamped binary version, `IMAGE_TAG` the image tag; the default image is
 `jobradar42:dev`.
@@ -111,14 +127,23 @@ per step and stops at the first failure.
 | 5 | `admin pause -reason smoke` reports paused, `admin resume` reports not paused |
 | 6 | The container runs as `65532:65532` with a read-only root filesystem, and the mock answers a Greenhouse list request on its published port |
 
+`make extended-smoke` runs the same assertions as the end-to-end test against PostgreSQL: a silent
+baseline, exactly one notification after a new job, still one after a restart, then pause and
+resume. It starts the `extended` profile under its own project name on ports 18084 and 18085,
+generates a random `POSTGRES_PASSWORD` for the run, and always removes the stack and its volume on
+exit, including on failure. Its ports and project name do not collide with the other smoke scripts.
+
 ## Ports
 
 | Port | Service | Binding |
 |---|---|---|
-| 8080 | `jobradar` and `jobradar-dev` | `127.0.0.1`, override with `JOBRADAR_HTTP_PORT` |
-| 8081 | `mock` | `127.0.0.1`, override with `JOBRADAR_MOCK_PORT` |
+| 8080 | `jobradar`, `jobradar-dev` and `jobradar-extended` | `127.0.0.1`, override with `JOBRADAR_HTTP_PORT` |
+| 8081 | `mock` and `mock-extended` | `127.0.0.1`, override with `JOBRADAR_MOCK_PORT` |
+| 5432 | `postgres` | Not published; reachable only inside the compose network |
 | 18080 | `jobradar-dev` during `make smoke` | `127.0.0.1`, fixed by the script |
 | 18081 | `mock` during `make smoke` | `127.0.0.1`, fixed by the script |
+| 18084 | `jobradar-extended` during `make extended-smoke` | `127.0.0.1`, fixed by the script |
+| 18085 | `mock-extended` during `make extended-smoke` | `127.0.0.1`, fixed by the script |
 
 `core` and `development` both publish `JOBRADAR_HTTP_PORT`. To run them at the same time, give one
 of them a different value; the smoke test already uses 18080 and 18081 so it cannot collide with
@@ -134,6 +159,7 @@ either stack.
 | Path | Content | Lifetime |
 |---|---|---|
 | `/data/jobradar.db` | SQLite database: sources, jobs, governor counters, lease, cursors | Named volume `jobradar-data` or `jobradar-dev-data` |
+| PostgreSQL `jobradar` database | Same entities as SQLite, for the `extended` profile | Named volume `jobradar-postgres-data` in the `postgres` service |
 | `/data/jobradar.db-wal`, `/data/jobradar.db-shm` | Write-ahead log and shared memory | Same volume, removed on a clean close |
 | `/etc/jobradar` | Configuration, mounted read-only from `configs/` | Host directory |
 | `/tmp` | Temporary files | tmpfs, discarded on stop |
@@ -166,12 +192,27 @@ an empty database and applies the migrations again.
 | Container stays `unhealthy` | No listener on the configured port, or the state is unreadable | `docker compose logs jobradar-dev`, then `docker compose exec jobradar-dev /jobradar health` |
 | `storage driver not built in this binary` | `JOBRADAR_STORAGE_DRIVER=dynamodb` | Use `memory` or `sqlite`; the DynamoDB adapter ships with the AWS runtime |
 | `sqlite storage path required` | `sqlite` driver with an empty path | Set `storage.path` or `JOBRADAR_STORAGE_PATH` |
+| `the postgres driver requires a DSN in JOBRADAR_POSTGRES_DSN` | `postgres` driver with the environment variable unset | Export the variable named by `storage.dsn_env`; the value is never read from a config file |
 | Smoke test fails at step 3 | Ticks are paused or the governor refused a reservation | `docker compose exec jobradar-dev /jobradar admin status` and `admin usage` before the teardown removes the stack |
 | `make audit` fails to reach the database | No network access | Re-run with network access; the vulnerability database is fetched at run time |
 
 ## Governor clock reset
 
 Use this procedure when the verified UTC time is more than one minute behind `LastActedAt` or exceeds `LastActedAt + MaxClockAdvance` with a positive bound. A long idle interval can exceed the bound because unchanged reads leave the action time unchanged. The reset is a governor API operation.
+
+The CLI wraps the reset:
+
+```sh
+bin/jobradar admin reset-clock -actor <name> -reason <text>
+```
+
+| When | What it does |
+|---|---|
+| The tick log or `admin status` reports a refused clock reading and names `admin reset-clock` | Calls `ResetClock` with the current UTC time, the operator name and the reason. Both flags are required; the command exits non-zero on refusal. |
+| After a successful reset | Prints the resulting pause state: paused, actor, reason. The system stays manually paused. |
+
+`admin resume` is the separate second step. The reset only re-bases the clock and pauses; it does
+not resume. Follow the usage review below before resuming.
 
 1. Stop workers and scheduled ticks. Correct the clocks on every writer and verify the current UTC time independently.
 2. On the affected store, call `governor.ResetClock(ctx, now, actor, reason)` with the verified time, the operator identity and the reason for the correction. The time must be nonzero and both strings must be nonempty. If the conditional write conflicts, check for another writer and verify the time again.

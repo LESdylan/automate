@@ -45,6 +45,10 @@ func (s *Store) ListMemberships(ctx context.Context, sourceID string, limit int,
 	return list[sources.Membership](ctx, s, query{pk: "SRC#" + sourceID, prefix: "J#"}, limit, cursor)
 }
 
+func (s *Store) ListJobMemberships(ctx context.Context, jobID string, limit int, cursor string) (app.Page[sources.Membership], error) {
+	return list[sources.Membership](ctx, s, query{pk: "JOB#" + jobID, prefix: "M#"}, limit, cursor)
+}
+
 func (s *Store) PutMembership(ctx context.Context, v sources.Membership, expected int64) error {
 	if err := v.Validate(); err != nil {
 		return fmt.Errorf("membership: %w", err)
@@ -58,7 +62,17 @@ func (s *Store) PutMembership(ctx context.Context, v sources.Membership, expecte
 	if reflect.DeepEqual(v, old) {
 		return nil
 	}
-	return s.save(ctx, k, &v, expected)
+	b := s.batch()
+	b.put(k, &v, expected)
+	memberPointer(b, old, v, expected)
+	return s.commit(ctx, b)
+}
+
+func memberPointer(b *batch, old, v sources.Membership, expected int64) {
+	if old.Version != 0 && old.JobID != v.JobID {
+		b.remove(jobMemberKey(old), expected)
+	}
+	b.put(jobMemberKey(v), &v, expected)
 }
 
 func (s *Store) GetJob(ctx context.Context, id string) (jobs.Job, error) {
@@ -278,6 +292,7 @@ func (s *Store) ApplyDelta(ctx context.Context, d app.JobDelta) error {
 	}
 	if memberChanged {
 		b.put(memberKey(m), &m, m.Version)
+		memberPointer(b, old, m, m.Version)
 	} else {
 		b.check(memberKey(m), m.Version)
 	}

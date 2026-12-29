@@ -141,7 +141,7 @@ func delta(id string) app.JobDelta {
 }
 
 func RunJobStore(t *testing.T, newStore func(*testing.T) app.JobStore) {
-	for _, name := range []string{"relocation", "rollback", "order and removal", "expiry", "unchanged", "pending"} {
+	for _, name := range []string{"relocation", "rollback", "order and removal", "expiry", "unchanged", "pending", "job memberships"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, s := t.Context(), newStore(t)
 			d := delta("b")
@@ -243,6 +243,35 @@ func RunJobStore(t *testing.T, newStore func(*testing.T) app.JobStore) {
 				check(t, err, nil)
 				equal(t, p.Items[0].PendingMatch, false)
 				equal(t, p.Items[0].Version, int64(2))
+			case "job memberships":
+				alias := sources.Membership{SourceID: "other", ExternalID: "z", JobID: "b", ContentHash: "hash", State: "active", AliasOf: new("b")}
+				check(t, s.PutMembership(ctx, alias, 0), nil)
+				closed := sources.Membership{SourceID: "third", ExternalID: "y", JobID: "b", ContentHash: "hash", State: "expired", EndedAt: new(Now())}
+				check(t, s.PutMembership(ctx, closed, 0), nil)
+				check(t, s.ApplyDelta(ctx, delta("c")), nil)
+				byJob := func(n int, c string) (app.Page[sources.Membership], error) {
+					return s.ListJobMemberships(ctx, "b", n, c)
+				}
+				order(t, byJob, func(m sources.Membership) string { return m.SourceID + "/" + m.ExternalID }, "board/b", "other/z", "third/y")
+				p, err := byJob(1, "")
+				check(t, err, nil)
+				_, err = s.ListJobMemberships(ctx, "c", 1, p.Cursor)
+				check(t, err, app.ErrInvalidCursor)
+				empty, err := s.ListJobMemberships(ctx, "missing", 10, "")
+				check(t, err, nil)
+				equal(t, len(empty.Items), 0)
+				alias.State, alias.EndedAt = "expired", new(Now())
+				check(t, s.PutMembership(ctx, alias, 1), nil)
+				closed.State, closed.EndedAt = "active", nil
+				check(t, s.PutMembership(ctx, closed, 1), nil)
+				order(t, byJob, func(m sources.Membership) string { return m.SourceID + "/" + m.ExternalID }, "board/b", "other/z", "third/y")
+				reopened, err := s.ListJobMemberships(ctx, "b", 10, "")
+				check(t, err, nil)
+				for _, m := range reopened.Items {
+					if m.SourceID == "third" && (m.State != "active" || m.EndedAt != nil) {
+						t.Fatalf("reopened membership: %+v", m)
+					}
+				}
 			}
 		})
 	}

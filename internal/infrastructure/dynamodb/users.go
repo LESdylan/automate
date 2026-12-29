@@ -82,6 +82,18 @@ func (s *Store) GetMatch(ctx context.Context, id, sk string) (candidates.JobMatc
 	return visible(m, s.now()), err
 }
 
+func (s *Store) GetMatchByJob(ctx context.Context, id, job string) (candidates.JobMatch, error) {
+	row, err := s.get(ctx, userKey(id, "JOB#"+job))
+	if err != nil {
+		return candidates.JobMatch{}, err
+	}
+	sk := stringAttr(row, "k")
+	if len(row) == 0 || sk == "" {
+		return candidates.JobMatch{}, app.ErrNotFound
+	}
+	return s.GetMatch(ctx, id, sk)
+}
+
 func (s *Store) ListMatches(ctx context.Context, id string, limit int, cursor string) (app.Page[candidates.JobMatch], error) {
 	p, err := list[candidates.JobMatch](ctx, s, query{pk: "USER#" + id, prefix: "MATCH#"}, limit, cursor)
 	now := s.now()
@@ -112,7 +124,9 @@ func (s *Store) PutMatch(ctx context.Context, m candidates.JobMatch, expected in
 		return s.save(ctx, k, &m, expected)
 	}
 	b := s.batch()
-	b.unique(userKey(m.UserID, "JOB#"+m.JobID))
+	pointer := userKey(m.UserID, "JOB#"+m.JobID).item()
+	pointer["v"], pointer["k"] = num(1), str(app.MatchKey(m))
+	b.putItem(pointer, 0)
 	b.put(k, &m, 0)
 	return s.commit(ctx, b)
 }

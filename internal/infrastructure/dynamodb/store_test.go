@@ -344,6 +344,59 @@ func TestEventExpiryGap(t *testing.T) {
 	}
 }
 
+type countingClient struct {
+	API
+	gets, queries int
+}
+
+func (c *countingClient) GetItem(ctx context.Context, in *sdk.GetItemInput, opts ...func(*sdk.Options)) (*sdk.GetItemOutput, error) {
+	c.gets++
+	return c.API.GetItem(ctx, in, opts...)
+}
+
+func (c *countingClient) Query(ctx context.Context, in *sdk.QueryInput, opts ...func(*sdk.Options)) (*sdk.QueryOutput, error) {
+	c.queries++
+	return c.API.Query(ctx, in, opts...)
+}
+
+func TestBoundedRecoveryReads(t *testing.T) {
+	s, ctx := fresh(t), t.Context()
+	m, out, n := notification()
+	check(t, s.PutMatch(ctx, m, 0), nil)
+	check(t, s.Enqueue(ctx, out, n, 1), nil)
+	j := exampleJob()
+	owner := sources.Membership{SourceID: j.SourceID, ExternalID: j.ExternalID, JobID: j.JobID, ContentHash: j.ContentHash, State: "active"}
+	check(t, s.ApplyDelta(ctx, app.JobDelta{Job: j, Member: owner}), nil)
+	alias := sources.Membership{SourceID: "lever:other", ExternalID: "z", JobID: j.JobID, ContentHash: j.ContentHash, State: "active", AliasOf: new(j.JobID)}
+	check(t, s.PutMembership(ctx, alias, 0), nil)
+	counter := &countingClient{API: s.client}
+	bounded := New(counter, s.table)
+	bounded.now = s.now
+	got, err := bounded.GetMatchByJob(ctx, m.UserID, m.JobID)
+	check(t, err, nil)
+	if got.JobID != m.JobID || got.IntentID == nil || counter.queries != 0 || counter.gets > 2 {
+		t.Fatalf("match by job: %+v gets=%d queries=%d", got, counter.gets, counter.queries)
+	}
+	_, err = bounded.GetMatchByJob(ctx, m.UserID, "missing")
+	check(t, err, app.ErrNotFound)
+	counter.gets, counter.queries = 0, 0
+	page, err := bounded.ListJobMemberships(ctx, j.JobID, 10, "")
+	check(t, err, nil)
+	if len(page.Items) != 2 || counter.queries != 1 || counter.gets != 0 {
+		t.Fatalf("job memberships: %+v gets=%d queries=%d", page.Items, counter.gets, counter.queries)
+	}
+	if page.Items[0].SourceID != j.SourceID || page.Items[1].SourceID != alias.SourceID || page.Items[1].ExternalID != alias.ExternalID {
+		t.Fatalf("order: %+v", page.Items)
+	}
+	alias.State, alias.EndedAt = "expired", new(contracts.Now())
+	check(t, s.PutMembership(ctx, alias, 1), nil)
+	page, err = bounded.ListJobMemberships(ctx, j.JobID, 10, "")
+	check(t, err, nil)
+	if len(page.Items) != 2 || page.Items[1].State != "expired" {
+		t.Fatalf("closed alias: %+v", page.Items)
+	}
+}
+
 func TestReservationRecovery(t *testing.T) {
 	s, ctx := fresh(t), t.Context()
 	now := contracts.Now()

@@ -241,11 +241,12 @@ func (n Notification) Validate() error {
 		return errors.New("incomplete notification")
 	}
 	switch n.Status {
-	case "pending", "delivered", "uncertain", "expired":
+	case "pending", "delivered", "uncertain", "failed", "expired":
 	default:
 		return errors.New("invalid delivery status")
 	}
-	if (n.Status == "delivered") != (n.NotifiedAt != nil) {
+	terminal := n.Status == "delivered" || n.Status == "failed"
+	if terminal != (n.NotifiedAt != nil) {
 		return errors.New("inconsistent delivery time")
 	}
 	return nil

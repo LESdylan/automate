@@ -143,7 +143,7 @@ func TestConcurrentReservations(t *testing.T) {
 		}
 	}
 	keys := []string{"M#1970-01", "D#1970-01-01"}
-	l, err := s.LoadCounters(ctx, keys, contracts.Now())
+	l, err := s.LoadCounters(ctx, keys, contracts.Now(), contracts.Now().Add(-24*time.Hour))
 	check(t, err, nil)
 	for _, k := range keys {
 		c := l.Periods[k]
@@ -402,15 +402,22 @@ func TestReservationRecovery(t *testing.T) {
 	now := contracts.Now()
 	for i := 0; i < 1001; i++ {
 		r := rg.Reservation{ID: fmt.Sprintf("hold-%04d", i), State: rg.Open, ValidUntil: now, Periods: []string{"M#1970-01"}, Reserved: rg.ResourceCost{"a": 1}}
+		if i == 1000 {
+			r.ValidUntil = now.Add(-time.Minute)
+		}
 		check(t, s.save(ctx, key{"RSV", r.ID}, &r, 0), nil)
 	}
 	for _, tc := range []struct {
+		at    time.Time
 		count int
 		first string
-	}{{1000, "hold-0000"}, {1, "hold-1000"}, {1000, "hold-0000"}} {
+	}{{now, 1001, "hold-1000"}, {now, 1001, "hold-1000"}, {now.Add(-time.Minute), 1, "hold-1000"}} {
 		s = New(s.client, s.table)
-		holds, err := s.ListExpired(ctx, now)
+		holds, err := s.ListExpired(ctx, tc.at)
 		check(t, err, nil)
+		if s.Meter().Snapshot().Write != 0 {
+			t.Fatal("listing expired holds wrote state")
+		}
 		if len(holds) != tc.count || holds[0].ID != tc.first {
 			t.Fatalf("expected %d holds starting with %s, got %d", tc.count, tc.first, len(holds))
 		}

@@ -64,6 +64,10 @@ func (s *server) telegram(w http.ResponseWriter, r *http.Request) {
 	var result any
 	method := r.PathValue("method")
 	switch method {
+	case "getUpdates", "sendMessage", "answerCallbackQuery", "setWebhook", "deleteWebhook", "getWebhookInfo":
+		s.calls[method]++
+	}
+	switch method {
 	case "getUpdates":
 		offset, limit := int64(0), 100
 		var err error
@@ -107,6 +111,18 @@ func (s *server) telegram(w http.ResponseWriter, r *http.Request) {
 		}
 		data["method"] = method
 		s.sent = append(s.sent, data)
+	case "setWebhook", "deleteWebhook":
+		target, _ := data["url"].(string)
+		if method == "setWebhook" && target == "" {
+			w.WriteHeader(400)
+			return
+		}
+		s.webhook = target
+		result = true
+		data["method"] = method
+		s.sent = append(s.sent, data)
+	case "getWebhookInfo":
+		result = object{"url": s.webhook, "pending_update_count": 0}
 	default:
 		w.WriteHeader(404)
 		return

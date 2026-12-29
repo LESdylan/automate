@@ -60,7 +60,10 @@ type clock struct{}
 
 func (clock) Now() time.Time { return time.Now().UTC() }
 
-type settings struct{ version string }
+type settings struct {
+	version string
+	webhook bool
+}
 
 type Option func(*settings)
 
@@ -95,6 +98,7 @@ type Runtime struct {
 	measured     atomic.Pointer[rg.ResourceCost]
 	lifecycle    context.Context
 	runs         sync.WaitGroup
+	webhook      *telegram.Webhook
 }
 
 type storage struct {
@@ -154,6 +158,22 @@ func openStorage(ctx context.Context, c config.Config) (storage, error) {
 	return storage{state: store, sources: store, jobs: store, matches: store, applications: store, outbox: store, events: store, ledger: memstore.New()}, nil
 }
 
+var ErrWebhookMode = errors.New("telegram webhook mode")
+
+func AllowWebhook() Option { return func(s *settings) { s.webhook = true } }
+
+func checkWebhookMode(c config.Config, allowed bool) error {
+	switch {
+	case c.Telegram.Mode != config.TelegramWebhook:
+		return nil
+	case !allowed:
+		return fmt.Errorf("%w needs a listener: run serve, or set telegram.mode to polling", ErrWebhookMode)
+	case c.Telegram.Token == "":
+		return fmt.Errorf("%w needs a bot token in %s", ErrWebhookMode, c.Telegram.TokenEnv)
+	}
+	return nil
+}
+
 func New(ctx context.Context, c config.Config, logger *slog.Logger, opts ...Option) (*Runtime, error) {
 	var options settings
 	for _, opt := range opts {
@@ -161,6 +181,9 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger, opts ...Opti
 	}
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("runtime config: %w", err)
+	}
+	if err := checkWebhookMode(c, options.webhook); err != nil {
+		return nil, err
 	}
 	s, err := openStorage(ctx, c)
 	if err != nil {
@@ -212,7 +235,7 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger, opts ...Opti
 	} else if len(c.Telegram.AllowedUserIDs) > 0 {
 		chatID = c.Telegram.AllowedUserIDs[0]
 	}
-	messenger, err := buildMessenger(c)
+	messenger, webhook, err := buildMessenger(c, logger)
 	if err != nil {
 		if s.close != nil {
 			_ = s.close()
@@ -269,7 +292,7 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger, opts ...Opti
 		}
 		return nil, err
 	}
-	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, lifecycle: ctx}
+	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, lifecycle: ctx, webhook: webhook}
 	steps := []tick.Step{controlStep{ctl}}
 	if usage != nil {
 		steps = append(steps, usageStep{provider: usage, governor: g, log: logger})
@@ -322,15 +345,28 @@ func buildUsageProvider(ctx context.Context, c config.Config, ledger rg.Store) (
 	return provider, nil
 }
 
-func buildMessenger(c config.Config) (app.Messenger, error) {
+func buildMessenger(c config.Config, logger *slog.Logger) (app.Messenger, *telegram.Webhook, error) {
 	if c.Telegram.Token == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	client, err := telegram.New(telegram.Config{BaseURL: c.Telegram.APIBaseURL, Token: c.Telegram.Token})
 	if err != nil {
-		return nil, fmt.Errorf("telegram client: %w", err)
+		return nil, nil, fmt.Errorf("telegram client: %w", err)
 	}
-	return client, nil
+	if c.Telegram.Mode != config.TelegramWebhook {
+		return client, nil, nil
+	}
+	inbox := &telegram.Inbox{}
+	webhook, err := telegram.NewWebhook(telegram.WebhookConfig{
+		Path:           c.Telegram.Webhook.Path,
+		Secret:         c.Telegram.Webhook.Secret,
+		AllowedUserIDs: c.Telegram.AllowedUserIDs,
+		Log:            logger,
+	}, inbox)
+	if err != nil {
+		return nil, nil, err
+	}
+	return inbox.Messenger(client), webhook, nil
 }
 
 func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, messenger app.Messenger, logger *slog.Logger) *bot.Step {
@@ -621,6 +657,8 @@ func (r *Runtime) measure(elapsed time.Duration, counters tick.Counters) rg.Reso
 	r.measured.Store(&clone)
 	return actual
 }
+
+func (r *Runtime) Webhook() *telegram.Webhook { return r.webhook }
 
 func (r *Runtime) Close() error {
 	r.runs.Wait()

@@ -4,6 +4,6 @@ output "cost_budget_name" {
 }
 
 output "usage_budget_name" {
-  description = "Name of the usage budget."
-  value       = aws_budgets_budget.usage.name
+  description = "Name of the usage budget, empty when the usage budget is disabled."
+  value       = try(aws_budgets_budget.usage[0].name, "")
 }

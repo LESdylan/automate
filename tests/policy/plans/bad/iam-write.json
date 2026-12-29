@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_iam_role_policy","change":{"actions":["create"],"after":{"policy":"{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"iam:GetRole\",\"iam:PutRolePolicy\"],\"Resource\":\"arn:aws:iam::000000000000:role/jobradar-test-runtime\"}]}"}}}]}

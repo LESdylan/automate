@@ -47,11 +47,13 @@ func jobEventCount(t *testing.T, store *memory.Store, kind events.Type, jobID st
 		if e.Type != kind {
 			continue
 		}
-		var payload map[string]string
+		var payload struct {
+			JobID string `json:"job_id"`
+		}
 		if err := json.Unmarshal(e.Payload, &payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload["job_id"] == jobID {
+		if payload.JobID == jobID {
 			n++
 		}
 	}
@@ -83,12 +85,15 @@ func sourceFailureKind(t *testing.T, store *memory.Store, sourceID string) strin
 		if e.Type != events.SourceFailed {
 			continue
 		}
-		var payload map[string]string
+		var payload struct {
+			SourceID string `json:"source_id"`
+			Kind     string `json:"failure_kind"`
+		}
 		if err := json.Unmarshal(e.Payload, &payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload["source_id"] == sourceID {
-			return payload["kind"]
+		if payload.SourceID == sourceID {
+			return payload.Kind
 		}
 	}
 	t.Fatalf("source.failed event for %s not found", sourceID)
@@ -437,7 +442,7 @@ func TestResumeReplaysDiscoveredEvent(t *testing.T) {
 	}
 }
 
-func TestResumeReplaysUpdatedEvent(t *testing.T) {
+func TestResumeAfterLostVersionClearsPendingWithoutUpdatedEvent(t *testing.T) {
 	provider := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", "https://jobs.example/1")}}
 	log := newCallLog()
 	f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: provider}, log)
@@ -464,8 +469,11 @@ func TestResumeReplaysUpdatedEvent(t *testing.T) {
 	if err := runStep(t, f); err != nil {
 		t.Fatal(err)
 	}
-	if got := jobEventCount(t, f.store, events.JobUpdated, jobID); got != 1 {
-		t.Fatalf("updated event not replayed: %d", got)
+	if got := jobEventCount(t, f.store, events.JobUpdated, jobID); got != 0 {
+		t.Fatalf("updated event emitted without its previous version: %d", got)
+	}
+	if membership(t, f.store, src.SourceID, "1").PendingMatch {
+		t.Fatal("membership left pending")
 	}
 }
 

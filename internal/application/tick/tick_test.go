@@ -1,0 +1,245 @@
+package tick_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/univers42/jobRadar42/internal/application/control"
+	"github.com/univers42/jobRadar42/internal/application/tick"
+	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
+	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/univers42/jobRadar42/pkg/resourcegovernor/memstore"
+)
+
+type step struct {
+	name    string
+	control bool
+	run     func(context.Context, *tick.Run) error
+}
+
+func (s step) Name() string                               { return s.name }
+func (s step) Control() bool                              { return s.control }
+func (s step) Run(ctx context.Context, r *tick.Run) error { return s.run(ctx, r) }
+
+type fixture struct {
+	now  time.Time
+	cfg  tick.Config
+	deps tick.Deps
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	now := time.Unix(0, 0).UTC()
+	clock := memory.FixedClock{Time: now}
+	store := memstore.New()
+	g, err := rg.New(store, clock.Now, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "day", Limit: 100}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fixture{now, tick.Config{Deadline: time.Second, LeaseName: "tick", LeaseTTL: time.Minute,
+		WorstCase: rg.ResourceCost{"requests": 10}, ControlCost: rg.ResourceCost{"requests": 1},
+		Measure: func(d time.Duration, c tick.Counters) rg.ResourceCost {
+			if d < 0 {
+				t.Error(d)
+			}
+			return rg.ResourceCost{"requests": c.Requests}
+		}}, tick.Deps{Governor: g, State: memory.New(clock), Reservations: store}}
+}
+
+func TestExecute(t *testing.T) {
+	failure := errors.New("step failure")
+	for _, tc := range []struct {
+		name, outcome string
+		want          []string
+		cost          int64
+		err           error
+	}{
+		{"paused", "skipped_paused", []string{"poll"}, 0, nil},
+		{"overlap", "skipped_overlap", []string{"poll"}, 0, nil},
+		{"unstarted duplicate", "skipped_duplicate", []string{"poll"}, 0, nil},
+		{"quota", "skipped_quota", []string{"poll"}, 0, nil},
+		{"step error", "failed", []string{"poll", "first"}, 2, failure},
+		{"timeout", "deadline_exceeded", []string{"poll", "first"}, 10, context.DeadlineExceeded},
+		{"normal", "completed", []string{"poll", "first", "last"}, 4, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			ctx := t.Context()
+			g := f.deps.Governor
+			var err error
+			switch tc.name {
+			case "paused":
+				err = g.Pause(ctx, "maintenance", "operator")
+			case "overlap":
+				_, err = f.deps.State.AcquireLease(ctx, "tick", "other", time.Minute, f.now)
+			case "quota":
+				f.cfg.WorstCase["requests"] = 90
+			case "unstarted duplicate":
+				_, err = g.Reserve(ctx, "slot", f.cfg.WorstCase)
+			case "timeout":
+				f.cfg.Deadline = 30 * time.Millisecond
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls []string
+			makeStep := func(name string) step {
+				return step{name, name == "poll", func(ctx context.Context, r *tick.Run) error {
+					calls = append(calls, name)
+					if _, ok := ctx.Deadline(); !ok || r.Remaining() <= 0 || r.Remaining() > f.cfg.Deadline {
+						t.Error("missing time bound")
+					}
+					if (r.Mode == rg.Paused) != (tc.name == "paused") {
+						t.Error(r.Mode)
+					}
+					var wg sync.WaitGroup
+					for range 2 {
+						wg.Go(func() { r.Counters.Add(tick.Counters{Requests: 1, BytesIn: 2, BytesOut: 3, Messages: 4, Items: 5}) })
+					}
+					wg.Wait()
+					if name == "first" {
+						if tc.name == "timeout" {
+							<-ctx.Done()
+							return nil
+						}
+						if tc.err != nil {
+							return tc.err
+						}
+					}
+					return nil
+				}}
+			}
+			worker := tick.New(f.cfg, f.deps, makeStep("first"), makeStep("poll"), makeStep("last"))
+			report, err := worker.Execute(ctx, "slot", f.now)
+			if !errors.Is(err, tc.err) || report.Outcome != tc.outcome || !slices.Equal(calls, tc.want) || len(report.Steps) != len(calls) {
+				t.Fatalf("%+v %v %v", report, err, calls)
+			}
+			n := int64(2 * len(calls))
+			if report.Counters != (tick.Counters{Requests: n, BytesIn: 2 * n, BytesOut: 3 * n, Messages: 4 * n, Items: 5 * n}) {
+				t.Fatal(report.Counters)
+			}
+			for i, s := range report.Steps {
+				if s.Name != calls[i] || s.Duration < 0 {
+					t.Fatal(s)
+				}
+			}
+			if tc.err != nil && !errors.Is(report.Steps[1].Error, tc.err) {
+				t.Fatal(report.Steps)
+			}
+			if tc.cost > 0 {
+				res, err := f.deps.Reservations.Get(ctx, "slot")
+				if err != nil || res.StartedAt == nil || res.State != rg.Committed || res.Actual["requests"] != tc.cost {
+					t.Fatal(res, err)
+				}
+			}
+			usage, err := g.(*rg.Governor).GetUsage(ctx)
+			if err != nil || usage.Used["requests"] != tc.cost+1 {
+				t.Fatal(usage, err)
+			}
+			if tc.name == "normal" {
+				again, err := worker.Execute(ctx, "slot", f.now)
+				if err != nil || again.Outcome != "skipped_duplicate" || len(calls) != 4 {
+					t.Fatal(again, err, calls)
+				}
+			}
+			if tc.name != "overlap" {
+				if _, err := f.deps.State.AcquireLease(ctx, "tick", "next", time.Minute, f.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestConcurrentExecute(t *testing.T) {
+	for _, id := range []string{"same", "different"} {
+		t.Run(id, func(t *testing.T) {
+			f := setup(t)
+			var calls atomic.Int32
+			entered, release := make(chan struct{}), make(chan struct{})
+			worker := tick.New(f.cfg, f.deps, step{"ordinary", false, func(ctx context.Context, _ *tick.Run) error {
+				if calls.Add(1) == 1 {
+					close(entered)
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-release:
+					return nil
+				}
+			}})
+			done := make(chan error, 1)
+			go func() { _, err := worker.Execute(t.Context(), "same", f.now); done <- err }()
+			select {
+			case <-entered:
+			case err := <-done:
+				t.Fatalf("first tick never entered: %v", err)
+			}
+			report, err := worker.Execute(t.Context(), id, f.now)
+			close(release)
+			if first := <-done; first != nil || err != nil || report.Outcome != "skipped_overlap" || calls.Load() != 1 {
+				t.Fatal(first, err, report, calls.Load())
+			}
+		})
+	}
+}
+
+func TestControlIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome string
+		mode          rg.OperatingMode
+		err           error
+	}{
+		{"pause in poll", "skipped_paused", rg.Paused, nil},
+		{"resume in poll", "completed", rg.Normal, nil},
+		{"pause during work", "failed", rg.Paused, rg.ErrPaused},
+		{"control error", "failed", rg.Normal, rg.ErrConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			ctx := t.Context()
+			c := control.New(control.Deps{Store: f.deps.State, Governor: f.deps.Governor, Notifier: &memory.Notifier{}, NoticeCost: rg.ResourceCost{"requests": 1}})
+			f.deps.Control = c
+			if tc.name == "resume in poll" {
+				if err := c.Pause(ctx, "maintenance", "operator"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			poll := step{"poll", true, func(ctx context.Context, _ *tick.Run) error {
+				switch tc.name {
+				case "pause in poll":
+					return c.Pause(ctx, "stop", "operator")
+				case "resume in poll":
+					return c.Resume(ctx, "operator")
+				case "control error":
+					return rg.ErrConflict
+				}
+				return nil
+			}}
+			ordinary := step{"work", false, func(work context.Context, _ *tick.Run) error {
+				switch tc.name {
+				case "pause during work":
+					if err := c.Pause(ctx, "stop", "operator"); err != nil {
+						return err
+					}
+					if !errors.Is(context.Cause(work), rg.ErrPaused) {
+						t.Error("active work was not cancelled")
+					}
+				case "resume in poll":
+				default:
+					t.Error("unexpected ordinary step")
+				}
+				return nil
+			}}
+			report, err := tick.New(f.cfg, f.deps, poll, ordinary).Execute(ctx, "slot", f.now)
+			if !errors.Is(err, tc.err) || report.Outcome != tc.outcome || report.Mode != tc.mode {
+				t.Fatal(report, err)
+			}
+		})
+	}
+}

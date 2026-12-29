@@ -54,31 +54,6 @@ func TestExpiryPartition(t *testing.T) {
 	check(t, err, nil)
 }
 
-func TestExistingGovernor(t *testing.T) {
-	ctx, s := t.Context(), fresh(t)
-	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	r := rg.Reservation{ID: "old", State: rg.Open, ValidUntil: at, Periods: []string{"M#2026-01"}, Reserved: rg.ResourceCost{"requests": 1}}
-	row, err := encode(key{"RSV", r.ID}, &r, 1)
-	check(t, err, nil)
-	b := s.batch()
-	b.putItem(row, 0)
-	b.put(governorKey(), &rg.State{Mode: rg.Normal}, 0)
-	check(t, b.saveCounters(r.Periods[0], rg.Counters{Claimed: r.Reserved}, nil), nil)
-	check(t, s.transact(ctx, b), nil)
-	for range 2 {
-		state, err := s.LoadState(ctx)
-		check(t, err, nil)
-		if !state.OpenedPeriods[r.Periods[0]] {
-			t.Fatal(state)
-		}
-		expired, err := s.ListExpired(ctx, at)
-		check(t, err, nil)
-		if len(expired) != 1 || expired[0].ID != r.ID {
-			t.Fatal(expired)
-		}
-	}
-}
-
 func TestLedgerEncoding(t *testing.T) {
 	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, n := range []int{0, 3000} {
@@ -104,6 +79,45 @@ func TestLedgerEncoding(t *testing.T) {
 			check(t, err, nil)
 			if len(d.hours) != 24 || d.totals["requests"] != int64(n) {
 				t.Fatal(d)
+			}
+		})
+	}
+}
+
+func TestGovernorCapacity(t *testing.T) {
+	for _, operation := range []string{"daily commits", "usage reads"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx, s := t.Context(), fresh(t)
+			now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+			g, err := rg.New(s, func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 1000}}})
+			check(t, err, nil)
+			meter := s.Meter()
+			meter.Reset()
+			if operation == "usage reads" {
+				for range 100 {
+					now = now.Add(time.Minute)
+					_, err := g.GetUsage(ctx)
+					check(t, err, nil)
+				}
+				if got := meter.Snapshot(); got.Write != 0 || got.Read <= 0 {
+					t.Fatalf("100 reads consumed %+v", got)
+				}
+				return
+			}
+			var tenth float64
+			for i := 1; i <= 400; i++ {
+				r, err := g.Reserve(ctx, now.Format(time.DateOnly), rg.ResourceCost{"requests": 1})
+				check(t, err, nil)
+				meter.Reset()
+				check(t, g.Commit(ctx, r.ID, r.Reserved), nil)
+				writes := meter.Snapshot().Write
+				if i == 10 {
+					tenth = writes
+				}
+				if i == 400 && (writes <= 0 || writes > tenth) {
+					t.Fatalf("commit 10 used %g writes, commit 400 used %g", tenth, writes)
+				}
+				now = now.AddDate(0, 0, 1)
 			}
 		})
 	}

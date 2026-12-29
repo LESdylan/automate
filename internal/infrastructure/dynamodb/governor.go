@@ -30,64 +30,33 @@ func (s *Store) LoadState(ctx context.Context) (rg.State, error) {
 		return rg.State{}, fmt.Errorf("%w: %w", rg.ErrUnreliable, err)
 	}
 	if state.OpenedPeriods == nil {
-		if err := s.upgradeGovernor(ctx, &state); err != nil {
-			return rg.State{}, fmt.Errorf("%w: %w", rg.ErrUnreliable, err)
-		}
+		return rg.State{}, rg.ErrUnreliable
 	}
 	return state, nil
 }
 
-func (s *Store) upgradeGovernor(ctx context.Context, state *rg.State) error {
-	state.OpenedPeriods = map[string]bool{}
-	for _, pk := range []string{"QUOTA", "RSV"} {
-		cursor := ""
-		for {
-			rows, next, err := s.page(ctx, query{pk: pk}, 1000, cursor)
-			if err != nil {
-				return err
-			}
-			for _, row := range rows {
-				if pk == "QUOTA" {
-					state.OpenedPeriods[stringAttr(row, "SK")] = true
-					continue
-				}
-				var r rg.Reservation
-				if err := decode(row, &r); err != nil {
-					return err
-				}
+func (s *Store) prunePeriods(ctx context.Context, state *rg.State, closing string) error {
+	if !state.PrunePeriods() {
+		return nil
+	}
+	cursor := ""
+	for {
+		page, err := list[rg.Reservation](ctx, s, query{pk: "RSV#OPEN"}, 1000, cursor)
+		if err != nil {
+			return fmt.Errorf("%w: read open periods: %w", rg.ErrUnreliable, err)
+		}
+		for _, r := range page.Items {
+			if r.ID != closing {
 				for _, period := range r.Periods {
 					state.OpenedPeriods[period] = true
 				}
-				if r.State != rg.Open {
-					continue
-				}
-				version, err := integer(row["v"])
-				if err != nil {
-					return err
-				}
-				b := s.batch()
-				b.check(governorKey(), state.Version)
-				b.check(key{"RSV", r.ID}, version)
-				row["PK"] = str("RSV#OPEN")
-				put := b.putItem(row, version)
-				*put.ConditionExpression = "attribute_not_exists(#v) OR #v = :v"
-				if err := s.transact(ctx, b); err != nil {
-					return err
-				}
 			}
-			if next == "" {
-				break
-			}
-			cursor = next
+		}
+		cursor = page.Cursor
+		if cursor == "" {
+			return nil
 		}
 	}
-	b := s.batch()
-	b.put(governorKey(), state, state.Version)
-	if err := s.transact(ctx, b); err != nil {
-		return err
-	}
-	state.Version++
-	return nil
 }
 
 func (s *Store) prepareState(ctx context.Context, state *rg.State) error {
@@ -107,6 +76,9 @@ func (s *Store) prepareState(ctx context.Context, state *rg.State) error {
 
 func (s *Store) SaveState(ctx context.Context, v rg.State) error {
 	if err := s.prepareState(ctx, &v); err != nil {
+		return err
+	}
+	if err := s.prunePeriods(ctx, &v, ""); err != nil {
 		return err
 	}
 	b := s.batch()
@@ -238,8 +210,8 @@ func (s *Store) day(ctx context.Context, at time.Time) (ledgerDay, error) {
 	return d, nil
 }
 
-func (s *Store) LoadCounters(ctx context.Context, periods []string, now time.Time, start ...time.Time) (rg.Ledger, error) {
-	l, err := rg.NewLedger(now, start...)
+func (s *Store) LoadCounters(ctx context.Context, periods []string, now, start time.Time) (rg.Ledger, error) {
+	l, err := rg.NewLedger(now, start)
 	if err != nil {
 		return rg.Ledger{}, err
 	}
@@ -336,7 +308,7 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 	if !errors.Is(err, rg.ErrNotFound) {
 		return stored, err
 	}
-	if r.State != rg.Open || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) > 0 || len(r.Reserved) == 0 || r.ValidUntil.IsZero() || len(claims) == 0 || len(claims) != len(r.Periods) || state.Version == math.MaxInt64 {
+	if r.State != rg.Open || r.StartBlocked || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) > 0 || len(r.Reserved) == 0 || r.ValidUntil.IsZero() || len(claims) == 0 || len(claims) != len(r.Periods) || state.Version == math.MaxInt64 {
 		return zero, rg.ErrInvalid
 	}
 	if err := s.prepareState(ctx, &state); err != nil {
@@ -376,6 +348,9 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 			return zero, err
 		}
 	}
+	if err := s.prunePeriods(ctx, &state, ""); err != nil {
+		return zero, err
+	}
 	for _, period := range r.Periods {
 		state.OpenedPeriods[period] = true
 	}
@@ -402,6 +377,13 @@ func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, st
 		return rg.ErrConflict
 	}
 	if err := s.prepareState(ctx, &state); err != nil {
+		return err
+	}
+	closing := ""
+	if after.State != rg.Open {
+		closing = stored.ID
+	}
+	if err := s.prunePeriods(ctx, &state, closing); err != nil {
 		return err
 	}
 	b := s.batch()

@@ -143,7 +143,7 @@ func TestConcurrentReservations(t *testing.T) {
 		}
 	}
 	keys := []string{"M#1970-01", "D#1970-01-01"}
-	l, err := s.LoadCounters(ctx, keys, contracts.Now())
+	l, err := s.LoadCounters(ctx, keys, contracts.Now(), contracts.Now().Add(-24*time.Hour))
 	check(t, err, nil)
 	for _, k := range keys {
 		c := l.Periods[k]

@@ -200,7 +200,7 @@ func attributes(value any) (fields, *int64, error) {
 	case *rg.State:
 		return fields{"m": &v.Mode, "r": &v.Reason, "s": &v.MarginSince, "p": &v.Pause, "u": &v.Snapshot, "o": &v.OpenedPeriods, "l": &v.LastActedAt}, &v.Version, nil
 	case *rg.Reservation:
-		return fields{"p": &v.Periods, "r": &v.Reserved, "a": &v.Actual, "s": &v.State, "u": &v.ValidUntil, "b": &v.StartedAt, "t": &v.SettledAt, "e": &v.Emergency}, nil, nil
+		return fields{"p": &v.Periods, "r": &v.Reserved, "a": &v.Actual, "s": &v.State, "u": &v.ValidUntil, "b": &v.StartedAt, "t": &v.SettledAt, "e": &v.Emergency, "x": &v.StartBlocked}, nil, nil
 	case *ledgerDay:
 		return fields{"t": &v.totals, "b": &v.legacy, "h": &v.hours}, &v.version, nil
 	}

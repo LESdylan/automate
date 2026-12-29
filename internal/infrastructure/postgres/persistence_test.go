@@ -116,7 +116,7 @@ func TestPersistenceAcrossReopen(t *testing.T) {
 		{"offset", func() (any, error) { return second.State().GetTelegramOffset(ctx) }, domain.TelegramOffset{NextUpdateID: new(int64(42)), Version: 1}},
 		{"reservation", func() (any, error) { return second.Governor().Get(ctx, "tick-1") }, reservation},
 		{"counters", func() (any, error) {
-			ledger, err := second.Governor().LoadCounters(ctx, periods, now)
+			ledger, err := second.Governor().LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
 			if err != nil {
 				return ledger, err
 			}

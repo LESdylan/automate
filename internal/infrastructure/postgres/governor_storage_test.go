@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 	"github.com/univers42/jobRadar42/pkg/resourcegovernor/storetest"
 )
 
@@ -36,4 +37,95 @@ func TestStorage(t *testing.T) {
 			return len(buckets), nil
 		}}
 	})
+}
+
+func TestGovernorUpgrade(t *testing.T) {
+	for _, period := range []string{"M#2026-01", "D#2026-01-01"} {
+		t.Run(period, func(t *testing.T) {
+			ctx := t.Context()
+			db := fresh(t)
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			g, err := rg.New(db.Governor(), func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 1000}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.Reserve(ctx, "hold", rg.ResourceCost{"requests": 1}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.handle.ExecContext(ctx, "DELETE FROM resource_quotas WHERE period_key = $1", period); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range []string{
+				"ALTER TABLE resource_reservations DROP COLUMN start_blocked",
+				"DELETE FROM schema_version WHERE version > 4",
+				"UPDATE governor_state SET opened_periods = NULL",
+			} {
+				if _, err := db.handle.ExecContext(ctx, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.GetUsage(ctx); !errors.Is(err, rg.ErrUnreliable) {
+				t.Fatalf("usage after counter loss: %v", err)
+			}
+		})
+	}
+}
+
+func TestGovernorLedgerRetention(t *testing.T) {
+	ctx := t.Context()
+	db := fresh(t)
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := day
+	s := db.Governor()
+	g, err := rg.New(s, func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "day", Limit: 1000}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := g.Reserve(ctx, "first", rg.ResourceCost{"requests": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Commit(ctx, r.ID, r.Reserved); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		age     time.Duration
+		buckets bool
+	}{
+		{8*24*time.Hour - time.Second, true}, {8 * 24 * time.Hour, false},
+	} {
+		now = day.Add(tc.age)
+		if _, err := s.ListExpired(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		var buckets sql.NullString
+		if err := db.handle.QueryRowContext(ctx, "SELECT buckets FROM resource_usage_ledger").Scan(&buckets); err != nil || buckets.Valid != tc.buckets {
+			t.Fatalf("age %v: buckets %+v, error %v", tc.age, buckets, err)
+		}
+		l, err := s.LoadCounters(ctx, r.Periods, now, day)
+		if err != nil || l.Overlap["requests"] != 1 {
+			t.Fatalf("age %v: %+v, %v", tc.age, l, err)
+		}
+	}
+	now = day.Add(time.Hour)
+	if err := g.ResetClock(ctx, now, "operator", "repair"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Resume(ctx, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := g.Reserve(ctx, "second", r.Reserved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Commit(ctx, next.ID, next.Reserved); err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.LoadCounters(ctx, r.Periods, now, day)
+	if err != nil || l.Overlap["requests"] != 2 || l.Recent["requests"] != 2 {
+		t.Fatalf("reopened day: %+v, %v", l, err)
+	}
 }

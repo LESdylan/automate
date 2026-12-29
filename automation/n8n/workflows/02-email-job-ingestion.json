@@ -1,0 +1,644 @@
+{
+  "name": "02-email-job-ingestion",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "4cf99f9d-6d60-47d3-a239-7f2c0c0affd6",
+      "name": "Mailbox schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 25,
+        "simple": true,
+        "filters": {
+          "q": "={{ $env.JOBRADAR_MAILBOX_QUERY || 'is:unread label:job-alerts' }}",
+          "includeSpamTrash": false
+        }
+      },
+      "id": "ee0fe56b-2eef-4b33-9f54-1f73ef93284d",
+      "name": "Read mailbox",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "name": "jobradar-mailbox"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst out = [];\nconst seen = {};\nfor (const it of items) {\n  const m = it.json;\n  if (m.error !== undefined) {\n    return [{ json: { empty: true } }];\n  }\n  const headers = {};\n  const hlist = (m.payload && m.payload.headers) || m.headers || [];\n  if (Array.isArray(hlist)) {\n    for (const h of hlist) {\n      headers[String(h.name || '').toLowerCase()] = h.value;\n    }\n  } else if (hlist && typeof hlist === 'object') {\n    for (const k of Object.keys(hlist)) {\n      headers[k.toLowerCase()] = hlist[k];\n    }\n  }\n  const messageId = headers['message-id'] || m.id || '';\n  if (!messageId || seen[messageId]) {\n    continue;\n  }\n  seen[messageId] = true;\n  let text = '';\n  if (typeof m.text === 'string') {\n    text = m.text;\n  } else if (m.payload && Array.isArray(m.payload.parts)) {\n    for (const p of m.payload.parts) {\n      if (p.mimeType === 'text/plain' && p.body && p.body.data) {\n        text = Buffer.from(p.body.data, 'base64').toString('utf8');\n        break;\n      }\n    }\n  } else if (m.payload && m.payload.body && m.payload.body.data) {\n    text = Buffer.from(m.payload.body.data, 'base64').toString('utf8');\n  } else if (typeof m.snippet === 'string') {\n    text = m.snippet;\n  }\n  const re = /https:\\/\\/(boards\\.greenhouse\\.io|jobs\\.lever\\.co|jobs\\.ashbyhq\\.com)\\/([A-Za-z0-9_-]{1,64})\\/(?:jobs\\/)?([A-Za-z0-9-]+)/g;\n  let match;\n  let n = 0;\n  while ((match = re.exec(text)) !== null && n < 10) {\n    const provider = match[1] === 'boards.greenhouse.io' ? 'greenhouse' : (match[1] === 'jobs.lever.co' ? 'lever' : 'ashby');\n    const token = match[2].toLowerCase();\n    const url = match[0];\n    out.push({ json: {\n      message_id: messageId,\n      source_id: provider + ':' + token,\n      provider: provider,\n      token: token,\n      posting: {\n        external_id: match[3],\n        title: String(headers.subject || 'Job alert').slice(0, 512),\n        listing_url: url,\n        apply_url: url,\n        excerpt: text.replace(/\\s+/g, ' ').trim().slice(0, 1024),\n        locations: null,\n        remote: null,\n        workplace_type: null,\n        employment_type: null,\n        language: null,\n        published_at: null,\n        provider_updated_at: null,\n        salary_min: null,\n        salary_max: null,\n        currency: null,\n        salary_period: null\n      }\n    } });\n    n++;\n  }\n}\nif (out.length === 0) {\n  return [{ json: { empty: true } }];\n}\nreturn out;"
+      },
+      "id": "15cc874f-3609-4460-bc54-5a2bedfa42d6",
+      "name": "Extract postings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "80b6b720-fb90-4340-a485-40db7325f187",
+              "leftValue": "={{ $json.empty }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "1d2d2a8b-ddd3-4c6a-9eec-d8946cbc5cfa",
+      "name": "Empty mailbox?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "4d306d10-954a-488e-a44d-8542cefe8eb7",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        3520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "75121fcb-2028-4c69-9418-e99ffd2138e8",
+      "name": "Split postings",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.ingest_current = { message_id: $json.message_id, source_id: $json.source_id };\nreturn [{ json: { source_id: $json.source_id, posting: $json.posting, message_id: $json.message_id, key: $json.message_id } }];"
+      },
+      "id": "8fa6211d-1a09-44eb-8e29-a0d38c12fd26",
+      "name": "Prepare ingest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JOBRADAR_BASE_URL }}/v1/jobs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ source_id: $json.source_id, postings: [$json.posting] }) }}"
+      },
+      "id": "a27843e0-fb9b-4705-8753-3324d238b139",
+      "name": "Ingest posting",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        160
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-bearer"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nif (status >= 200 && status < 300) {\n  return [{ json: { candidate: false, status: 'ingested', reason: null } }];\n}\nconst code = out.body && out.body.error ? out.body.error.code : (out.error !== undefined ? 'transport_error' : 'http_error');\nif (status === 404 && code === 'source_not_found') {\n  return [{ json: { candidate: true, status: null, reason: null } }];\n}\nreturn [{ json: { candidate: false, status: 'rejected', reason: code } }];"
+      },
+      "id": "0b396e5e-5906-4a45-9555-9de4d073aff2",
+      "name": "Classify ingest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "52ffffe6-969f-4e58-b337-51e426aaca49",
+              "leftValue": "={{ $json.candidate }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "9fd4927f-09dc-489b-b17e-2a009cf60783",
+      "name": "Candidate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst p = sd.ingest_current;\nconst parts = p.source_id.split(':');\nreturn [{ json: { candidates: [{ provider: parts[0], token: parts[1] }], key: 'candidate:' + p.source_id + ':' + p.message_id, source_id: p.source_id, message_id: p.message_id } }];"
+      },
+      "id": "cca2f24a-e2e0-4a82-b1d8-68ddbe6c6c10",
+      "name": "Prepare candidate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JOBRADAR_BASE_URL }}/v1/sources/candidates",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ candidates: $json.candidates }) }}"
+      },
+      "id": "0c644bbf-2477-4312-af39-4de0394a3c91",
+      "name": "Propose candidate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        320
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-bearer"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nif (status >= 200 && status < 300) {\n  return [{ json: { status: 'candidate', reason: null } }];\n}\nconst code = out.body && out.body.error ? out.body.error.code : (out.error !== undefined ? 'transport_error' : 'http_error');\nreturn [{ json: { status: 'rejected', reason: code } }];"
+      },
+      "id": "8454c4ad-912d-4e36-8eb4-8ccd9b7e380b",
+      "name": "Classify candidate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.ingest_results = sd.ingest_results || [];\nconst p = sd.ingest_current;\nsd.ingest_results.push({ message_id: p.message_id, source_id: p.source_id, status: $json.status, reason: $json.reason });\nreturn [{ json: { recorded: true } }];"
+      },
+      "id": "571991ad-e65c-45ed-b7ff-e32d1b98828d",
+      "name": "Record result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst results = sd.ingest_results || [];\nsd.ingest_results = [];\nconst ok = {};\nfor (const r of results) {\n  if (r.status === 'ingested' || r.status === 'candidate') {\n    ok[r.message_id] = true;\n  }\n}\nconst ids = Object.keys(ok);\nif (ids.length === 0) {\n  return [{ json: { empty: true } }];\n}\nreturn ids.map(id => ({ json: { message_id: id } }));"
+      },
+      "id": "1718d1cf-f9dc-4e1c-a3d9-dc5a85d48231",
+      "name": "Collect reads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "739032f5-f639-4250-909a-c9585e2ba024",
+              "leftValue": "={{ $json.empty }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "5b54bd77-014d-4a6a-a7a0-8e898ca7993f",
+      "name": "Empty reads?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3080,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "e0c2c136-8067-47ef-abe0-4388cb5289b4",
+      "name": "Split reads",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        3300,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "markAsRead",
+        "messageId": "={{ $json.message_id }}"
+      },
+      "id": "fdb98be6-68b9-44cd-8b05-d23410606a19",
+      "name": "Mark read",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3520,
+        320
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "name": "jobradar-mailbox"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    }
+  ],
+  "connections": {
+    "Mailbox schedule": {
+      "main": [
+        [
+          {
+            "node": "Read mailbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read mailbox": {
+      "main": [
+        [
+          {
+            "node": "Extract postings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract postings": {
+      "main": [
+        [
+          {
+            "node": "Empty mailbox?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Empty mailbox?": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Split postings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split postings": {
+      "main": [
+        [
+          {
+            "node": "Collect reads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare ingest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare ingest": {
+      "main": [
+        [
+          {
+            "node": "Ingest posting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ingest posting": {
+      "main": [
+        [
+          {
+            "node": "Classify ingest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify ingest": {
+      "main": [
+        [
+          {
+            "node": "Candidate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Candidate?": {
+      "main": [
+        [
+          {
+            "node": "Prepare candidate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare candidate": {
+      "main": [
+        [
+          {
+            "node": "Propose candidate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Propose candidate": {
+      "main": [
+        [
+          {
+            "node": "Classify candidate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify candidate": {
+      "main": [
+        [
+          {
+            "node": "Record result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record result": {
+      "main": [
+        [
+          {
+            "node": "Split postings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect reads": {
+      "main": [
+        [
+          {
+            "node": "Empty reads?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Empty reads?": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Split reads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split reads": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark read": {
+      "main": [
+        [
+          {
+            "node": "Split reads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

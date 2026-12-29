@@ -1,0 +1,787 @@
+{
+  "name": "05-budget-alert",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "f8b999a2-cb06-4015-82b3-a2c3358e3250",
+      "name": "Budget schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.budget_alerted = sd.budget_alerted || {};\nsd.budget_seen = sd.budget_alerted;\nsd.budget_keys = {};\nsd.budget_batch = [];\nsd.budget_last = sd.budget_cursor || '';\nreturn [{ json: { init: true } }];"
+      },
+      "id": "3d222680-496c-42b7-9ba4-78cef88be1fb",
+      "name": "Init budget",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst after = $json.after || sd.budget_cursor || '';\nreturn [{ json: { after: after, limit: 100 } }];"
+      },
+      "id": "91a8d4c5-317c-47bd-87ea-84d689a8a5aa",
+      "name": "Prepare pull",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.JOBRADAR_BASE_URL }}/v1/events",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "after",
+              "value": "={{ $json.after }}"
+            },
+            {
+              "name": "limit",
+              "value": "={{ $json.limit }}"
+            }
+          ]
+        }
+      },
+      "id": "ec481753-58cc-4f0e-af82-a2a9db589145",
+      "name": "Pull events",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-bearer"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nif (status < 200 || status >= 300) {\n  const code = out.body && out.body.error ? out.body.error.code : (out.error !== undefined ? 'transport_error' : 'http_error');\n  return [{ json: { ok: false, page: false, after: null, error: code, status: status } }];\n}\nconst body = out.body || {};\nconst events = Array.isArray(body.events) ? body.events : [];\nfor (const e of events) {\n  if ((e.type === 'quota.warning' || e.type === 'quota.critical' || e.type === 'system.paused' || e.type === 'system.resumed') && e.idempotency_key) {\n    const k = ((e.type === 'quota.warning' || e.type === 'quota.critical') ? e.payload.name + '|' + e.payload.period + '|' + e.payload.mode : e.idempotency_key);\n    if (!sd.budget_seen[k] && !sd.budget_keys[k]) {\n      sd.budget_keys[k] = true;\n      sd.budget_batch.push(e);\n    }\n  }\n  sd.budget_last = e.id;\n}\nconst next = body.next_cursor || null;\nreturn [{ json: { ok: true, page: next !== null, after: next, error: null, status: status } }];"
+      },
+      "id": "fc7d6bea-68ae-4255-8005-eb531b4080b6",
+      "name": "Classify pull",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "62db486a-a162-47e3-8b93-fb615e7f6140",
+              "leftValue": "={{ $json.ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "7de11205-8434-4a5c-9e27-d1a4f24b787d",
+      "name": "Pull ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nif ($json.error === 'cursor_gap' && !sd.budget_gap_reset) {\n  sd.budget_gap_reset = true;\n  sd.budget_cursor = '';\n  sd.budget_batch = [];\n  sd.budget_keys = {};\n  sd.budget_last = '';\n  return [{ json: { reset: true } }];\n}\nreturn [{ json: { reset: false } }];"
+      },
+      "id": "ac7cf808-6266-4e52-91c0-ed77094e96d9",
+      "name": "Handle gap",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6bec9ca7-8e6d-4783-9e91-a15dc01536f0",
+              "leftValue": "={{ $json.reset }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "92f81055-d85d-40d3-86ca-ef096daf4795",
+      "name": "Reset cursor?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        220
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "885eb42d-ccf4-4515-afee-451d1af6f116",
+      "name": "Stop no ack",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d77e7b66-1f06-4986-889e-25841b8f2c5b",
+              "leftValue": "={{ $json.page }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "13ac08ff-445c-47e8-aba2-8fd7275a97dc",
+      "name": "More pages?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: { after: $json.after } }];"
+      },
+      "id": "fa03ef92-e0ee-42f1-a830-b86f7c5149a0",
+      "name": "Next page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nreturn sd.budget_batch.map(e => ({ json: e }));"
+      },
+      "id": "3b202ecb-a173-457e-8a18-8b35a2d5c854",
+      "name": "Collect alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "3af41011-ae33-40ce-b754-67dcf66f46a4",
+      "name": "Split alerts",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst e = $json;\nconst quota = e.type === 'quota.warning' || e.type === 'quota.critical';\nconst key = quota ? e.payload.name + '|' + e.payload.period + '|' + e.payload.mode : e.idempotency_key;\nconst text = quota\n  ? 'resource ' + e.payload.name + ' period ' + e.payload.period + ' mode ' + e.payload.mode + ' used ' + e.payload.used + '/' + e.payload.limit + ' utilization ' + e.payload.utilization + '% forecast ' + e.payload.forecast\n  : 'system ' + e.type + ' reason ' + e.payload.reason + ' actor ' + e.payload.actor + ' mode ' + e.payload.mode;\nsd.alert_current = { key: key };\nreturn [{ json: { key: key, subject: 'JobRadar42 alert: ' + e.type, text: text } }];"
+      },
+      "id": "9daa237c-bd3c-414d-af32-7e39839c6db0",
+      "name": "Format alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.JOBRADAR_DIGEST_FROM }}",
+        "toEmail": "={{ $env.JOBRADAR_ALERT_TO }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": {}
+      },
+      "id": "d875949c-b0dc-4801-bb91-1c73784f96c9",
+      "name": "Send alert",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2420,
+        160
+      ],
+      "credentials": {
+        "smtp": {
+          "name": "jobradar-smtp"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.budget_alerted[sd.alert_current.key] = true;\nreturn [{ json: { recorded: true } }];"
+      },
+      "id": "30109d04-3542-43ba-acc4-0087c5fc3712",
+      "name": "Record alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst last = $json.last || sd.budget_last || '';\nif (!last) {\n  return [{ json: { skip_ack: true } }];\n}\nreturn [{ json: { skip_ack: false, consumer: 'budget', after: last, key: 'ack:budget:' + last } }];"
+      },
+      "id": "12d2426c-f2cf-4622-9562-dbf1afa7dccc",
+      "name": "Prepare ack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "94aae6dc-6985-42aa-a355-33c8fec02f34",
+              "leftValue": "={{ $json.skip_ack }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "20cbb3b8-4f3c-49fc-93ea-d0c614338eba",
+      "name": "Ack needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JOBRADAR_BASE_URL }}/v1/events/ack",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ consumer: $json.consumer, after: $json.after }) }}"
+      },
+      "id": "e74292b1-e8b2-44d0-88d7-07bd9896d400",
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        160
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-bearer"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nconst ok = status >= 200 && status < 300;\nconst code = !ok && out.body && out.body.error ? out.body.error.code : null;\nreturn [{ json: { ok: ok, status: status, error: code } }];"
+      },
+      "id": "f95e658a-536b-4321-b9aa-ff0dda9deedb",
+      "name": "Classify ack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3caa3293-ade4-444d-acbe-4523af5c3c58",
+              "leftValue": "={{ $json.ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "30ba53fe-86b0-4c77-b927-f041c6ed2435",
+      "name": "Ack ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3080,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.budget_cursor = $('Prepare ack').first().json.after || sd.budget_cursor;\nsd.budget_gap_reset = false;\nsd.budget_batch = [];\nsd.budget_keys = {};\nreturn [{ json: { done: true } }];"
+      },
+      "id": "bc966dcf-4fdd-46c3-ab88-1a048e821876",
+      "name": "Mark cursor",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        160
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "a77a2dc4-2abd-4642-8c1f-379a26cde73c",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        3520,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Budget schedule": {
+      "main": [
+        [
+          {
+            "node": "Init budget",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init budget": {
+      "main": [
+        [
+          {
+            "node": "Prepare pull",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare pull": {
+      "main": [
+        [
+          {
+            "node": "Pull events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pull events": {
+      "main": [
+        [
+          {
+            "node": "Classify pull",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify pull": {
+      "main": [
+        [
+          {
+            "node": "Pull ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pull ok?": {
+      "main": [
+        [
+          {
+            "node": "More pages?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle gap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle gap": {
+      "main": [
+        [
+          {
+            "node": "Reset cursor?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reset cursor?": {
+      "main": [
+        [
+          {
+            "node": "Prepare pull",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop no ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "More pages?": {
+      "main": [
+        [
+          {
+            "node": "Next page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Collect alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next page": {
+      "main": [
+        [
+          {
+            "node": "Prepare pull",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect alerts": {
+      "main": [
+        [
+          {
+            "node": "Split alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split alerts": {
+      "main": [
+        [
+          {
+            "node": "Prepare ack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format alert": {
+      "main": [
+        [
+          {
+            "node": "Send alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send alert": {
+      "main": [
+        [
+          {
+            "node": "Record alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record alert": {
+      "main": [
+        [
+          {
+            "node": "Split alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare ack": {
+      "main": [
+        [
+          {
+            "node": "Ack needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack needed?": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge": {
+      "main": [
+        [
+          {
+            "node": "Classify ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify ack": {
+      "main": [
+        [
+          {
+            "node": "Ack ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack ok?": {
+      "main": [
+        [
+          {
+            "node": "Mark cursor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop no ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark cursor": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

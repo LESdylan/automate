@@ -78,7 +78,7 @@ func TestConcurrentReservations(t *testing.T) {
 				outcomes[i] = err
 				return
 			}
-			ledger, err := db.Governor().LoadCounters(ctx, periods, now)
+			ledger, err := db.Governor().LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
 			if err != nil {
 				outcomes[i] = err
 				return
@@ -103,7 +103,7 @@ func TestConcurrentReservations(t *testing.T) {
 	if granted == 0 {
 		t.Fatal("no reservation granted")
 	}
-	ledger, err := db.Governor().LoadCounters(ctx, periods, now)
+	ledger, err := db.Governor().LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}

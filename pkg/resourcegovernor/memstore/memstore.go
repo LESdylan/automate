@@ -22,7 +22,7 @@ type Store struct {
 
 type dailyUsage struct {
 	total   rg.ResourceCost
-	buckets map[time.Time]rg.ResourceCost
+	buckets rg.HourlyUsage
 }
 
 func New() *Store {
@@ -34,6 +34,7 @@ func New() *Store {
 }
 
 func cloneState(s rg.State) rg.State {
+	s.OpenedPeriods = maps.Clone(s.OpenedPeriods)
 	s.Snapshot.Actual = maps.Clone(s.Snapshot.Actual)
 	s.Snapshot.Forecast = maps.Clone(s.Snapshot.Forecast)
 	s.Snapshot.Limits = maps.Clone(s.Snapshot.Limits)
@@ -71,7 +72,29 @@ func (s *Store) checkState(state rg.State) error {
 	return nil
 }
 
-func (s *Store) save(state rg.State) {
+func (s *Store) save(state rg.State, periods ...string) {
+	cutoff := state.PreserveAccounting(s.state, periods...)
+	if !cutoff.IsZero() {
+		for id, r := range s.reservations {
+			if r.RetentionExpired(cutoff) {
+				delete(s.reservations, id)
+			}
+		}
+		for day := range s.ledger {
+			if !day.AddDate(0, 13, 0).After(cutoff) {
+				delete(s.ledger, day)
+			}
+		}
+	}
+	if state.PrunePeriods(cutoff) {
+		for _, r := range s.reservations {
+			if r.State == rg.Open {
+				for _, key := range r.Periods {
+					state.OpenedPeriods[key] = true
+				}
+			}
+		}
+	}
 	state.Version++
 	s.state = cloneState(state)
 }
@@ -99,26 +122,33 @@ func increment(dst, amount rg.ResourceCost) error {
 	return nil
 }
 
-func (s *Store) LoadCounters(ctx context.Context, periods []string, now time.Time) (rg.Ledger, error) {
+func (s *Store) LoadCounters(ctx context.Context, periods []string, now, start time.Time) (rg.Ledger, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return rg.Ledger{}, err
 	}
-	l := rg.Ledger{Periods: make(map[string]rg.Counters), Recent: rg.ResourceCost{}, Observed: 24 * time.Hour}
+	l, err := rg.NewLedger(now, start)
+	if err != nil {
+		return rg.Ledger{}, err
+	}
+	state := s.state
 	for _, key := range periods {
 		c := s.counters[key]
 		c.Claimed = maps.Clone(c.Claimed)
 		c.Used = maps.Clone(c.Used)
+		if err := state.CheckCounter(key, c); err != nil {
+			return rg.Ledger{}, err
+		}
 		l.Periods[key] = c
 	}
-	start := now.UTC().Add(-l.Observed)
-	for _, day := range []time.Time{start, now.UTC()} {
-		for at, usage := range s.ledger[day.Truncate(24*time.Hour)].buckets {
-			if at.After(start) && !at.After(now) {
-				if err := increment(l.Recent, usage); err != nil {
-					return rg.Ledger{}, err
-				}
+	for day, entry := range s.ledger {
+		if day.Before(l.FirstDay()) {
+			continue
+		}
+		for _, bucket := range entry.buckets {
+			if err := l.AddBucket(bucket.Last, bucket.Cost); err != nil {
+				return rg.Ledger{}, err
 			}
 		}
 	}
@@ -150,7 +180,7 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 	if err := s.checkState(state); err != nil {
 		return rg.Reservation{}, err
 	}
-	if r.ID == "" || r.State != rg.Open || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) != 0 || len(r.Reserved) == 0 || r.ValidUntil.IsZero() || len(claims) != len(r.Periods) || len(claims) == 0 {
+	if r.ID == "" || r.State != rg.Open || r.StartBlocked || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) != 0 || len(r.Reserved) == 0 || r.ValidUntil.IsZero() || len(claims) != len(r.Periods) || len(claims) == 0 {
 		return rg.Reservation{}, rg.ErrInvalid
 	}
 	pending := make(map[string]rg.Counters)
@@ -160,6 +190,9 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 			return rg.Reservation{}, rg.ErrInvalid
 		}
 		c := s.counters[key]
+		if err := s.state.CheckCounter(key, c); err != nil {
+			return rg.Reservation{}, err
+		}
 		if c.Version != claim.Version {
 			return rg.Reservation{}, rg.ErrConflict
 		}
@@ -182,41 +215,8 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 	}
 	maps.Copy(s.counters, pending)
 	s.reservations[r.ID] = clone(r)
-	s.save(state)
+	s.save(state, r.Periods...)
 	return clone(r), nil
-}
-
-func sameHold(a, b rg.Reservation) bool {
-	return a.ID == b.ID && a.Emergency == b.Emergency && a.ValidUntil.Equal(b.ValidUntil) &&
-		slices.Equal(a.Periods, b.Periods) && maps.Equal(a.Reserved, b.Reserved)
-}
-
-func sameStart(a, b rg.Reservation) bool {
-	if a.StartedAt == nil || b.StartedAt == nil {
-		return a.StartedAt == b.StartedAt
-	}
-	return a.StartedAt.Equal(*b.StartedAt)
-}
-
-func validTransition(old, next rg.Reservation) bool {
-	if !sameHold(old, next) || old.State != rg.Open {
-		return false
-	}
-	if next.State == rg.Open {
-		return old.StartedAt == nil && next.StartedAt != nil && next.StartedAt.Before(old.ValidUntil) && next.SettledAt == nil && len(next.Actual) == 0
-	}
-	if next.SettledAt == nil || !sameStart(old, next) {
-		return false
-	}
-	switch next.State {
-	case rg.Committed:
-		return true
-	case rg.Released:
-		return old.StartedAt == nil && len(next.Actual) == 0 && next.SettledAt.Before(old.ValidUntil)
-	case rg.Settled:
-		return !next.SettledAt.Before(old.ValidUntil) && maps.Equal(next.Actual, old.Reserved)
-	}
-	return false
 }
 
 func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, state rg.State) error {
@@ -232,13 +232,14 @@ func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, st
 	if err := s.checkState(state); err != nil {
 		return err
 	}
-	if before.State != rg.Open || !sameHold(stored, before) || !sameStart(stored, before) || !validTransition(stored, after) {
+	if !stored.AllowsTransition(before, after) {
 		return rg.ErrConflict
 	}
 	if after.State != rg.Open {
+		change := stored.AccountingChange(after, state.LastActedAt)
 		pending := make(map[string]rg.Counters)
 		for _, key := range stored.Periods {
-			c, err := s.counters[key].Adjust(stored.Reserved, after.Actual)
+			c, err := s.counters[key].Adjust(change.Reserved, change.Actual)
 			if err != nil {
 				return err
 			}
@@ -248,24 +249,24 @@ func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, st
 			c.Version++
 			pending[key] = c
 		}
-		if len(after.Actual) > 0 {
-			at := after.SettledAt.UTC()
+		if !change.Actual.IsZero() {
+			at := change.SettledAt.UTC()
 			day := at.Truncate(24 * time.Hour)
 			entry := s.ledger[day]
-			total, bucket := rg.ResourceCost{}, rg.ResourceCost{}
+			total := rg.ResourceCost{}
 			maps.Copy(total, entry.total)
-			maps.Copy(bucket, entry.buckets[at])
-			if err := increment(total, after.Actual); err != nil {
-				return err
-			}
-			if err := increment(bucket, after.Actual); err != nil {
+			if err := increment(total, change.Actual); err != nil {
 				return err
 			}
 			if entry.buckets == nil {
-				entry.buckets = make(map[time.Time]rg.ResourceCost)
+				entry.buckets = rg.HourlyUsage{}
 			}
-			entry.total, entry.buckets[at] = total, bucket
+			if err := entry.buckets.Record(at, change.Actual); err != nil {
+				return err
+			}
+			entry.total = total
 			s.ledger[day] = entry
+			state.RecordLedgerDay(day)
 		}
 		maps.Copy(s.counters, pending)
 	}
@@ -275,26 +276,15 @@ func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, st
 }
 
 func (s *Store) ListExpired(ctx context.Context, now time.Time) ([]rg.Reservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	var expired []rg.Reservation
-	for id, r := range s.reservations {
+	for _, r := range s.reservations {
 		if r.State == rg.Open && !r.ValidUntil.After(now) {
 			expired = append(expired, clone(r))
-		}
-		if r.RetentionExpired(now) {
-			delete(s.reservations, id)
-		}
-	}
-	for day, entry := range s.ledger {
-		if !day.AddDate(0, 13, 0).After(now) {
-			delete(s.ledger, day)
-		} else if entry.buckets != nil && !day.Add(48*time.Hour).After(now) {
-			entry.buckets = nil
-			s.ledger[day] = entry
 		}
 	}
 	return expired, nil

@@ -125,7 +125,7 @@ func TestUnreliable(t *testing.T) {
 		{row: item{"v": num(1)}}, {row: item{"v": num(1), "claimed": str("broken"), "used": costMap(rg.ResourceCost{})}},
 		{row: item{"v": num(1), "claimed": costMap(rg.ResourceCost{"a": 1}), "used": costMap(rg.ResourceCost{"a": 2})}},
 	} {
-		_, err := New(c, "table").LoadCounters(t.Context(), []string{"M#1970-01"}, contracts.Now())
+		_, err := New(c, "table").LoadCounters(t.Context(), []string{"M#1970-01"}, contracts.Now(), contracts.Now().Add(-24*time.Hour))
 		check(t, err, rg.ErrUnreliable)
 		if c.err != nil && !errors.Is(err, c.err) {
 			t.Fatal(err)

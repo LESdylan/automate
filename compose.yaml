@@ -282,6 +282,62 @@ services:
       jobradar-automation:
         condition: service_healthy
 
+  postgres:
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    profiles:
+      - extended
+    environment:
+      POSTGRES_USER: jobradar
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: jobradar
+    volumes:
+      - jobradar-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -h 127.0.0.1 -p 5432 -U jobradar -d jobradar -q
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    cpus: "1.00"
+    mem_limit: 512m
+    mem_reservation: 128m
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+  mock-extended:
+    <<: *jobradar
+    profiles:
+      - extended
+    command:
+      - mock
+    environment:
+      JOBRADAR_STORAGE_DRIVER: memory
+      JOBRADAR_HTTP_LISTEN: 0.0.0.0:8081
+    ports:
+      - "127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}:8081"
+
+  jobradar-extended:
+    <<: *jobradar
+    profiles:
+      - extended
+    command:
+      - serve
+    environment:
+      JOBRADAR_CONFIG: /etc/jobradar/jobradar.extended.json
+      JOBRADAR_TELEGRAM_TOKEN: ${JOBRADAR_TELEGRAM_TOKEN:-dev-token}
+      JOBRADAR_POSTGRES_DSN: postgres://jobradar:${POSTGRES_PASSWORD}@postgres:5432/jobradar?sslmode=disable
+    volumes:
+      - ./configs:/etc/jobradar:ro
+    ports:
+      - "127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mock-extended:
+        condition: service_healthy
+
 networks:
   ai:
     driver: bridge
@@ -301,4 +357,5 @@ volumes:
   jobradar-ai-data:
   jobradar-ai-test-data:
   ollama-models:
+  jobradar-postgres-data:
   n8n-data:

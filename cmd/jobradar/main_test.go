@@ -55,7 +55,7 @@ func TestAdmin(t *testing.T) {
 		paused         bool
 	}{{"pause", "maintenance", true}, {"status", "", true}, {"resume", "", false}, {"status", "", false}, {"usage", "", false}} {
 		var out bytes.Buffer
-		err := admin(t.Context(), r, tc.action, tc.reason, &out)
+		err := admin(t.Context(), r, tc.action, tc.reason, "", &out)
 		var v struct {
 			Paused bool
 			Mode   string

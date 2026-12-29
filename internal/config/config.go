@@ -92,6 +92,8 @@ type Config struct {
 		Table      string `json:"table"`
 		Endpoint   string `json:"endpoint"`
 		Region     string `json:"region"`
+		DSNEnv     string `json:"dsn_env"`
+		DSN        string `json:"-"`
 		ReadUnits  int64  `json:"read_units"`
 		WriteUnits int64  `json:"write_units"`
 	} `json:"storage"`
@@ -113,6 +115,7 @@ type Config struct {
 	Governor struct {
 		Limits          []Limit `json:"limits"`
 		RequireSnapshot bool    `json:"require_snapshot"`
+		MaxClockAdvance string  `json:"max_clock_advance"`
 	} `json:"governor"`
 	HTTP struct {
 		Listen                   string `json:"listen"`
@@ -136,10 +139,11 @@ type Config struct {
 	} `json:"metrics"`
 	AI        AIConfig `json:"ai"`
 	Providers struct {
-		Greenhouse           string `json:"greenhouse"`
-		Lever                string `json:"lever"`
-		Ashby                string `json:"ashby"`
-		AllowPrivateNetworks bool   `json:"allow_private_networks"`
+		Greenhouse           string            `json:"greenhouse"`
+		Lever                string            `json:"lever"`
+		Ashby                string            `json:"ashby"`
+		Feeds                map[string]string `json:"feeds"`
+		AllowPrivateNetworks bool              `json:"allow_private_networks"`
 	} `json:"providers"`
 	Telegram struct {
 		APIBaseURL         string  `json:"api_base_url"`
@@ -157,23 +161,28 @@ type Config struct {
 		Seeds           []SourceSeed `json:"seeds"`
 	} `json:"discovery"`
 	Candidate struct {
-		UserID                  string   `json:"user_id"`
-		TelegramUserID          string   `json:"telegram_user_id"`
-		ChatID                  string   `json:"chat_id"`
-		Enabled                 bool     `json:"enabled"`
-		AlertsEnabled           bool     `json:"alerts_enabled"`
-		Threshold               float64  `json:"threshold"`
-		AcceptedSeniorityLevels []string `json:"accepted_seniority_levels"`
-		Categories              []string `json:"categories"`
-		Titles                  []string `json:"titles"`
-		Skills                  []string `json:"skills"`
-		Languages               []string `json:"languages"`
-		Countries               []string `json:"countries"`
-		ExperienceYears         *float64 `json:"experience_years"`
-		Seniority               string   `json:"seniority"`
-		Locations               []string `json:"locations"`
-		RemotePolicies          []string `json:"remote_policies"`
-		EmploymentTypes         []string `json:"employment_types"`
+		UserID                  string              `json:"user_id"`
+		TelegramUserID          string              `json:"telegram_user_id"`
+		ChatID                  string              `json:"chat_id"`
+		Enabled                 bool                `json:"enabled"`
+		AlertsEnabled           bool                `json:"alerts_enabled"`
+		Threshold               float64             `json:"threshold"`
+		AcceptedSeniorityLevels []string            `json:"accepted_seniority_levels"`
+		Categories              []string            `json:"categories"`
+		Titles                  []string            `json:"titles"`
+		Skills                  []string            `json:"skills"`
+		Languages               []string            `json:"languages"`
+		Countries               []string            `json:"countries"`
+		ExperienceYears         *float64            `json:"experience_years"`
+		Seniority               string              `json:"seniority"`
+		Locations               []string            `json:"locations"`
+		RemotePolicies          []string            `json:"remote_policies"`
+		EmploymentTypes         []string            `json:"employment_types"`
+		AcceptsRelocation       bool                `json:"accepts_relocation"`
+		RemoteEligibility       []string            `json:"remote_eligibility"`
+		ExcludedCompanyIDs      []string            `json:"excluded_company_ids"`
+		ExcludedTitleKeywords   []string            `json:"excluded_title_keywords"`
+		SkillAliases            map[string][]string `json:"skill_aliases"`
 	} `json:"candidate"`
 	Log struct {
 		Level string `json:"level"`
@@ -190,6 +199,7 @@ type SourceSeed struct {
 func Default() Config {
 	var c Config
 	c.Storage.Driver = "memory"
+	c.Storage.DSNEnv = "JOBRADAR_POSTGRES_DSN"
 	c.Storage.ReadUnits, c.Storage.WriteUnits = 10, 15
 	c.AWS.MemoryMB, c.AWS.LogLineBytes = 256, 400
 	c.AWS.FreeTier = FreeTier{Interval: "6h", MaxPages: 10, PageSize: 100}
@@ -234,11 +244,22 @@ func (c Config) Redacted() map[string]any {
 }
 
 func (c Config) Policy() rg.Policy {
-	p := rg.Policy{RequireSnapshot: c.Governor.RequireSnapshot, ReservationTTL: c.Tick.LeaseTTL}
+	p := rg.Policy{RequireSnapshot: c.Governor.RequireSnapshot, ReservationTTL: c.Tick.LeaseTTL, MaxClockAdvance: c.maxClockAdvance()}
 	for _, l := range c.Governor.Limits {
 		p.Limits = append(p.Limits, rg.Limit{Resource: l.Resource, Period: l.Period, Class: l.Class, Limit: l.Limit, CutoffBasisPoints: l.CutoffBasisPoints})
 	}
 	return p
+}
+
+func (c Config) maxClockAdvance() time.Duration {
+	if c.Governor.MaxClockAdvance == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(c.Governor.MaxClockAdvance)
+	if err != nil || d < 0 {
+		return 0
+	}
+	return d
 }
 
 func (c Config) Validate() error {
@@ -262,6 +283,13 @@ func (c Config) Validate() error {
 			if err := validateEndpoint(c.Storage.Endpoint); err != nil {
 				return err
 			}
+		}
+	case "postgres":
+		if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", c.Storage.DSNEnv); !ok {
+			return errors.New("invalid postgres DSN environment variable name")
+		}
+		if c.Storage.DSN == "" {
+			return errors.New("the postgres driver requires a DSN in " + c.Storage.DSNEnv)
 		}
 	default:
 		return errors.New("invalid storage driver")
@@ -294,6 +322,9 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
+	if err := c.validateFeeds(); err != nil {
+		return err
+	}
 	if err := validateAPIBaseURL(c.Telegram.APIBaseURL, c.Providers.AllowPrivateNetworks); err != nil {
 		return err
 	}
@@ -318,6 +349,11 @@ func (c Config) Validate() error {
 	if err := level.UnmarshalText([]byte(c.Log.Level)); err != nil {
 		return fmt.Errorf("log level: %w", err)
 	}
+	if c.Governor.MaxClockAdvance != "" {
+		if d, err := time.ParseDuration(c.Governor.MaxClockAdvance); err != nil || d < 0 {
+			return errors.New("invalid governor max clock advance")
+		}
+	}
 	for _, l := range c.Governor.Limits {
 		switch l.Class {
 		case "billing", "service", "local", "application", "external", "external_api":
@@ -339,6 +375,31 @@ func validateAPIBaseURL(raw string, allowPrivate bool) error {
 	ip := net.ParseIP(u.Hostname())
 	if !allowPrivate && (strings.EqualFold(u.Hostname(), "localhost") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate())) {
 		return errors.New("private API address disabled")
+	}
+	return nil
+}
+
+func (c Config) validateFeeds() error {
+	if len(c.Providers.Feeds) > 50 {
+		return errors.New("at most 50 feeds")
+	}
+	seen := make(map[string]bool, len(c.Providers.Feeds))
+	for token, feed := range c.Providers.Feeds {
+		if _, err := sources.NewID(sources.RSS, token); err != nil {
+			return fmt.Errorf("feed %q: %w", token, err)
+		}
+		key := strings.ToLower(token)
+		if seen[key] {
+			return fmt.Errorf("feed %q is registered twice", key)
+		}
+		seen[key] = true
+		u, err := url.Parse(feed)
+		if err != nil || u.Hostname() == "" || u.User != nil {
+			return fmt.Errorf("feed %q: invalid URL", token)
+		}
+		if u.Scheme != "https" && (u.Scheme != "http" || !c.Providers.AllowPrivateNetworks) {
+			return fmt.Errorf("feed %q: https required", token)
+		}
 	}
 	return nil
 }
@@ -506,9 +567,16 @@ func (c Config) validateDiscovery() error {
 			return errors.New("invalid discovery user ID")
 		}
 	}
+	registered := make(map[string]bool, len(c.Providers.Feeds))
+	for token := range c.Providers.Feeds {
+		registered[strings.ToLower(token)] = true
+	}
 	for _, seed := range c.Discovery.Seeds {
 		if _, err := sources.NewID(sources.Provider(seed.Provider), seed.Token); err != nil {
 			return fmt.Errorf("seed source: %w", err)
+		}
+		if sources.Provider(seed.Provider) == sources.RSS && !registered[strings.ToLower(seed.Token)] {
+			return fmt.Errorf("seed source: rss token %q has no registered feed", seed.Token)
 		}
 		if seed.Priority == "" {
 			continue
@@ -533,6 +601,26 @@ func (c Config) validateCandidate() error {
 	id, err := strconv.ParseInt(k.TelegramUserID, 10, 64)
 	if err != nil || id <= 0 {
 		return errors.New("invalid candidate Telegram user ID")
+	}
+	for _, v := range k.RemoteEligibility {
+		if strings.TrimSpace(v) == "" {
+			return errors.New("invalid remote eligibility")
+		}
+	}
+	for _, v := range k.ExcludedTitleKeywords {
+		if strings.TrimSpace(v) == "" {
+			return errors.New("invalid excluded title keyword")
+		}
+	}
+	for skill, aliases := range k.SkillAliases {
+		if strings.TrimSpace(skill) == "" {
+			return errors.New("invalid skill alias")
+		}
+		for _, alias := range aliases {
+			if strings.TrimSpace(alias) == "" {
+				return errors.New("invalid skill alias")
+			}
+		}
 	}
 	if err := c.CandidateProfile().Validate(); err != nil {
 		return fmt.Errorf("candidate profile: %w", err)
@@ -563,6 +651,7 @@ func (c Config) CandidateProfile() candidates.CandidateProfile {
 		{k.Skills, &profile.Skills},
 		{k.Languages, &profile.Languages},
 		{k.Countries, &profile.Countries},
+		{k.RemoteEligibility, &profile.RemoteEligibility},
 	} {
 		if field.values != nil {
 			*field.target = new(slices.Clone(field.values))
@@ -574,6 +663,13 @@ func (c Config) CandidateProfile() candidates.CandidateProfile {
 	if k.Seniority != "" {
 		profile.Seniority = new(k.Seniority)
 	}
+	if k.SkillAliases != nil {
+		aliases := make(map[string][]string, len(k.SkillAliases))
+		for skill, list := range k.SkillAliases {
+			aliases[skill] = slices.Clone(list)
+		}
+		profile.SkillAliases = aliases
+	}
 	return profile
 }
 
@@ -583,7 +679,8 @@ func (c Config) CandidatePreferences() candidates.UserPreferences {
 	if threshold == 0 {
 		threshold = float64(c.Discovery.NotifyThreshold)
 	}
-	prefs := candidates.UserPreferences{UserID: k.UserID, AlertsEnabled: k.AlertsEnabled, Threshold: threshold}
+	prefs := candidates.UserPreferences{UserID: k.UserID, AlertsEnabled: k.AlertsEnabled, Threshold: threshold,
+		AcceptsRelocation: k.AcceptsRelocation, ExcludedCompanyIDs: slices.Clone(k.ExcludedCompanyIDs), ExcludedTitleKeywords: slices.Clone(k.ExcludedTitleKeywords)}
 	for _, field := range []struct {
 		values []string
 		target **[]string
@@ -717,6 +814,7 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 	for key, dest := range map[string]*string{
 		"STORAGE_DRIVER": &c.Storage.Driver, "STORAGE_PATH": &c.Storage.Path, "HTTP_LISTEN": &c.HTTP.Listen,
 		"STORAGE_TABLE": &c.Storage.Table, "STORAGE_ENDPOINT": &c.Storage.Endpoint, "STORAGE_REGION": &c.Storage.Region,
+		"STORAGE_DSN_ENV": &c.Storage.DSNEnv, "GOVERNOR_MAX_CLOCK_ADVANCE": &c.Governor.MaxClockAdvance,
 		"AWS_REGION": &c.AWS.Region, "AWS_ENDPOINT": &c.AWS.Endpoint, "AWS_SCHEDULE_NAME": &c.AWS.ScheduleName,
 		"AWS_TELEGRAM_TOKEN_PARAM": &c.AWS.TelegramTokenParam,
 		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby,
@@ -775,6 +873,7 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 	}
 	c.Telegram.Token = os.Getenv(c.Telegram.TokenEnv)
 	c.HTTP.Token = os.Getenv(c.HTTP.TokenEnv)
+	c.Storage.DSN = os.Getenv(c.Storage.DSNEnv)
 	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}

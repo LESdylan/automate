@@ -19,12 +19,14 @@ import (
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
 
-var errInterrupted = errors.New("interrupted")
+var errInterrupted = context.Canceled
 
 type callLog struct {
-	mu     sync.Mutex
-	counts map[string]int
-	hook   func(method string, call int) error
+	mu        sync.Mutex
+	counts    map[string]int
+	hook      func(method string, call int) error
+	listings  int
+	conflicts int
 }
 
 func newCallLog() *callLog { return &callLog{counts: make(map[string]int)} }
@@ -63,6 +65,32 @@ func (l *callLog) reset() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.counts = make(map[string]int)
+	l.listings = 0
+	l.conflicts = 0
+}
+
+func (l *callLog) listing() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.listings++
+}
+
+func (l *callLog) listingCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.listings
+}
+
+func (l *callLog) conflict() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.conflicts++
+}
+
+func (l *callLog) conflictCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.conflicts
 }
 
 type guardedStore struct {
@@ -87,6 +115,9 @@ func (g *guardedStore) PutSource(ctx context.Context, v sources.Source, expected
 func (g *guardedStore) ListMemberships(ctx context.Context, id string, limit int, cursor string) (app.Page[sources.Membership], error) {
 	if err := g.log.enter("ListMemberships(" + id + ")"); err != nil {
 		return app.Page[sources.Membership]{}, err
+	}
+	if cursor == "" {
+		g.log.listing()
 	}
 	return g.Store.ListMemberships(ctx, id, limit, cursor)
 }
@@ -130,7 +161,11 @@ func (g *guardedStore) ApplyDelta(ctx context.Context, d app.JobDelta) error {
 	if err := g.log.enter("ApplyDelta"); err != nil {
 		return err
 	}
-	return g.Store.ApplyDelta(ctx, d)
+	err := g.Store.ApplyDelta(ctx, d)
+	if errors.Is(err, app.ErrConflict) {
+		g.log.conflict()
+	}
+	return err
 }
 
 func (g *guardedStore) GetMatch(ctx context.Context, user, key string) (candidates.JobMatch, error) {
@@ -739,8 +774,8 @@ func TestDeadlineDuringSyncKeepsCache(t *testing.T) {
 		}
 		return nil
 	}
-	if err := runStep(t, f); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected deadline, got %v", err)
+	if err := runStep(t, f); err != nil {
+		t.Fatalf("store timeout ended the step: %v", err)
 	}
 	after := storedSource(t, f.store, src.SourceID)
 	if after.Cache.SnapshotHash == nil || *after.Cache.SnapshotHash != *first.Cache.SnapshotHash {
@@ -752,25 +787,53 @@ func TestDeadlineDuringSyncKeepsCache(t *testing.T) {
 	if !after.SyncPending {
 		t.Fatal("partial run did not leave the sync pending")
 	}
+	if after.FailureCount != 1 || after.State != sources.Backoff {
+		t.Fatalf("store timeout not recorded as a source failure: %+v", after)
+	}
+	if got := sourceFailureKind(t, f.store, src.SourceID); got != "storage" {
+		t.Fatalf("failure kind: %q", got)
+	}
 }
 
 func TestSilentDecisionSurvivesLaterBaselineCompletion(t *testing.T) {
-	provider := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", "https://jobs.example/1")}}
+	provider := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", "https://jobs.example/1"), notifyPosting("2", "https://jobs.example/2")}}
 	log := newCallLog()
 	f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: provider}, log)
 	src := seedSource(t, f.store, sources.Greenhouse, "a", false)
-	if err := runStep(t, f); err != nil {
-		t.Fatal(err)
+	log.hook = func(method string, call int) error {
+		if method == "GetMatchByJob" && call == 2 {
+			return errInterrupted
+		}
+		return nil
+	}
+	if err := runStep(t, f); !errors.Is(err, errInterrupted) {
+		t.Fatalf("expected interruption, got %v", err)
 	}
 	if member := membership(t, f.store, src.SourceID, "1"); !member.Silent || member.PendingMatch {
-		t.Fatalf("baseline member: %+v", member)
+		t.Fatalf("baseline member before interruption: %+v", member)
 	}
+	if member := membership(t, f.store, src.SourceID, "2"); !member.Silent || !member.PendingMatch {
+		t.Fatalf("interrupted baseline member: %+v", member)
+	}
+	log.hook = nil
 	redue(t, f.store, src.SourceID, f.now)
-	provider.postings = append(provider.postings, notifyPosting("2", "https://jobs.example/2"))
 	if err := runStep(t, f); err != nil {
 		t.Fatal(err)
 	}
-	if member := membership(t, f.store, src.SourceID, "2"); member.Silent {
+	for _, external := range []string{"1", "2"} {
+		if member := membership(t, f.store, src.SourceID, external); !member.Silent || member.PendingMatch {
+			t.Fatalf("baseline member after completion: %+v", member)
+		}
+	}
+	if outboxCount(t, f.store, f.now) != 0 {
+		t.Fatalf("silent baseline notified: %d", outboxCount(t, f.store, f.now))
+	}
+	redue(t, f.store, src.SourceID, f.now)
+	provider.postings = append(provider.postings, notifyPosting("3", "https://jobs.example/3"))
+	if err := runStep(t, f); err != nil {
+		t.Fatal(err)
+	}
+	if member := membership(t, f.store, src.SourceID, "3"); member.Silent {
 		t.Fatalf("post-baseline member marked silent: %+v", member)
 	}
 	if outboxCount(t, f.store, f.now) != 1 {

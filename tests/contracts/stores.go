@@ -141,7 +141,7 @@ func delta(id string) app.JobDelta {
 }
 
 func RunJobStore(t *testing.T, newStore func(*testing.T) app.JobStore) {
-	for _, name := range []string{"relocation", "rollback", "order and removal", "expiry", "unchanged", "pending", "job memberships"} {
+	for _, name := range []string{"relocation", "rollback", "order and removal", "expiry", "unchanged", "pending", "job memberships", "membership move"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, s := t.Context(), newStore(t)
 			d := delta("b")
@@ -271,6 +271,60 @@ func RunJobStore(t *testing.T, newStore func(*testing.T) app.JobStore) {
 					if m.SourceID == "third" && (m.State != "active" || m.EndedAt != nil) {
 						t.Fatalf("reopened membership: %+v", m)
 					}
+				}
+			case "membership move":
+				check(t, s.ApplyDelta(ctx, delta("c")), nil)
+				alias := sources.Membership{SourceID: "other", ExternalID: "z", JobID: "b", ContentHash: "hash", State: "active", AliasOf: new("b")}
+				check(t, s.PutMembership(ctx, alias, 0), nil)
+				moved := alias
+				moved.JobID, moved.AliasOf = "c", new("c")
+				check(t, s.PutMembership(ctx, moved, 1), nil)
+				oldPage, err := s.ListJobMemberships(ctx, "b", 10, "")
+				check(t, err, nil)
+				for _, m := range oldPage.Items {
+					if m.SourceID == "other" && m.ExternalID == "z" {
+						t.Fatalf("stale pointer: %+v", m)
+					}
+				}
+				newPage, err := s.ListJobMemberships(ctx, "c", 10, "")
+				check(t, err, nil)
+				found := false
+				for _, m := range newPage.Items {
+					if m.SourceID == "other" && m.ExternalID == "z" {
+						found = true
+						equal(t, m.Version, int64(2))
+						equal(t, m.JobID, "c")
+					}
+				}
+				if !found {
+					t.Fatal("moved pointer missing")
+				}
+				own := sources.Membership{SourceID: "third", ExternalID: "y", JobID: "b", ContentHash: "hash", State: "active", AliasOf: new("b")}
+				check(t, s.PutMembership(ctx, own, 0), nil)
+				dy := delta("y")
+				dy.Job.SourceID, dy.Job.ExternalID = "third", "y"
+				dy.Member.SourceID, dy.Member.ExternalID, dy.Member.JobID = "third", "y", "y"
+				dy.Member.AliasOf = nil
+				dy.Member.Version = 1
+				check(t, s.ApplyDelta(ctx, dy), nil)
+				oldPage, err = s.ListJobMemberships(ctx, "b", 10, "")
+				check(t, err, nil)
+				for _, m := range oldPage.Items {
+					if m.SourceID == "third" && m.ExternalID == "y" {
+						t.Fatalf("stale pointer: %+v", m)
+					}
+				}
+				newPage, err = s.ListJobMemberships(ctx, "y", 10, "")
+				check(t, err, nil)
+				found = false
+				for _, m := range newPage.Items {
+					if m.SourceID == "third" && m.ExternalID == "y" {
+						found = true
+						equal(t, m.Version, int64(2))
+					}
+				}
+				if !found {
+					t.Fatal("delta pointer missing")
 				}
 			}
 		})

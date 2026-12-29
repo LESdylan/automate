@@ -151,8 +151,8 @@ replica, and a Ready pod with those labels would be published as a backend Servi
 would receive half the probe traffic. Job ownership prevents the adoption; the failing readiness
 probe keeps it out of the Service endpoints while `kubectl exec` still works.
 
-The runtime `tick` is fast and bounded (it runs the control and heartbeat steps and commits
-`scheduler_invocations`; it does not fetch in this binary). To observe `Forbid` with a run longer
+The runtime `tick` is fast and bounded. The chart's `config` schema has no `discovery` key, so
+it cannot declare sources and a fresh install fetches nothing. To observe `Forbid` with a run longer
 than the 60 s schedule, step 4 patches the CronJob `jobTemplate` to run the long-lived `mock`
 subcommand with `activeDeadlineSeconds: 75` and lets the controller schedule that slow job itself,
 so the observed job is a real scheduled job owned by the CronJob. It then watches from the job's
@@ -193,7 +193,9 @@ returns capacity.
 | Managed clusters (EKS or any paid cluster) | Only a local kind cluster is created; a cloud cluster needs explicit human approval |
 | Namespace, Secret values, storage class | Created outside the chart; the chart references the Secret by name and never contains a secret value |
 | RBAC Role or ClusterRole | The ServiceAccount needs no API access; `automountServiceAccountToken: false` |
-| PostgreSQL, Redis, Ollama | Deferred until their adapters exist |
+| PostgreSQL, Ollama | The adapters exist, but the chart does not wire them; use [Compose](local.md#compose-profiles) |
+| [Metrics](../architecture/metrics.md), [webhook mode](telegram.md#webhook-mode), [RSS feeds](../providers/rss.md), [users](../architecture/multi-user.md), [source discovery](../architecture/source-discovery.md) | `values.schema.json` has no keys for them |
+| Redis | Not built |
 | n8n distributed queue mode | One replica, SQLite, no queue; the Sustainable Use License 1.0 permits internal or personal use and is not OSI-approved ([n8n license](https://github.com/n8n-io/n8n/blob/master/LICENSE.md)) |
 | n8n by default | `n8n.enabled` is false; it is an optional automation client, never a second scheduler |
 

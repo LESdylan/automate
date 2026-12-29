@@ -4,6 +4,8 @@
 
 Accepted
 
+Status update 2026-12-29: a [PostgreSQL storage driver](../runbooks/local.md) exists for self-hosted use; the AWS runtime still requires DynamoDB.
+
 ## Context
 
 The DynamoDB free tier grants 25 WCU, 25 RCU and 25 GB "each month on a per Region, per-payer account basis"; it "uses provisioned capacity", and on-demand mode receives only the 25 GB storage allowance (https://aws.amazon.com/dynamodb/pricing/provisioned/). Provisioned mode bills the capacity provisioned per hour, not the capacity consumed, and on-demand is the default mode (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/capacity-mode.html). The allowance is shared with any other table in the same account and Region.

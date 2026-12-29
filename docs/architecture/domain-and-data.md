@@ -2,14 +2,14 @@
 
 ## Domain model
 
-The domain uses standard-library values. Application ports own use cases and infrastructure implements them. The independent governor package owns its store port. A registered board is fetched once. Jobs, companies and sources are global. Every profile, preference, match, application, feedback and delivery belongs to an authorized user. The MVP has one candidate. Multi-user fan-out is deferred.
+The domain uses standard-library values. Application ports own use cases and infrastructure implements them. The independent governor package owns its store port. A registered board is fetched once. Jobs, companies and sources are global. Every profile, preference, match, application, feedback and delivery belongs to an authorized user. A deployment has one candidate or several [configured users](multi-user.md).
 
 `T?` means unknown or not yet observed, represented by a nil Go pointer, JSON null or an absent attribute and SQL NULL. Required values have no suffix. Empty lists, false and zero are known values. `ID` and `enum` are strings, `time` is a UTC instant, `duration` an integer interval, `decimal` exact decimal text, `hash` a digest string, `number` a finite real and `int` a signed 64-bit integer. `[T]` is an ordered list and `map[K]T` a keyed collection. Each mutable stored item has `version int` for conditional updates. TTL items also have `expiresAt time?` for deletion eligibility.
 
 | Entity | Fields and types | Meaning |
 |---|---|---|
 | Company | `companyID ID, name string, countries [string]?, restrictions [string]?` | Registered employer. Names alone cannot join employers. |
-| JobSource (Source) | `sourceID ID, companyID ID, companyName string, provider enum, token string, host string, boardURL string, geographicCoverage [string]?, enabled bool, priority enum, state enum, accessRestrictions [string]?` | Derive URL from approved provider configuration. Validate access before enabling. Automatic discovery is deferred. |
+| JobSource (Source) | `sourceID ID, companyID ID, companyName string, provider enum, token string, host string, boardURL string, geographicCoverage [string]?, enabled bool, priority enum, state enum, accessRestrictions [string]?` | Derive URL from approved provider configuration. Validate access before enabling. [Source discovery](source-discovery.md) is optional and off by default. |
 | JobSource scheduling | `lastSuccessfulAt time?, lastAttemptedAt time?, nextScheduledAt time?, pollingInterval duration, failureCount int, relevantJobRate number?, publicationFrequency number?, reliability number?, rankedAt time?, cooldownUntil time?, baselineComplete bool, syncPending bool, cache CacheState` | Unknown rates have no samples. Disabled sources need no next run. States are `active`, `backoff`, `open`, `half_open` and `disabled`, plus `pending`, `validated` and `rejected` for a source candidate that is not collected yet. |
 | CacheState | `pages map[string]PageCache, snapshotHash hash?` with `PageCache{etag string?, lastModified string?, bodyHash hash?}` | Exact request identity selects HTTP validators. Advance only after a complete sync. |
 | Source membership | `sourceID ID, externalID string, jobID ID, contentHash hash, state enum, aliasOf ID?, endedAt time?, pendingMatch bool, silent bool` | Track active or expired evidence, canonical owner and unfinished matching. Preserve baseline silence across retries. |
@@ -140,7 +140,7 @@ The study's approximate governance baseline of 8 WCU per tick corresponds to `T(
 | `resource_reservations` | `reservation_id` | `(state, valid_until, reservation_id)`, `(expires_at, reservation_id)` |
 | `resource_usage_ledger` | `month, day` | `(expires_at, month, day)` |
 
-SQLite uses one write transaction for each equivalent conditional group. Roll back on any failed predicate or unexpected affected-row count. PostgreSQL evaluation is deferred until measured self-hosted contention or storage needs justify another adapter. Keep optional n8n persistence separate and permit only authorized use cases.
+SQLite uses one write transaction for each equivalent conditional group. Roll back on any failed predicate or unexpected affected-row count. A [PostgreSQL adapter](../runbooks/local.md) also exists for self-hosted use. Keep optional n8n persistence separate and permit only authorized use cases.
 
 ## Retention
 

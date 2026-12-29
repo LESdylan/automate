@@ -45,7 +45,7 @@ the JSON file is rejected. Without a resolved token, or without the governor lim
 validation fails and the process does not start.
 
 The size caps (256 KiB body, 8 KiB query, 8 KiB headers) are stated in the contract. The in-flight
-cap reuses the binding global fetch concurrency of 8 from [decisions](../../.fleet-ctx/decisions.md).
+cap reuses the global fetch concurrency of 8 (`defaultMaxConcurrency` in `internal/infrastructure/httpfetch`).
 The timeouts, the auth rate limit and `retry_after_seconds` are self-imposed operational bounds
 (see Open assumptions).
 
@@ -57,9 +57,9 @@ cost afterwards. The API therefore requires a monthly limit for each resource it
 | Resource | Limit | Formula | Source |
 |---|---|---|---|
 | `scheduler_invocations` | 14,000,000 | EventBridge Scheduler free invocations per month | https://aws.amazon.com/eventbridge/pricing/ |
-| `http_requests` | 3,214,080 | 4,320 requests/hour × 24 h × 31 days | [decisions](../../.fleet-ctx/decisions.md) tick capacity |
-| `dynamodb_read_units` | 26,784,000 | 10 RCU × 86,400 s × 31 days | [decisions](../../.fleet-ctx/decisions.md) fixed capacity |
-| `dynamodb_write_units` | 40,176,000 | 15 WCU × 86,400 s × 31 days | [decisions](../../.fleet-ctx/decisions.md) fixed capacity |
+| `http_requests` | 3,214,080 | 4,320 requests/hour × 24 h × 31 days | [ADR 0002](../adr/0002-one-bounded-tick-use-case-shared-by-every-runtime.md) tick capacity |
+| `dynamodb_read_units` | 26,784,000 | 10 RCU × 86,400 s × 31 days | [ADR 0003](../adr/0003-dynamodb-single-table-fixed-provisioned-capacity-no-secondary-index.md) fixed capacity |
+| `dynamodb_write_units` | 40,176,000 | 15 WCU × 86,400 s × 31 days | [ADR 0003](../adr/0003-dynamodb-single-table-fixed-provisioned-capacity-no-secondary-index.md) fixed capacity |
 
 `4,320 requests/hour = 72 requests/tick × 60 ticks/hour`, and `72 = 2 requests/s/host × 3 hosts × 12 s`.
 The read and write unit limits reuse the fixed provisioned capacity (10 RCU / 15 WCU); the unit
@@ -121,7 +121,7 @@ afterwards. The governor pauses the system on a reservation overrun (committed a
 reserved worst case), so the tick reserves the fetch client's token-bucket ceiling:
 `provider hosts × (burst 4 + ceil(2 requests/s × tick deadline))`. With the 12 s deadline and three
 ATS hosts this is `3 × (4 + 24) = 84`; the sustained ceiling behind the monthly limit is
-`2 × 3 × 12 = 72` requests/tick (see [decisions](../../.fleet-ctx/decisions.md)). The runtime sets the
+`2 × 3 × 12 = 72` requests/tick (see [ADR 0002](../adr/0002-one-bounded-tick-use-case-shared-by-every-runtime.md)). The runtime sets the
 fetch client's per-host rate and burst from the same constants it uses for this reservation, so the
 bound and the throttle cannot drift apart.
 

@@ -1,6 +1,6 @@
 # Metrics
 
-Optional Prometheus-compatible metrics for the container and Kubernetes deployments, implemented in `internal/infrastructure/metrics` with no third-party dependency. The only import outside the standard library is `internal/domain/scheduling`, for the operating mode constants. The package is off by default: nothing registers a family, serves an endpoint or opens a socket until a caller does so. `internal/runtime` wires it into `serve` behind `metrics.enabled`, which defaults to false; the package still does not import the runtime or the HTTP server. See [Runtime wiring](#runtime-wiring).
+Optional Prometheus-compatible metrics for `serve`, implemented in `internal/infrastructure/metrics` with no third-party dependency. The only import outside the standard library is `internal/domain/scheduling`, for the operating mode constants. The package is off by default: nothing registers a family, serves an endpoint or opens a socket until a caller does so. `internal/runtime` wires it into `serve` behind `metrics.enabled`, which defaults to false; the package still does not import the runtime or the HTTP server. See [Runtime wiring](#runtime-wiring).
 
 ## Families
 
@@ -128,13 +128,13 @@ The zero-cost AWS profile neither exposes nor ships metrics anywhere.
 
 | Question | Answer |
 |---|---|
-| Is `/metrics` served on AWS? | No. `cmd/lambda` has no HTTP listener; the handler is only reachable in `serve`, on the container or Kubernetes deployment |
+| Is `/metrics` served on AWS? | No. `cmd/lambda` has no HTTP listener; the handler is only reachable in `serve` |
 | Are custom CloudWatch metrics emitted? | No. `decisions.md` fixes JSON logs, one summary line per tick, 7-day retention, no custom metrics and no dashboards, even though the free tier includes 10 metrics and 3 dashboards ([CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/)) |
 | Is anything pushed to a hosted service? | No. No Prometheus server, no remote write, no Amazon Managed Service for Prometheus, no third-party monitoring service, no agent |
 | Where do cost alerts come from? | AWS Budgets, whose monitoring and notifications are free of charge ([AWS Budgets pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/)), not from this package |
 | What still bounds consumption on AWS? | The governor and the log summary. The compute ceiling is unchanged: 15 s x 0.25 GB = 3.75 GB-s per tick, 44,640 x 3.75 = 167,400 GB-s per 31-day month against 400,000 GB-s ([Lambda pricing](https://aws.amazon.com/lambda/pricing/)) |
 
-On containers and Kubernetes the endpoint is scraped locally: loopback in Compose, `kubectl port-forward` to the pod or the ClusterIP Service on Kubernetes. No LoadBalancer, no Ingress and no public interface are added for metrics, and no scraper is deployed by the chart. Scraping is optional; the runtime behaves identically when nobody scrapes.
+In Compose the endpoint is scraped on loopback. The Helm chart does not wire metrics: its schema rejects `config.metrics`. No public interface is added for metrics and no scraper is deployed. Scraping is optional; the runtime behaves identically when nobody scrapes.
 
 ## Runtime wiring
 

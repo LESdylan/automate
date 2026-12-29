@@ -1,0 +1,801 @@
+{
+  "name": "06-optional-ai-enrichment",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "febd4b76-1985-4253-9687-906f8862f66c",
+      "name": "Manual trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nif ($env.JOBRADAR_AI_OPT_IN !== 'true') {\n  return [{ json: { stop: true, reason: 'JOBRADAR_AI_OPT_IN is not true' } }];\n}\nif (!$env.JOBRADAR_AI_ENDPOINT) {\n  return [{ json: { stop: true, reason: 'JOBRADAR_AI_ENDPOINT is not set' } }];\n}\nsd.enrichment_cursor = sd.enrichment_cursor || '';\nsd.enriched = sd.enriched || {};\nsd.ai_min_score = parseInt($env.JOBRADAR_AI_MIN_SCORE || '80', 10);\nsd.ai_model = $env.JOBRADAR_AI_MODEL || 'approved-free-model';\nreturn [{ json: { stop: false } }];"
+      },
+      "id": "c97068d4-f0a1-4bde-8fa3-72ad3bc83661",
+      "name": "Check opt-in",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5c8b6070-e984-43c3-bac1-8568e80a59a2",
+              "leftValue": "={{ $json.stop }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a09ca9e9-47f2-47a8-87e5-d39c6a256976",
+      "name": "Opted in?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "28615630-4510-4bcd-9088-ceb1f469d9c9",
+      "name": "Stopped",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        660,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.JOBRADAR_BASE_URL }}/v1/status",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "66947a4e-b506-4b41-9db3-845fcdc34cb9",
+      "name": "Read status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-bearer"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": false,
+      "maxTries": 1
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nif (status !== 200) {\n  return [{ json: { stop: true, reason: 'status ' + status } }];\n}\nconst b = out.body || {};\nconst bad = ['RESTRICTED', 'CRITICAL', 'PAUSED'];\nif (b.paused === true || bad.indexOf(b.mode) >= 0) {\n  return [{ json: { stop: true, reason: 'mode ' + b.mode } }];\n}\nreturn [{ json: { stop: false } }];"
+      },
+      "id": "37636e02-5923-49d7-8d9c-f94caf5c5184",
+      "name": "Check status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "86e0d6fd-0f01-4011-a17f-0aea2468e068",
+              "leftValue": "={{ $json.stop }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "dfd8c32f-423b-4a81-9da8-76dd1e2a2e27",
+      "name": "Mode ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nreturn [{ json: { after: sd.enrichment_cursor || '', limit: 100 } }];"
+      },
+      "id": "ac418d0d-0f7c-429b-b938-e2b702986829",
+      "name": "Prepare pull",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.JOBRADAR_BASE_URL }}/v1/events",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "after",
+              "value": "={{ $json.after }}"
+            },
+            {
+              "name": "limit",
+              "value": "={{ $json.limit }}"
+            }
+          ]
+        }
+      },
+      "id": "4f055d0e-2b20-4bc8-a9d8-c1b44de19e86",
+      "name": "Pull events",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-bearer"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": false,
+      "maxTries": 1
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nif (status === 429 || status === 503) {\n  return [{ json: { stop: true, empty: false, reason: 'backend ' + status } }];\n}\nif (status < 200 || status >= 300) {\n  return [{ json: { stop: true, empty: false, reason: 'pull ' + status } }];\n}\nconst body = out.body || {};\nconst events = Array.isArray(body.events) ? body.events : [];\nconst selected = [];\nfor (const e of events) {\n  if (e.type !== 'job.matched') {\n    continue;\n  }\n  if (e.payload.score < sd.ai_min_score) {\n    continue;\n  }\n  const key = e.payload.job_id + ':' + sd.ai_model + ':1';\n  if (sd.enriched[key]) {\n    continue;\n  }\n  selected.push({ job_id: e.payload.job_id, score: e.payload.score, threshold: e.payload.threshold, key: key });\n}\nsd.enrichment_last = events.length > 0 ? events[events.length - 1].id : sd.enrichment_cursor;\nif (selected.length === 0) {\n  return [{ json: { stop: false, empty: true } }];\n}\nreturn selected.map(s => ({ json: { stop: false, empty: false, job_id: s.job_id, score: s.score, threshold: s.threshold, key: s.key } }));"
+      },
+      "id": "097c8c8b-878d-4f58-a191-5f78bce411c4",
+      "name": "Classify pull",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8204a07a-0ac3-4208-a4eb-f2c8d3323a7c",
+              "leftValue": "={{ $json.stop }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "67b34672-0cf1-47da-bb4d-1873260693f5",
+      "name": "Stop run?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1dba0d2e-2e32-4e2b-be18-776bafa44bcc",
+              "leftValue": "={{ $json.empty }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "cb40ca57-6df7-44d4-b198-09aaa9b76dea",
+      "name": "Empty page?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.enrichment_cursor = sd.enrichment_last || sd.enrichment_cursor;\nreturn [{ json: { done: true } }];"
+      },
+      "id": "01b115cd-862f-4b30-9440-22baa13cfcc2",
+      "name": "Advance cursor",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -180
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "e00e351a-1c4a-48ab-a18c-d210ca402c62",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "90298063-c7e0-4128-a6cd-a3e5d6bf884b",
+      "name": "Split jobs",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.ai_current = { job_id: $json.job_id, key: $json.key };\nreturn [{ json: { job_id: $json.job_id, score: $json.score, threshold: $json.threshold } }];"
+      },
+      "id": "ee17b5a2-d256-428a-8d20-a91d94170da7",
+      "name": "Prepare inference",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JOBRADAR_AI_ENDPOINT }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id, score: $json.score, threshold: $json.threshold }) }}"
+      },
+      "id": "91b3252b-c4f9-4fb3-9b4c-8e772f8e6a52",
+      "name": "Call inference",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        160
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-ai"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": false,
+      "maxTries": 1
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nif (status === 429 || status === 503 || status < 200 || status >= 300 || out.error !== undefined) {\n  return [{ json: { stop: true, reason: 'inference ' + status } }];\n}\nconst b = out.body || {};\nconst fields = b.fields && typeof b.fields === 'object' ? b.fields : null;\nif (!fields) {\n  return [{ json: { stop: true, reason: 'inference returned no fields' } }];\n}\nreturn [{ json: { stop: false, job_id: sd.ai_current.job_id, key: sd.ai_current.key, model: sd.ai_model, fields: fields } }];"
+      },
+      "id": "d8e329ed-9848-4092-91cf-b3cae7e1bc51",
+      "name": "Check inference",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c4d6de6c-d8a2-4b5e-83f1-220b54d34670",
+              "leftValue": "={{ $json.stop }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "360f2eba-ccd1-410b-9551-16722a8d89bf",
+      "name": "Stop inference?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3300,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JOBRADAR_BASE_URL }}/v1/enrichment",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ 'enrichment:' + $json.key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id, model: $json.model, schema_version: 1, fields: $json.fields }) }}"
+      },
+      "id": "c5df94ec-4e16-44cc-85fa-f459dde3021d",
+      "name": "Submit enrichment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3520,
+        320
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-bearer"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": false,
+      "maxTries": 1
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nif (status === 429 || status === 503) {\n  return [{ json: { stop: true, reason: 'backend ' + status } }];\n}\nif (status >= 200 && status < 300) {\n  sd.enriched[sd.ai_current.key] = true;\n  return [{ json: { stop: false } }];\n}\nreturn [{ json: { stop: true, reason: 'enrichment ' + status } }];"
+      },
+      "id": "2f71ab09-65ed-458a-abd6-890c1a74ddec",
+      "name": "Check enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ea909b21-d2d9-47d9-a207-ecbcba8b2631",
+              "leftValue": "={{ $json.stop }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a3b33fd5-ec0f-4927-b1e2-61b70a973c5f",
+      "name": "Stop enrichment?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3960,
+        320
+      ]
+    }
+  ],
+  "connections": {
+    "Manual trigger": {
+      "main": [
+        [
+          {
+            "node": "Check opt-in",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check opt-in": {
+      "main": [
+        [
+          {
+            "node": "Opted in?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Opted in?": {
+      "main": [
+        [
+          {
+            "node": "Stopped",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read status": {
+      "main": [
+        [
+          {
+            "node": "Check status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check status": {
+      "main": [
+        [
+          {
+            "node": "Mode ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mode ok?": {
+      "main": [
+        [
+          {
+            "node": "Stopped",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare pull",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare pull": {
+      "main": [
+        [
+          {
+            "node": "Pull events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pull events": {
+      "main": [
+        [
+          {
+            "node": "Classify pull",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify pull": {
+      "main": [
+        [
+          {
+            "node": "Stop run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stop run?": {
+      "main": [
+        [
+          {
+            "node": "Stopped",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Empty page?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Empty page?": {
+      "main": [
+        [
+          {
+            "node": "Advance cursor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Split jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Advance cursor": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split jobs": {
+      "main": [
+        [
+          {
+            "node": "Advance cursor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare inference",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare inference": {
+      "main": [
+        [
+          {
+            "node": "Call inference",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call inference": {
+      "main": [
+        [
+          {
+            "node": "Check inference",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check inference": {
+      "main": [
+        [
+          {
+            "node": "Stop inference?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stop inference?": {
+      "main": [
+        [
+          {
+            "node": "Stopped",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Submit enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submit enrichment": {
+      "main": [
+        [
+          {
+            "node": "Check enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check enrichment": {
+      "main": [
+        [
+          {
+            "node": "Stop enrichment?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stop enrichment?": {
+      "main": [
+        [
+          {
+            "node": "Stopped",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Split jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,482 @@
+{
+  "name": "07-follow-up-reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "0f445fec-e59c-4b06-8d0d-cf66276da4fa",
+      "name": "Reminder schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.reminded = sd.reminded || {};\nsd.reminder_batch = [];\nsd.reminder_day = new Date().toISOString().slice(0, 10);\nreturn [{ json: { after: '', limit: 100 } }];"
+      },
+      "id": "3de524be-c48f-4186-bfd8-e26af5a6a852",
+      "name": "Init reminders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: { after: $json.after || '', limit: 100 } }];"
+      },
+      "id": "c6c472c4-6f5d-40b7-ae6d-2d44a341c980",
+      "name": "Prepare list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.JOBRADAR_BASE_URL }}/v1/applications",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "needs_attention",
+              "value": "true"
+            },
+            {
+              "name": "after",
+              "value": "={{ $json.after }}"
+            },
+            {
+              "name": "limit",
+              "value": "={{ $json.limit }}"
+            }
+          ]
+        }
+      },
+      "id": "08dddc9a-9f06-44ce-a7d8-1204f784a479",
+      "name": "Read applications",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-bearer"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nif (status < 200 || status >= 300) {\n  const code = out.body && out.body.error ? out.body.error.code : (out.error !== undefined ? 'transport_error' : 'http_error');\n  return [{ json: { ok: false, page: false, after: null, error: code } }];\n}\nconst body = out.body || {};\nconst apps = Array.isArray(body.applications) ? body.applications : [];\nfor (const a of apps) {\n  if (a.needs_attention !== true) {\n    continue;\n  }\n  const key = a.user_id + ':' + a.job_id + ':' + a.state + ':' + sd.reminder_day;\n  if (sd.reminded[key]) {\n    continue;\n  }\n  sd.reminder_batch.push({ user_id: a.user_id, job_id: a.job_id, state: a.state, changed_at: a.changed_at, key: key });\n}\nconst next = body.next_cursor || null;\nreturn [{ json: { ok: true, page: next !== null, after: next, error: null } }];"
+      },
+      "id": "d8ea6ddd-383b-4d48-b543-25431c5a3bd9",
+      "name": "Classify list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1fa1b9d4-f138-4033-9eb6-25d9a89bcfc3",
+              "leftValue": "={{ $json.ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "594328a2-8e49-4aaf-8850-7ea1eba6336e",
+      "name": "List ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "5dc67ab2-f74d-4a41-9327-34997123965b",
+      "name": "Stop day",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d22cc402-5ac7-431c-9209-538a73274fcb",
+              "leftValue": "={{ $json.page }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "584e14a5-d966-4b3d-a4d6-91a18af1418b",
+      "name": "More pages?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: { after: $json.after } }];"
+      },
+      "id": "d8b576c0-b833-4056-a480-c8be16afac1c",
+      "name": "Next page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nreturn sd.reminder_batch.map(b => ({ json: b }));"
+      },
+      "id": "887099a0-09a7-4ce4-ad81-4d407f778e40",
+      "name": "Collect reminders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "99065677-d060-46d1-a25d-c5cd8a1ca0a1",
+      "name": "Split reminders",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.reminder_current = { key: $json.key };\nreturn [{ json: $json }];"
+      },
+      "id": "5acdee8e-f3d6-465a-89c8-5207b7fca33e",
+      "name": "Prepare reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.JOBRADAR_DIGEST_FROM }}",
+        "toEmail": "={{ $env.JOBRADAR_DIGEST_TO }}",
+        "subject": "={{ 'JobRadar42 follow-up: ' + $json.job_id }}",
+        "emailFormat": "text",
+        "text": "={{ 'Application ' + $json.job_id + ' is in state ' + $json.state + ' since ' + $json.changed_at + ' and needs attention. This reminder is for you only; no employer is contacted.' }}",
+        "options": {}
+      },
+      "id": "c15075ed-c0cf-4746-98c2-ed578cff3d9b",
+      "name": "Notify user",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2200,
+        160
+      ],
+      "credentials": {
+        "smtp": {
+          "name": "jobradar-smtp"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst j = $input.first().json;\nif (j.error === undefined && sd.reminder_current) {\n  sd.reminded[sd.reminder_current.key] = true;\n}\nreturn [{ json: { recorded: true } }];"
+      },
+      "id": "48b0c3de-76f5-4584-8b64-73a6e168963b",
+      "name": "Record reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        160
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "c303c7b9-2e82-4a41-8220-23a513b392cc",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Reminder schedule": {
+      "main": [
+        [
+          {
+            "node": "Init reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init reminders": {
+      "main": [
+        [
+          {
+            "node": "Prepare list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare list": {
+      "main": [
+        [
+          {
+            "node": "Read applications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read applications": {
+      "main": [
+        [
+          {
+            "node": "Classify list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify list": {
+      "main": [
+        [
+          {
+            "node": "List ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List ok?": {
+      "main": [
+        [
+          {
+            "node": "More pages?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "More pages?": {
+      "main": [
+        [
+          {
+            "node": "Next page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Collect reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next page": {
+      "main": [
+        [
+          {
+            "node": "Prepare list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect reminders": {
+      "main": [
+        [
+          {
+            "node": "Split reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split reminders": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare reminder": {
+      "main": [
+        [
+          {
+            "node": "Notify user",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify user": {
+      "main": [
+        [
+          {
+            "node": "Record reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record reminder": {
+      "main": [
+        [
+          {
+            "node": "Split reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

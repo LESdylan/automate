@@ -1,0 +1,33 @@
+{
+  "jobs": [
+    {
+      "id": 4001,
+      "internal_job_id": 9001,
+      "title": "Junior Backend Engineer",
+      "updated_at": "2026-01-15T09:30:00Z",
+      "requisition_id": "REQ-4001",
+      "location": {"name": "Paris, France"},
+      "absolute_url": "https://orbit.example/jobs/orbit/4001",
+      "language": "en",
+      "metadata": [{"name": "employment_type", "value": "Full Time"}],
+      "content": "&lt;p&gt;Build navigation tools for Orbit Workshop.&lt;/p&gt;",
+      "departments": [{"name": "Engineering"}],
+      "offices": [{"name": "Paris Office"}]
+    },
+    {
+      "id": 4002,
+      "internal_job_id": 9002,
+      "title": "Platform Engineer",
+      "updated_at": "2026-02-01T14:00:00-05:00",
+      "requisition_id": null,
+      "location": {"name": "Remote"},
+      "absolute_url": "https://orbit.example/jobs/orbit/4002",
+      "language": "fr",
+      "metadata": null,
+      "content": "Maintenez les outils de navigation.",
+      "departments": [{"name": "Infrastructure"}],
+      "offices": []
+    }
+  ],
+  "meta": {"total": 2}
+}

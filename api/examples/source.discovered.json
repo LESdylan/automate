@@ -1,0 +1,17 @@
+{
+  "id": "20260101000000.000000000#src/00000000000000000001",
+  "type": "source.discovered",
+  "schema_version": 1,
+  "occurred_at": "2026-01-01T00:00:00Z",
+  "correlation_id": "tick-20260101000000",
+  "idempotency_key": "source.discovered:lever:acme:1",
+  "payload": {
+    "source_id": "lever:acme",
+    "provider": "lever",
+    "token": "acme",
+    "origin": "import",
+    "validation_result": "pending",
+    "state": "disabled",
+    "proposed_by": "u_0001"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "jobs": [
+    {
+      "id": 4003,
+      "internal_job_id": null,
+      "title": "Support Engineer",
+      "updated_at": null,
+      "requisition_id": null,
+      "location": null,
+      "absolute_url": "https://orbit.example/jobs/orbit/4003",
+      "language": null,
+      "metadata": null
+    }
+  ],
+  "meta": {"total": 1}
+}

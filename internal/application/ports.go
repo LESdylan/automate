@@ -138,8 +138,28 @@ type FetchStats struct{ Requests, BytesIn, BytesOut int64 }
 type Provider interface {
 	Fetch(ctx context.Context, source sources.Source, cache sources.CacheState) (postings []jobs.Posting, next sources.CacheState, notModified bool, stats FetchStats, err error)
 }
+type Button struct{ Text, URL, Data string }
+type Message struct {
+	ChatID  int64
+	Text    string
+	Buttons [][]Button
+}
 type Notifier interface {
-	Send(ctx context.Context, message string) error
+	Send(ctx context.Context, m Message) error
+}
+type Update struct {
+	ID         int64
+	UserID     int64
+	ChatID     int64
+	Text       string
+	Callback   string
+	CallbackID string
+	MessageID  int64
+}
+type Messenger interface {
+	Notifier
+	Poll(ctx context.Context, offset int64, limit int) ([]Update, error)
+	Acknowledge(ctx context.Context, callbackID, text string) error
 }
 type Clock interface{ Now() time.Time }
 type UsageProvider interface {

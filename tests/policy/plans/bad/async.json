@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_lambda_function_event_invoke_config","change":{"actions":["create"],"after":{"maximum_retry_attempts":1}}}]}

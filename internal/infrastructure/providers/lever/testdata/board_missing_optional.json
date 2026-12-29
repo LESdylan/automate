@@ -1,0 +1,11 @@
+[
+  {
+    "id": "missing-optional-1"
+  },
+  {
+    "id": "missing-optional-2",
+    "hostedUrl": "https://jobs.lever.example/beacon-logistics/missing-optional-2",
+    "description": "<script>alert('hostile text')</script>",
+    "unknownProperty": [1, 2, 3]
+  }
+]

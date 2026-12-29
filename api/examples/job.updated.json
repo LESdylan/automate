@@ -1,0 +1,17 @@
+{
+  "id": "20260102000000.000000000#job/00000000000000000002",
+  "type": "job.updated",
+  "schema_version": 1,
+  "occurred_at": "2026-01-02T00:00:00Z",
+  "correlation_id": "tick-20260102000000",
+  "idempotency_key": "job.updated:3f9a1c04b7e25d8a6c10f4b9e27d3a58:2",
+  "payload": {
+    "job_id": "3f9a1c04b7e25d8a6c10f4b9e27d3a58",
+    "source_id": "greenhouse:orbit",
+    "changed_fields": ["title", "excerpt"],
+    "content_hash": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "previous_content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "excerpt": "Backend engineering role building distributed services in Go and SQL. Synthetic example text.",
+    "last_observed_at": "2026-01-02T00:00:00Z"
+  }
+}

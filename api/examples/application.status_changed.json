@@ -1,0 +1,17 @@
+{
+  "id": "20260102000000.000000000#app/00000000000000000002",
+  "type": "application.status_changed",
+  "schema_version": 1,
+  "occurred_at": "2026-01-02T00:00:00Z",
+  "correlation_id": "tick-20260102000000",
+  "user_id": "u_0001",
+  "idempotency_key": "application.status_changed:u_0001:3f9a1c04b7e25d8a6c10f4b9e27d3a58:2",
+  "payload": {
+    "job_id": "3f9a1c04b7e25d8a6c10f4b9e27d3a58",
+    "from": "discovered",
+    "to": "applied",
+    "actor": "u_0001",
+    "changed_at": "2026-01-02T00:00:00Z",
+    "note": "Applied through the company site."
+  }
+}

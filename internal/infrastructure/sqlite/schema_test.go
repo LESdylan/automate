@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"database/sql"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -120,5 +121,47 @@ func TestOpenRejectsUnusablePath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "nested.db")
 	if _, err := Open(t.Context(), path); err == nil {
 		t.Fatalf("open %q succeeded", path)
+	}
+}
+
+func TestUpgradeFromMigrationOne(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "old.db")
+	script, err := migrations.ReadFile("migrations/0001_init.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		string(script),
+		"CREATE TABLE schema_version (version INTEGER PRIMARY KEY)",
+		"INSERT INTO schema_version VALUES (1)",
+		"INSERT INTO candidate_profiles(user_id,seniority,version) VALUES ('u','mid',1)",
+		"INSERT INTO user_preferences(user_id,threshold,alerts_enabled,version) VALUES ('u',60,1,1)",
+		"INSERT INTO jobs(job_id,external_id,source_id,company_id,company_name,first_observed_at,last_observed_at,last_updated_at,content_hash,status,version) VALUES ('j','e','s','c','company',0,0,0,'hash','active',1)",
+	} {
+		if _, err := old.ExecContext(ctx, statement); err != nil {
+			_ = old.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, _ := openInternal(t, path)
+	p, err := db.Matches().GetProfile(ctx, "u")
+	if err != nil || p.Seniority == nil || *p.Seniority != "mid" || len(p.AcceptedSeniorityLevels) != 0 || len(p.SkillAliases) != 0 {
+		t.Fatalf("profile %+v: %v", p, err)
+	}
+	prefs, err := db.Matches().GetPreferences(ctx, "u")
+	if err != nil || !prefs.AlertsEnabled || prefs.AcceptsRelocation || len(prefs.ExcludedCompanyIDs) != 0 || len(prefs.ExcludedTitleKeywords) != 0 {
+		t.Fatalf("preferences %+v: %v", prefs, err)
+	}
+	j, err := db.Jobs().GetJob(ctx, "j")
+	if err != nil || j.ContentHash != "hash" || j.RelocationSupport != nil {
+		t.Fatalf("job %+v: %v", j, err)
 	}
 }

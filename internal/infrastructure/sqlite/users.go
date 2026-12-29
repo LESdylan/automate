@@ -51,21 +51,23 @@ func (s store) PutUser(ctx context.Context, v candidates.User, expected int64) e
 	})
 }
 
-const profileColumns = "user_id, categories, titles, skills, experience_years, seniority, languages, countries, remote_eligibility, version"
+const profileColumns = "user_id, categories, titles, skills, experience_years, seniority, languages, countries, remote_eligibility, accepted_seniority_levels, skill_aliases, version"
 
-const insertProfile = "INSERT INTO candidate_profiles (" + profileColumns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(user_id) DO UPDATE SET categories = excluded.categories, titles = excluded.titles, skills = excluded.skills, experience_years = excluded.experience_years, seniority = excluded.seniority, languages = excluded.languages, countries = excluded.countries, remote_eligibility = excluded.remote_eligibility, version = 1 WHERE candidate_profiles.version = 0"
+const insertProfile = "INSERT INTO candidate_profiles (" + profileColumns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(user_id) DO UPDATE SET categories = excluded.categories, titles = excluded.titles, skills = excluded.skills, experience_years = excluded.experience_years, seniority = excluded.seniority, languages = excluded.languages, countries = excluded.countries, remote_eligibility = excluded.remote_eligibility, accepted_seniority_levels = excluded.accepted_seniority_levels, skill_aliases = excluded.skill_aliases, version = 1 WHERE candidate_profiles.version = 0"
 
-const updateProfile = "UPDATE candidate_profiles SET categories = ?, titles = ?, skills = ?, experience_years = ?, seniority = ?, languages = ?, countries = ?, remote_eligibility = ?, version = version + 1 WHERE user_id = ? AND version = ?"
+const updateProfile = "UPDATE candidate_profiles SET categories = ?, titles = ?, skills = ?, experience_years = ?, seniority = ?, languages = ?, countries = ?, remote_eligibility = ?, accepted_seniority_levels = ?, skill_aliases = ?, version = version + 1 WHERE user_id = ? AND version = ?"
 
 func scanProfile(row scanner) (candidates.CandidateProfile, error) {
 	var v candidates.CandidateProfile
-	var categories, titles, skills, languages, countries, remote sql.NullString
+	var categories, titles, skills, languages, countries, remote, levels, aliases sql.NullString
 	var years sql.NullFloat64
 	var seniority sql.NullString
-	if err := row.Scan(&v.UserID, &categories, &titles, &skills, &years, &seniority, &languages, &countries, &remote, &v.Version); err != nil {
+	if err := row.Scan(&v.UserID, &categories, &titles, &skills, &years, &seniority, &languages, &countries, &remote, &levels, &aliases, &v.Version); err != nil {
 		return candidates.CandidateProfile{}, err
 	}
 	var d decoder
+	d.json(levels, &v.AcceptedSeniorityLevels)
+	d.json(aliases, &v.SkillAliases)
 	d.json(categories, &v.Categories)
 	d.json(titles, &v.Titles)
 	d.json(skills, &v.Skills)
@@ -101,7 +103,7 @@ func (s store) PutProfile(ctx context.Context, v candidates.CandidateProfile, ex
 		}
 		var e encoder
 		vals := []any{e.json(v.Categories), e.json(v.Titles), e.json(v.Skills), optionalNumber(v.ExperienceYears),
-			optionalText(v.Seniority), e.json(v.Languages), e.json(v.Countries), e.json(v.RemoteEligibility)}
+			optionalText(v.Seniority), e.json(v.Languages), e.json(v.Countries), e.json(v.RemoteEligibility), e.json(v.AcceptedSeniorityLevels), e.json(v.SkillAliases)}
 		if e.err != nil {
 			return e.err
 		}
@@ -109,19 +111,21 @@ func (s store) PutProfile(ctx context.Context, v candidates.CandidateProfile, ex
 	})
 }
 
-const preferencesColumns = "user_id, company_ids, employment_types, locations, remote_policies, hard_dimensions, weights, threshold, alerts_enabled, version"
+const preferencesColumns = "user_id, company_ids, employment_types, locations, remote_policies, hard_dimensions, weights, threshold, alerts_enabled, excluded_company_ids, excluded_title_keywords, accepts_relocation, version"
 
-const insertPreferences = "INSERT INTO user_preferences (" + preferencesColumns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(user_id) DO UPDATE SET company_ids = excluded.company_ids, employment_types = excluded.employment_types, locations = excluded.locations, remote_policies = excluded.remote_policies, hard_dimensions = excluded.hard_dimensions, weights = excluded.weights, threshold = excluded.threshold, alerts_enabled = excluded.alerts_enabled, version = 1 WHERE user_preferences.version = 0"
+const insertPreferences = "INSERT INTO user_preferences (" + preferencesColumns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(user_id) DO UPDATE SET company_ids = excluded.company_ids, employment_types = excluded.employment_types, locations = excluded.locations, remote_policies = excluded.remote_policies, hard_dimensions = excluded.hard_dimensions, weights = excluded.weights, threshold = excluded.threshold, alerts_enabled = excluded.alerts_enabled, excluded_company_ids = excluded.excluded_company_ids, excluded_title_keywords = excluded.excluded_title_keywords, accepts_relocation = excluded.accepts_relocation, version = 1 WHERE user_preferences.version = 0"
 
-const updatePreferences = "UPDATE user_preferences SET company_ids = ?, employment_types = ?, locations = ?, remote_policies = ?, hard_dimensions = ?, weights = ?, threshold = ?, alerts_enabled = ?, version = version + 1 WHERE user_id = ? AND version = ?"
+const updatePreferences = "UPDATE user_preferences SET company_ids = ?, employment_types = ?, locations = ?, remote_policies = ?, hard_dimensions = ?, weights = ?, threshold = ?, alerts_enabled = ?, excluded_company_ids = ?, excluded_title_keywords = ?, accepts_relocation = ?, version = version + 1 WHERE user_id = ? AND version = ?"
 
 func scanPreferences(row scanner) (candidates.UserPreferences, error) {
 	var v candidates.UserPreferences
-	var companies, employment, locations, remote, hard, weights sql.NullString
-	if err := row.Scan(&v.UserID, &companies, &employment, &locations, &remote, &hard, &weights, &v.Threshold, &v.AlertsEnabled, &v.Version); err != nil {
+	var companies, employment, locations, remote, hard, weights, excluded, keywords sql.NullString
+	if err := row.Scan(&v.UserID, &companies, &employment, &locations, &remote, &hard, &weights, &v.Threshold, &v.AlertsEnabled, &excluded, &keywords, &v.AcceptsRelocation, &v.Version); err != nil {
 		return candidates.UserPreferences{}, err
 	}
 	var d decoder
+	d.json(excluded, &v.ExcludedCompanyIDs)
+	d.json(keywords, &v.ExcludedTitleKeywords)
 	d.json(companies, &v.CompanyIDs)
 	d.json(employment, &v.EmploymentTypes)
 	d.json(locations, &v.Locations)
@@ -156,7 +160,7 @@ func (s store) PutPreferences(ctx context.Context, v candidates.UserPreferences,
 		}
 		var e encoder
 		vals := []any{e.json(v.CompanyIDs), e.json(v.EmploymentTypes), e.json(v.Locations), e.json(v.RemotePolicies),
-			e.json(v.HardDimensions), e.json(v.Weights), v.Threshold, v.AlertsEnabled}
+			e.json(v.HardDimensions), e.json(v.Weights), v.Threshold, v.AlertsEnabled, e.json(v.ExcludedCompanyIDs), e.json(v.ExcludedTitleKeywords), v.AcceptsRelocation}
 		if e.err != nil {
 			return e.err
 		}

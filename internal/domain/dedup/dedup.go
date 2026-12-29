@@ -60,6 +60,7 @@ type Known struct {
 	Status                      jobs.Status
 	CompanyID, Title            string
 	Excerpt                     string
+	FirstObservedAt             time.Time
 	ExpiredAt                   *time.Time
 }
 
@@ -83,7 +84,13 @@ type Outcome struct {
 
 func Classify(candidate jobs.Job, known []Known, now time.Time) Outcome {
 	sorted := append([]Known(nil), known...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].JobID < sorted[j].JobID })
+	sort.Slice(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		if !a.FirstObservedAt.Equal(b.FirstObservedAt) {
+			return a.FirstObservedAt.Before(b.FirstObservedAt)
+		}
+		return a.JobID < b.JobID
+	})
 	keys := KeysOf(candidate)
 	if candidate.ExternalID != "" {
 		for _, k := range sorted {
@@ -103,34 +110,18 @@ func Classify(candidate jobs.Job, known []Known, now time.Time) Outcome {
 		}
 	}
 	if keys.IdentityKey != "" {
-		var active, recent *Known
-		for i := range sorted {
-			k := &sorted[i]
+		for _, k := range sorted {
 			if k.Keys.IdentityKey != keys.IdentityKey {
 				continue
 			}
 			if k.Status == jobs.Active {
-				if active == nil {
-					active = k
+				return Outcome{Kind: Distinct, Of: k.JobID}
+			}
+			if k.ExpiredAt != nil {
+				if age := now.Sub(*k.ExpiredAt); age >= 0 && age <= repostWindow {
+					return Outcome{Kind: Repost, Of: k.JobID}
 				}
-				continue
 			}
-			if k.ExpiredAt == nil {
-				continue
-			}
-			age := now.Sub(*k.ExpiredAt)
-			if age < 0 || age > repostWindow {
-				continue
-			}
-			if recent == nil || k.ExpiredAt.After(*recent.ExpiredAt) {
-				recent = k
-			}
-		}
-		if active != nil {
-			return Outcome{Kind: Distinct, Of: active.JobID}
-		}
-		if recent != nil {
-			return Outcome{Kind: Repost, Of: recent.JobID}
 		}
 	}
 	out := Outcome{Kind: New}
@@ -148,15 +139,13 @@ func Classify(candidate jobs.Job, known []Known, now time.Time) Outcome {
 	if candidate.CompanyID != "" && candidate.Title != nil && *candidate.Title != "" && candidate.Excerpt != nil {
 		title := normalize.Text(*candidate.Title)
 		candidateTokens := tokens(*candidate.Excerpt)
-		best := similarityThreshold
 		for _, k := range sorted {
 			if k.CompanyID != candidate.CompanyID || k.Title != title || k.Excerpt == "" {
 				continue
 			}
-			sim := similarity(candidateTokens, tokens(k.Excerpt))
-			if sim >= similarityThreshold && (sim > best || out.PossibleDuplicateOf == "") {
-				best = sim
+			if similarity(candidateTokens, tokens(k.Excerpt)) >= similarityThreshold {
 				out.PossibleDuplicateOf = k.JobID
+				break
 			}
 		}
 	}

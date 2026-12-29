@@ -31,7 +31,7 @@ func mkJob(id, source, external, company, title, location, canonical, hash, exce
 }
 
 func knownOf(j jobs.Job) Known {
-	k := Known{JobID: j.JobID, SourceID: j.SourceID, ExternalID: j.ExternalID, Keys: KeysOf(j), ContentHash: j.ContentHash, Status: j.Status, CompanyID: j.CompanyID, ExpiredAt: j.ExpiredAt}
+	k := Known{JobID: j.JobID, SourceID: j.SourceID, ExternalID: j.ExternalID, Keys: KeysOf(j), ContentHash: j.ContentHash, Status: j.Status, CompanyID: j.CompanyID, FirstObservedAt: j.FirstObservedAt, ExpiredAt: j.ExpiredAt}
 	if j.Title != nil {
 		k.Title = *j.Title
 	}
@@ -203,8 +203,8 @@ func TestRepostBoundary(t *testing.T) {
 	recent := mkJob("j2", "lever:acme", "e2", "co-1", "go developer", "paris", "https://example.org/2", "h2", "text")
 	recent.Status, recent.ExpiredAt = jobs.Expired, new(now().Add(-10*day))
 	cand := mkJob("j3", "lever:acme", "e3", "co-1", "go developer", "paris", "https://example.org/3", "h3", "text")
-	if got := Classify(cand, []Known{knownOf(older), knownOf(recent)}, now()); got != (Outcome{Kind: Repost, Of: "j2"}) {
-		t.Errorf("most recent expiry wins: %+v", got)
+	if got := Classify(cand, []Known{knownOf(older), knownOf(recent)}, now()); got != (Outcome{Kind: Repost, Of: "j1"}) {
+		t.Errorf("lowest ID on equal observation times wins: %+v", got)
 	}
 	active := mkJob("j0", "lever:acme", "e0", "co-1", "go developer", "paris", "https://example.org/0", "h0", "text")
 	if got := Classify(cand, []Known{knownOf(recent), knownOf(active)}, now()); got != (Outcome{Kind: Distinct, Of: "j0"}) {
@@ -313,5 +313,41 @@ func TestReplayAndNoMutation(t *testing.T) {
 	reversed := []Known{known[1], known[0]}
 	if got := Classify(cand, reversed, now()); got != first {
 		t.Errorf("order dependence: %+v vs %+v", got, first)
+	}
+}
+
+func TestFirstObservedTieBreak(t *testing.T) {
+	j := mkJob("new", "s", "e", "c", "developer", "paris", "https://example.org/job", "hash", "a b c d e f g h i j")
+	keys := KeysOf(j)
+	for _, tc := range []struct {
+		name string
+		base Known
+		want Outcome
+	}{
+		{"provider", Known{SourceID: "s", ExternalID: "e"}, Outcome{Kind: Updated, Of: "b"}},
+		{"url", Known{Keys: Keys{URLKey: keys.URLKey}}, Outcome{Kind: Alias, Of: "b"}},
+		{"active", Known{Keys: Keys{IdentityKey: keys.IdentityKey}, Status: jobs.Active}, Outcome{Kind: Distinct, Of: "b"}},
+		{"expired", Known{Keys: Keys{IdentityKey: keys.IdentityKey}, Status: jobs.Expired, ExpiredAt: new(now().Add(-time.Hour))}, Outcome{Kind: Repost, Of: "b"}},
+		{"hash", Known{CompanyID: "c", ContentHash: "hash", Excerpt: "text"}, Outcome{Kind: Duplicate, Of: "b"}},
+		{"fuzzy", Known{CompanyID: "c", Title: "developer", Excerpt: "a b c d e f g h i"}, Outcome{Kind: New, PossibleDuplicateOf: "b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b, c := tc.base, tc.base, tc.base
+			a.JobID, b.JobID, c.JobID = "a", "b", "c"
+			a.FirstObservedAt = now().Add(-2 * time.Hour)
+			b.FirstObservedAt = now().Add(-3 * time.Hour)
+			c.FirstObservedAt = b.FirstObservedAt
+			if a.ExpiredAt != nil {
+				a.ExpiredAt = new(now())
+			}
+			if tc.name == "fuzzy" {
+				a.Excerpt = *j.Excerpt
+			}
+			for _, order := range [][]Known{{a, c, b}, {b, c, a}, {c, b, a}} {
+				if got := Classify(j, order, now()); got != tc.want {
+					t.Fatalf("got %+v, want %+v", got, tc.want)
+				}
+			}
+		})
 	}
 }

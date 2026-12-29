@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_iam_role_policy","change":{"actions":["create"],"after":{"policy":"{\"Statement\":[{\"Action\":[\"freetier:GetFreeTierUsage\",\"lambda:InvokeFunction\"],\"Resource\":\"*\"}]}"}}}]}

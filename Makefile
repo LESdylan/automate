@@ -19,7 +19,7 @@ IMAGE_TAG ?= $(VERSION)
 IMAGE ?= jobradar42:$(IMAGE_TAG)
 export JOBRADAR_IMAGE_TAG := $(IMAGE_TAG)
 
-.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke audit
+.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke audit infra-fmt infra-validate infra-policy
 
 init:
 	scripts/bootstrap-tools.sh
@@ -67,3 +67,16 @@ smoke:
 
 audit:
 	govulncheck ./...
+
+infra-fmt:
+	terraform fmt -recursive infra/terraform
+
+infra-validate:
+	scripts/infra-validate.sh
+
+infra-policy:
+	mkdir -p .plans
+	scripts/infra-plan-offline.sh development .plans/development.json
+	scripts/infra-plan-offline.sh production .plans/production.json
+	scripts/policy-check.sh .plans/development.json .plans/production.json
+	@fail=0; while read -r fixture message; do if [ -z "$$fixture" ]; then continue; fi; if scripts/policy-check.sh "tests/policy/plans/bad/$$fixture" > .plans/fixture.out 2>&1; then printf 'not rejected: %s\n' "$$fixture"; fail=1; elif ! grep -Fq "$$message" .plans/fixture.out; then printf 'missing message [%s] for %s\n' "$$message" "$$fixture"; fail=1; fi; done < tests/policy/plans/bad/expected.txt; [ "$$fail" -eq 0 ]

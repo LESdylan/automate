@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_budgets_budget","change":{"actions":["create"],"after":{}}},{"type":"aws_budgets_budget","change":{"actions":["create"],"after":{}}},{"type":"aws_budgets_budget","change":{"actions":["create"],"after":{}}}]}

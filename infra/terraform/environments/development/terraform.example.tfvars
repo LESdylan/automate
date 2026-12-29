@@ -1,0 +1,17 @@
+offline               = true
+region                = "us-east-1"
+account_id            = "000000000000"
+partition             = "aws"
+name_prefix           = "jobradar-dev"
+table_name            = "jobradar-development"
+package_path          = "build/bootstrap.zip"
+parameter_names       = ["jobradar/development/telegram-token"]
+telegram_token_param  = "jobradar/development/telegram-token"
+reserve_concurrency   = false
+schedule_enabled      = false
+prevent_destroy_table = false
+budget_email          = "alerts@example.com"
+usage_limit           = 400000
+usage_unit            = "GB-Seconds"
+cutoff                = 0.9
+create_oidc_provider  = true

@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_lambda_provisioned_concurrency_config","change":{"actions":["create"],"after":{}}}]}

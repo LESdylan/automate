@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_iam_role_policy","change":{"actions":["create"],"after":{"policy":"{\"Statement\":[{\"Action\":[\"dynamodb:*\"],\"Resource\":\"arn:aws:dynamodb:us-east-1:000000000000:table/test\"}]}"}}}]}

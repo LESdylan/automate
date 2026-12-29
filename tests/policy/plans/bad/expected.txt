@@ -1,0 +1,46 @@
+eks.json EKS
+nat.json NAT gateways
+eip.json Elastic IPs
+rds.json RDS
+lb.json load balancers
+unlisted.json resource type denied
+delete.json delete or replace
+replace.json delete or replace
+billing.json billing_mode must be PROVISIONED
+read.json read_capacity must be at most 10
+write.json write_capacity must be at most 15
+gsi.json global_secondary_index prohibited
+lsi.json local_secondary_index prohibited
+stream.json stream_enabled must be false
+replica.json replica prohibited
+pitr.json point_in_time_recovery prohibited
+scaling-target.json autoscaling target
+scaling-policy.json autoscaling policy
+tables.json more than one table
+arch.json architectures must be arm64
+memory.json memory_size must be at most 256
+timeout.json timeout must be at most 15
+concurrency.json provisioned concurrency
+url.json function URL
+vpc.json vpc_config prohibited
+async.json maximum_retry_attempts must be zero
+storage.json ephemeral storage must be at most 512
+schedules.json more than one schedule
+rate.json schedule rate must be at least one minute
+retry.json scheduler retries must be zero
+retention.json retention_in_days must be between 1 and 7
+forever.json retention_in_days must be between 1 and 7
+metric.json custom metric
+dashboard.json dashboard
+alarm.json alarm
+action.json budget actions
+budgets.json more than two budgets
+iam-action.json wildcard IAM action
+iam-resource.json wildcard IAM resource
+iam-mixed.json wildcard IAM resource
+iam-trust.json wildcard IAM action
+unknown.json unknown memory_size
+unknown-nested.json unknown target
+unknown-policy.json unknown policy
+unknown-index.json unknown global_secondary_index
+unknown-after.json unknown after

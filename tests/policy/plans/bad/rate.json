@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_scheduler_schedule","change":{"actions":["create"],"after":{"schedule_expression":"rate(30 seconds)","target":[{"retry_policy":[{"maximum_retry_attempts":0}]}]}}}]}

@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_eks_cluster","change":{"actions":["create"],"after":{}}}]}

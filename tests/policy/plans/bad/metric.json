@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_cloudwatch_log_metric_filter","change":{"actions":["create"],"after":{}}}]}

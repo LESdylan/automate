@@ -71,6 +71,13 @@ func (s *Store) PutMembership(ctx context.Context, v sources.Membership, expecte
 func memberPointer(b *batch, old, v sources.Membership, expected int64) {
 	if old.Version != 0 && old.JobID != v.JobID {
 		b.remove(jobMemberKey(old), expected)
+		row, err := encode(jobMemberKey(v), &v, expected+1)
+		if err != nil {
+			b.err = err
+			return
+		}
+		b.putItem(row, 0)
+		return
 	}
 	b.put(jobMemberKey(v), &v, expected)
 }

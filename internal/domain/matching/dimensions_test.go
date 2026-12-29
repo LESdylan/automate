@@ -3,6 +3,7 @@ package matching
 import (
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/univers42/jobRadar42/internal/domain/candidates"
@@ -37,7 +38,7 @@ func TestCategoryDimension(t *testing.T) {
 		{"category refused", candidates.CandidateProfile{Categories: ptr([]string{"backend"})}, jobs.Job{Category: ptr("sales")}, candidates.Incompatible, 0},
 		{"empty accepted categories", candidates.CandidateProfile{Categories: ptr([]string{})}, jobs.Job{Category: ptr("backend")}, candidates.Incompatible, 0},
 		{"title keyword accepted", candidates.CandidateProfile{Titles: ptr([]string{"engineer"})}, jobs.Job{Title: ptr("Senior Backend Engineer")}, candidates.Compatible, 1},
-		{"title keyword contained", candidates.CandidateProfile{Titles: ptr([]string{"engineering"})}, jobs.Job{Title: ptr("Engineer")}, candidates.Compatible, 1},
+		{"title token differs", candidates.CandidateProfile{Titles: ptr([]string{"engineering"})}, jobs.Job{Title: ptr("Engineer")}, candidates.Incompatible, 0},
 		{"title refused", candidates.CandidateProfile{Titles: ptr([]string{"engineer"})}, jobs.Job{Title: ptr("Accountant")}, candidates.Incompatible, 0},
 		{"category wins over title", candidates.CandidateProfile{Categories: ptr([]string{"backend"}), Titles: ptr([]string{"engineer"})}, jobs.Job{Category: ptr("backend"), Title: ptr("Accountant")}, candidates.Compatible, 1},
 		{"title only evidence", candidates.CandidateProfile{Categories: ptr([]string{"backend"})}, jobs.Job{Title: ptr("Engineer")}, candidates.Unknown, 0.5},
@@ -47,6 +48,52 @@ func TestCategoryDimension(t *testing.T) {
 			checkDimension(t, got, c.verdict, c.score)
 		})
 	}
+}
+
+func TestCategoryTitleTokens(t *testing.T) {
+	for _, c := range []struct {
+		accepted string
+		title    string
+		verdict  candidates.Result
+	}{
+		{"Backend Developer", "Associate Backend Engineer", candidates.Compatible},
+		{"Software Engineer", "Senior Software Engineer, Infrastructure", candidates.Compatible},
+		{"Go Developer", "Backend Engineer (Go)", candidates.Compatible},
+		{"Full-stack Developer", "Fullstack Engineer", candidates.Compatible},
+		{"Rust Developer", "Trust and Safety Engineer", candidates.Incompatible},
+		{"C Developer", "Account Executive, C-Suite", candidates.Incompatible},
+		{"C++ Developer", "C Developer", candidates.Incompatible},
+		{"Cloud Engineer", "Solutions Architect - ESP", candidates.Incompatible},
+		{"Software Engineer", "Software Engineering Manager", candidates.Incompatible},
+		{"Backend Developer", "Développeur backend", candidates.Compatible},
+		{"Full stack Developer", "Full-stack Engineer", candidates.Compatible},
+		{"Back-end Engineer", "Backend Developer", candidates.Compatible},
+		{"Frontend Engineer", "Front-end Developer", candidates.Compatible},
+		{"C# Developer", "C Developer", candidates.Incompatible},
+		{"Ingeniero backend", "Backend Developer", candidates.Compatible},
+		{"Programador", "Software Programmer", candidates.Compatible},
+		{"Engineer", "Engineering Manager", candidates.Incompatible},
+		{"Backend Engineer", "Engineer", candidates.Incompatible},
+	} {
+		t.Run(c.accepted+" / "+c.title, func(t *testing.T) {
+			profile := candidates.CandidateProfile{Titles: ptr([]string{c.accepted})}
+			got := verdictOf(t, Evaluate(DefaultConfig(), profile, candidates.UserPreferences{}, jobs.Job{Title: ptr(c.title)}), Category)
+			score := 0.0
+			if c.verdict == candidates.Compatible {
+				score = 1
+			}
+			checkDimension(t, got, c.verdict, score)
+			if c.verdict == candidates.Compatible && !strings.Contains(got.Reason, normalize(c.accepted)) {
+				t.Errorf("reason %q does not name the accepted title %q", got.Reason, c.accepted)
+			}
+		})
+	}
+}
+
+func TestCategoryExactRuleKept(t *testing.T) {
+	profile := candidates.CandidateProfile{Categories: ptr([]string{"engineering"})}
+	got := verdictOf(t, Evaluate(DefaultConfig(), profile, candidates.UserPreferences{}, jobs.Job{Category: ptr("engineer")}), Category)
+	checkDimension(t, got, candidates.Incompatible, 0)
 }
 
 func TestSeniorityDimension(t *testing.T) {

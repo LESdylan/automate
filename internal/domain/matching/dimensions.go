@@ -43,7 +43,7 @@ func evaluateCategory(cfg Config, profile candidates.CandidateProfile, job jobs.
 	if title != "" && profile.Titles != nil {
 		comparable = true
 		for _, accepted := range textSet(*profile.Titles) {
-			if strings.Contains(title, accepted) || strings.Contains(accepted, title) {
+			if titleCovers(accepted, title) {
 				return dimensionResult(Category, candidates.Compatible, 1, fmt.Sprintf("title %q matches accepted title %q", title, accepted))
 			}
 		}

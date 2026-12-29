@@ -1,11 +1,14 @@
 package events
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/univers42/jobRadar42/internal/domain"
+	"github.com/univers42/jobRadar42/internal/domain/candidates"
 	"github.com/univers42/jobRadar42/internal/domain/jobs"
 )
 
@@ -16,6 +19,12 @@ const (
 	maxPlaces   = 32
 	maxPlace    = 128
 	maxIdentity = 64
+	maxSkills   = 100
+	maxSkill    = 64
+	maxEvidence = 512
+	maxReasons  = 4096
+	maxUnit     = 32
+	maxScore    = 100
 )
 
 func Clip(value string, limit int) string {
@@ -65,6 +74,50 @@ func JobExpiredPayload(job jobs.Job, sourceID, reason string) (map[string]any, b
 	}, true
 }
 
+func JobMatchedPayload(match candidates.JobMatch, threshold int, notified bool) (map[string]any, bool) {
+	score := int(math.Round(match.Score))
+	if match.Rejected || match.UserID == "" || len(match.UserID) > maxIdentity || score < 0 || score > maxScore || threshold < 0 || threshold > maxScore {
+		return nil, false
+	}
+	verdicts := make(map[string]any, len(match.Verdicts))
+	for _, name := range []string{"category", "seniority", "employment_type", "geography", "skills", "experience", "languages"} {
+		verdict, ok := match.Verdicts[name]
+		if !ok {
+			return nil, false
+		}
+		entry := map[string]any{"result": string(verdict.Result), "score": verdict.Score}
+		if verdict.Evidence != nil {
+			entry["evidence"] = Clip(*verdict.Evidence, maxEvidence)
+		}
+		verdicts[name] = entry
+	}
+	return map[string]any{
+		"job_id": match.JobID, "score": score, "threshold": threshold, "verdicts": verdicts,
+		"matched_skills": clipAll(match.MatchedSkills, maxSkills, maxSkill), "missing_skills": clipAll(match.MissingSkills, maxSkills, maxSkill),
+		"explanation": Clip(match.Explanation, maxReasons), "notified": notified,
+	}, true
+}
+
+func QuotaWarningPayload(quota domain.ResourceQuota, forecast int64, mode string) (map[string]any, bool) {
+	if quota.Name == "" || len(quota.Name) > maxIdentity || quota.Unit == "" || len(quota.Unit) > maxUnit || quota.Limit < 1 || quota.Used < 0 {
+		return nil, false
+	}
+	return map[string]any{
+		"name": quota.Name, "unit": quota.Unit, "period": quota.Period, "used": quota.Used, "claimed": quota.Claimed,
+		"limit": quota.Limit, "cutoff": quota.Cutoff, "utilization": math.Round(10000*float64(quota.Used)/float64(quota.Limit)) / 100,
+		"forecast": forecast, "mode": mode,
+	}, true
+}
+
+func QuotaCriticalPayload(quota domain.ResourceQuota, forecast int64, mode string) (map[string]any, bool) {
+	payload, ok := QuotaWarningPayload(quota, forecast, mode)
+	if !ok {
+		return nil, false
+	}
+	payload["emergency_pool_remaining"] = max(0, quota.EmergencyCutoff-quota.Claimed)
+	return payload, true
+}
+
 func changedFields(a, b jobs.Job) []string {
 	var out []string
 	for _, field := range []struct {
@@ -105,10 +158,14 @@ func places(values *[]string) []string {
 	if values == nil {
 		return nil
 	}
+	return clipAll(*values, maxPlaces, maxPlace)
+}
+
+func clipAll(values []string, count, limit int) []string {
 	out := []string{}
-	for _, v := range *values {
-		if v != "" && len(out) < maxPlaces {
-			out = append(out, Clip(v, maxPlace))
+	for _, v := range values {
+		if v != "" && len(out) < count {
+			out = append(out, Clip(v, limit))
 		}
 	}
 	return out

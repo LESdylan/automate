@@ -1,0 +1,10 @@
+{
+  "UserID": "fictional-junior",
+  "Categories": ["Engineering"],
+  "Titles": ["Junior Backend Engineer"],
+  "Skills": ["Go", "SQL"],
+  "ExperienceYears": 1,
+  "Seniority": "junior",
+  "Languages": ["English"],
+  "Version": 1
+}

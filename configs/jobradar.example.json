@@ -14,13 +14,38 @@
     "ashby": "https://api.ashbyhq.com",
     "allow_private_networks": false
   },
-  "telegram": {"api_base_url": "https://api.telegram.org", "token_env": "JOBRADAR_TELEGRAM_TOKEN", "allowed_user_ids": []},
+  "telegram": {
+    "api_base_url": "https://api.telegram.org",
+    "token_env": "JOBRADAR_TELEGRAM_TOKEN",
+    "allowed_user_ids": [],
+    "chat_id": 0,
+    "max_messages_per_tick": 10
+  },
   "discovery": {
     "notify_threshold": 60,
     "max_sources": 20,
     "source_budget": "2s",
     "user_ids": [],
     "seeds": []
+  },
+  "candidate": {
+    "user_id": "",
+    "telegram_user_id": "",
+    "chat_id": "",
+    "enabled": false,
+    "alerts_enabled": true,
+    "threshold": 60,
+    "accepted_seniority_levels": [],
+    "seniority": "",
+    "experience_years": null,
+    "categories": null,
+    "titles": null,
+    "skills": null,
+    "languages": null,
+    "countries": null,
+    "locations": null,
+    "remote_policies": null,
+    "employment_types": null
   },
   "log": {"level": "info"}
 }

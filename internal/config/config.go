@@ -13,10 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/univers42/jobRadar42/internal/domain/candidates"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
@@ -63,9 +65,12 @@ type Config struct {
 		AllowPrivateNetworks bool   `json:"allow_private_networks"`
 	} `json:"providers"`
 	Telegram struct {
-		APIBaseURL     string  `json:"api_base_url"`
-		TokenEnv       string  `json:"token_env"`
-		AllowedUserIDs []int64 `json:"allowed_user_ids"`
+		APIBaseURL         string  `json:"api_base_url"`
+		TokenEnv           string  `json:"token_env"`
+		Token              string  `json:"-"`
+		AllowedUserIDs     []int64 `json:"allowed_user_ids"`
+		ChatID             int64   `json:"chat_id"`
+		MaxMessagesPerTick int     `json:"max_messages_per_tick"`
 	} `json:"telegram"`
 	Discovery struct {
 		NotifyThreshold int          `json:"notify_threshold"`
@@ -74,6 +79,25 @@ type Config struct {
 		UserIDs         []string     `json:"user_ids"`
 		Seeds           []SourceSeed `json:"seeds"`
 	} `json:"discovery"`
+	Candidate struct {
+		UserID                  string   `json:"user_id"`
+		TelegramUserID          string   `json:"telegram_user_id"`
+		ChatID                  string   `json:"chat_id"`
+		Enabled                 bool     `json:"enabled"`
+		AlertsEnabled           bool     `json:"alerts_enabled"`
+		Threshold               float64  `json:"threshold"`
+		AcceptedSeniorityLevels []string `json:"accepted_seniority_levels"`
+		Categories              []string `json:"categories"`
+		Titles                  []string `json:"titles"`
+		Skills                  []string `json:"skills"`
+		Languages               []string `json:"languages"`
+		Countries               []string `json:"countries"`
+		ExperienceYears         *float64 `json:"experience_years"`
+		Seniority               string   `json:"seniority"`
+		Locations               []string `json:"locations"`
+		RemotePolicies          []string `json:"remote_policies"`
+		EmploymentTypes         []string `json:"employment_types"`
+	} `json:"candidate"`
 	Log struct {
 		Level string `json:"level"`
 	} `json:"log"`
@@ -97,9 +121,12 @@ func Default() Config {
 	c.Providers.Ashby = "https://api.ashbyhq.com"
 	c.Telegram.APIBaseURL = "https://api.telegram.org"
 	c.Telegram.TokenEnv = "JOBRADAR_TELEGRAM_TOKEN"
+	c.Telegram.MaxMessagesPerTick = 10
 	c.Discovery.NotifyThreshold = 60
 	c.Discovery.MaxSources = 20
 	c.Discovery.SourceBudget = "2s"
+	c.Candidate.AlertsEnabled = true
+	c.Candidate.Threshold = 60
 	c.Log.Level = "info"
 	return c
 }
@@ -164,6 +191,12 @@ func (c Config) Validate() error {
 			return errors.New("invalid Telegram user ID")
 		}
 	}
+	if c.Telegram.MaxMessagesPerTick <= 0 {
+		return errors.New("invalid per-tick message cap")
+	}
+	if err := c.validateCandidate(); err != nil {
+		return err
+	}
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(c.Log.Level)); err != nil {
 		return fmt.Errorf("log level: %w", err)
@@ -223,6 +256,83 @@ func (c Config) validateDiscovery() error {
 		}
 	}
 	return nil
+}
+
+func (c Config) validateCandidate() error {
+	k := c.Candidate
+	if k.UserID == "" {
+		if k.TelegramUserID != "" || k.ChatID != "" {
+			return errors.New("candidate user ID required")
+		}
+		return nil
+	}
+	id, err := strconv.ParseInt(k.TelegramUserID, 10, 64)
+	if err != nil || id <= 0 {
+		return errors.New("invalid candidate Telegram user ID")
+	}
+	if err := c.CandidateProfile().Validate(); err != nil {
+		return fmt.Errorf("candidate profile: %w", err)
+	}
+	if err := c.CandidatePreferences().Validate(); err != nil {
+		return fmt.Errorf("candidate preferences: %w", err)
+	}
+	return nil
+}
+
+func (c Config) CandidateUser() candidates.User {
+	user := candidates.User{UserID: c.Candidate.UserID, TelegramUserID: c.Candidate.TelegramUserID, Enabled: c.Candidate.Enabled}
+	if c.Candidate.ChatID != "" {
+		user.ChatID = new(c.Candidate.ChatID)
+	}
+	return user
+}
+
+func (c Config) CandidateProfile() candidates.CandidateProfile {
+	k := c.Candidate
+	profile := candidates.CandidateProfile{UserID: k.UserID, AcceptedSeniorityLevels: slices.Clone(k.AcceptedSeniorityLevels)}
+	for _, field := range []struct {
+		values []string
+		target **[]string
+	}{
+		{k.Categories, &profile.Categories},
+		{k.Titles, &profile.Titles},
+		{k.Skills, &profile.Skills},
+		{k.Languages, &profile.Languages},
+		{k.Countries, &profile.Countries},
+	} {
+		if field.values != nil {
+			*field.target = new(slices.Clone(field.values))
+		}
+	}
+	if k.ExperienceYears != nil {
+		profile.ExperienceYears = new(*k.ExperienceYears)
+	}
+	if k.Seniority != "" {
+		profile.Seniority = new(k.Seniority)
+	}
+	return profile
+}
+
+func (c Config) CandidatePreferences() candidates.UserPreferences {
+	k := c.Candidate
+	threshold := k.Threshold
+	if threshold == 0 {
+		threshold = float64(c.Discovery.NotifyThreshold)
+	}
+	prefs := candidates.UserPreferences{UserID: k.UserID, AlertsEnabled: k.AlertsEnabled, Threshold: threshold}
+	for _, field := range []struct {
+		values []string
+		target **[]string
+	}{
+		{k.Locations, &prefs.Locations},
+		{k.RemotePolicies, &prefs.RemotePolicies},
+		{k.EmploymentTypes, &prefs.EmploymentTypes},
+	} {
+		if field.values != nil {
+			*field.target = new(slices.Clone(field.values))
+		}
+	}
+	return prefs
 }
 
 func decode(input []byte, target any) error {
@@ -301,6 +411,7 @@ func Load(ctx context.Context, path string) (Config, error) {
 		}
 		*dest = d
 	}
+	c.Telegram.Token = os.Getenv(c.Telegram.TokenEnv)
 	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}

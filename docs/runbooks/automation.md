@@ -153,8 +153,19 @@ rejected, and all input is treated as untrusted.
 An ingested posting goes through the same `normalize.Job`, `dedup.Classify` and `matching.Evaluate`
 path as a fetched posting and is persisted with the same delta. The job record has no origin field,
 so the origin is carried by the integration event: `correlation_id` is prefixed `automation/` and
-the event idempotency key is derived from the job fact. A source candidate is stored disabled and
-`validation_result: pending`; it is never fetched synchronously and needs human approval to register.
+the event idempotency key is derived from the job fact. A source candidate is stored
+with `enabled: false`, state `pending` and `validation_result: pending`; it is never fetched
+synchronously. Resubmitting a known source returns its current state.
+
+| Source state | Meaning |
+|---|---|
+| `active`, `backoff`, `open`, `half_open`, `disabled` | Registered source; the state follows collection |
+| `pending` | Candidate waiting for validation |
+| `validated` | Candidate whose board answered; waits for an admin |
+| `rejected` | Candidate refused by validation or by an admin |
+
+When `source_discovery.enabled` is false, candidates stay `pending`: no step validates them. See
+[source discovery](../architecture/source-discovery.md).
 
 `submitEnrichment` applies job-scoped fields to an existing job and recomputes the match. The
 enrichment key is `(job_id, model, schema_version)`: a repeat with the same fields returns

@@ -219,6 +219,7 @@ func TestGetSuccess(t *testing.T) {
 		LastModified: "Wed, 31 Dec 2025 23:59:59 GMT",
 		Bytes:        11,
 		Attempts:     1,
+		Sent:         requestLineBytes(t, srv.URL+"/jobs", nil),
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Get() = %+v, want %+v", got, want)

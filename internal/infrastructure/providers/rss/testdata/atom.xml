@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Aurora Widgets careers</title>
+  <id>urn:aurora:careers</id>
+  <link rel="self" href="https://aurora.example/feeds/careers.atom"/>
+  <updated>2026-01-06T10:00:00Z</updated>
+  <entry>
+    <id>urn:aurora:job:1</id>
+    <title>Senior Widget Engineer</title>
+    <link rel="self" href="https://aurora.example/feeds/entries/1"/>
+    <link rel="alternate" href="https://aurora.example/jobs/widget-engineer"/>
+    <content type="html">&lt;p&gt;Build widgets at Aurora Widgets.&lt;/p&gt;</content>
+    <summary>Short summary of the widget role.</summary>
+    <published>2026-01-05T09:30:00+01:00</published>
+    <updated>2026-01-05T11:00:00Z</updated>
+  </entry>
+  <entry>
+    <id>urn:aurora:job:2</id>
+    <title>Logistics Analyst</title>
+    <link href="https://aurora.example/jobs/logistics-analyst"/>
+    <summary>Plan deliveries for the widget line.</summary>
+    <updated>2026-01-06T10:00:00Z</updated>
+  </entry>
+</feed>

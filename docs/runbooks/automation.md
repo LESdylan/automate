@@ -142,6 +142,18 @@ The outbox is bounded whether or not anyone consumes it: TTL 7 days, cap 10000 i
 at the cap. A cursor that points into dropped history returns 409 `cursor_gap` with
 `details.oldest_cursor`; the consumer resets to that cursor and rebuilds from current state.
 
+## Quota events
+
+The control step appends `quota.warning` when one resource reaches 50% of its limit and
+`quota.critical` when it reaches 70%, counting projected use and open reservations. Each is appended
+at most once per resource and period, also while paused. A failed append is logged as `quota events`,
+does not fail the tick and is retried on the next one. The store remembers a key for 7 days, so a
+process restarted later in the same month can report the same monthly level again. The key is the
+same each time, and workflow `05-budget-alert.json` alerts once per key. The memory of what was
+reported lives in the process: a long-running process stops after two refused appends per key, while
+a process that starts fresh on every tick (the `tick` command, a cold Lambda start) spends one
+refused conditional write per degraded resource on each such tick.
+
 ## Writes
 
 Every write requires an `Idempotency-Key` header (1–256 characters). A replay with the same key and

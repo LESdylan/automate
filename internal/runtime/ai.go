@@ -34,6 +34,7 @@ type aiStep struct {
 	matches    app.MatchStore
 	jobs       app.JobStore
 	outbox     app.OutboxStore
+	events     app.EventStore
 	cache      *enrichment.Cache
 	store      enrichment.Store
 	budget     *enrichment.Budget
@@ -80,6 +81,7 @@ func buildAI(c config.Config, s storage, log *slog.Logger) (*aiStep, error) {
 		matches:   s.matches,
 		jobs:      s.jobs,
 		outbox:    s.outbox,
+		events:    s.events,
 		cache:     enrichment.NewCache(client, store, c.AI.Model),
 		store:     store,
 		budget:    enrichment.NewBudget(cfg),
@@ -224,15 +226,57 @@ func (s *aiStep) consider(ctx context.Context, run *tick.Run, user candidates.Us
 		s.warn(ctx, "ai store match", err)
 		return
 	}
+	notified := discovery.HasIntent(match)
+	quiet := s.silent(ctx, job.JobID)
 	switch {
-	case updated.Notify && !result.Notify && match.IntentID == nil && user.Enabled && prefs.AlertsEnabled:
-		s.enqueue(ctx, user, job, stored, match.Version+1, now)
+	case updated.Notify && !result.Notify && match.IntentID == nil && user.Enabled && prefs.AlertsEnabled && !quiet:
+		notified = s.enqueue(ctx, user, job, stored, match.Version+1, now)
 	case !updated.Notify && result.Notify && match.IntentID != nil:
-		s.withdraw(ctx, *match.IntentID, now)
+		if s.withdraw(ctx, *match.IntentID, now) {
+			notified = false
+		}
+	}
+	if !quiet && discovery.ResultChanged(match, stored) {
+		s.announce(ctx, job, stored, cfg.Matching.NotifyThreshold, notified, now)
 	}
 }
 
-func (s *aiStep) enqueue(ctx context.Context, user candidates.User, job jobs.Job, match candidates.JobMatch, version int64, now time.Time) {
+func (s *aiStep) announce(ctx context.Context, job jobs.Job, match candidates.JobMatch, threshold int, notified bool, now time.Time) {
+	event, ok, err := discovery.MatchedEvent(match, job.SourceID, threshold, notified, now)
+	if err != nil {
+		s.warn(ctx, "ai build match event", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	if err := s.events.AppendEvent(ctx, event); err != nil && !errors.Is(err, app.ErrConflict) {
+		s.warn(ctx, "ai append match event", err)
+	}
+}
+
+func (s *aiStep) silent(ctx context.Context, jobID string) bool {
+	cursor := ""
+	for range aiMaxPages {
+		page, err := s.jobs.ListJobMemberships(ctx, jobID, aiPageSize, cursor)
+		if err != nil {
+			s.warn(ctx, "ai list memberships", err)
+			return true
+		}
+		for _, member := range page.Items {
+			if !member.Silent && member.AliasOf == nil {
+				return false
+			}
+		}
+		if page.Cursor == "" {
+			return true
+		}
+		cursor = page.Cursor
+	}
+	return true
+}
+
+func (s *aiStep) enqueue(ctx context.Context, user candidates.User, job jobs.Job, match candidates.JobMatch, version int64, now time.Time) bool {
 	chatID := user.TelegramUserID
 	if user.ChatID != nil {
 		chatID = *user.ChatID
@@ -240,20 +284,26 @@ func (s *aiStep) enqueue(ctx context.Context, user candidates.User, job jobs.Job
 	item, notice, err := discovery.Intent(user.UserID, chatID, job, match, now)
 	if err != nil {
 		s.warn(ctx, "ai encode notification", err)
-		return
+		return false
 	}
-	if err := s.outbox.Enqueue(ctx, item, notice, version); err != nil && !errors.Is(err, app.ErrConflict) {
+	err = s.outbox.Enqueue(ctx, item, notice, version)
+	if errors.Is(err, app.ErrConflict) {
+		current, err := s.matches.GetMatchByJob(ctx, user.UserID, job.JobID)
+		return err == nil && discovery.HasIntent(current)
+	}
+	if err != nil {
 		s.warn(ctx, "ai enqueue notification", err)
 	}
+	return err == nil
 }
 
-func (s *aiStep) withdraw(ctx context.Context, id string, now time.Time) {
+func (s *aiStep) withdraw(ctx context.Context, id string, now time.Time) bool {
 	cursor := ""
 	for range aiMaxPages {
 		page, err := s.outbox.ListDue(ctx, now, aiPageSize, cursor)
 		if err != nil {
 			s.warn(ctx, "ai list outbox", err)
-			return
+			return false
 		}
 		for _, item := range page.Items {
 			if item.ID != id {
@@ -261,18 +311,20 @@ func (s *aiStep) withdraw(ctx context.Context, id string, now time.Time) {
 			}
 			claimed, err := s.outbox.Claim(ctx, item.DueAt, item.ID, item.Version)
 			if err != nil {
-				return
+				return false
 			}
 			if err := s.outbox.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, now); err != nil {
 				s.warn(ctx, "ai withdraw notification", err)
+				return false
 			}
-			return
+			return true
 		}
 		if page.Cursor == "" {
-			return
+			return false
 		}
 		cursor = page.Cursor
 	}
+	return false
 }
 
 func aiKind(err error) string {

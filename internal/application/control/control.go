@@ -21,6 +21,9 @@ type Deps struct {
 	Notifier   app.Notifier
 	ChatID     int64
 	NoticeCost rg.ResourceCost
+	Usage      UsageReader
+	Events     app.EventStore
+	Clock      app.Clock
 }
 
 type Control struct {
@@ -28,6 +31,8 @@ type Control struct {
 	changes sync.Mutex
 	mu      sync.Mutex
 	active  map[context.Context]context.CancelCauseFunc
+	quotas  sync.Mutex
+	levels  map[string]reported
 }
 
 type Status struct {
@@ -37,7 +42,7 @@ type Status struct {
 
 func New(deps Deps) *Control {
 	deps.NoticeCost = maps.Clone(deps.NoticeCost)
-	return &Control{deps: deps, active: make(map[context.Context]context.CancelCauseFunc)}
+	return &Control{deps: deps, active: make(map[context.Context]context.CancelCauseFunc), levels: make(map[string]reported)}
 }
 
 func (c *Control) WorkContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -63,6 +68,10 @@ func (c *Control) stop() {
 
 func (c *Control) Status(ctx context.Context) (Status, error) {
 	mode, err := c.deps.Governor.GetOperatingMode(ctx)
+	return c.status(ctx, mode, err)
+}
+
+func (c *Control) status(ctx context.Context, mode rg.OperatingMode, err error) (Status, error) {
 	if err != nil {
 		return Status{PauseState: rg.PauseState{Paused: true}, Mode: rg.Paused}, fmt.Errorf("read mode: %w", err)
 	}

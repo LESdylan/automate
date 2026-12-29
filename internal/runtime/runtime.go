@@ -256,7 +256,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 	if messenger != nil {
 		notices = messenger
 	}
-	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notices, ChatID: noticeChat(c), NoticeCost: free})
+	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notices, ChatID: noticeChat(c), NoticeCost: free, Usage: g, Events: s.events, Clock: clock{}})
 	var rec *recorder
 	if c.Metrics.Enabled {
 		rec, err = newRecorder(ctx, c, g, s.outbox, logger, options.version)
@@ -318,7 +318,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 		return nil, err
 	}
 	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, lifecycle: ctx, webhook: webhook}
-	steps := []tick.Step{controlStep{ctl}}
+	steps := []tick.Step{controlStep{ctl: ctl, clock: clock{}, log: logger}}
 	if usage != nil {
 		steps = append(steps, usageStep{provider: usage, governor: g, log: logger})
 	}
@@ -712,15 +712,24 @@ func (r *Runtime) Close() error {
 	return r.close()
 }
 
-type controlStep struct{ ctl *control.Control }
+type controlStep struct {
+	ctl   *control.Control
+	clock app.Clock
+	log   *slog.Logger
+}
 
 func (controlStep) Name() string { return "control" }
 
 func (controlStep) Control() bool { return true }
 
 func (s controlStep) Run(ctx context.Context, _ *tick.Run) error {
-	if _, err := s.ctl.Status(ctx); err != nil {
+	at := s.clock.Now()
+	_, usage, err := s.ctl.Observe(ctx)
+	if err != nil {
 		return fmt.Errorf("control status: %w", err)
+	}
+	if err := s.ctl.ReportQuota(ctx, usage, at); err != nil {
+		s.log.WarnContext(ctx, "quota events", "error", err)
 	}
 	return nil
 }

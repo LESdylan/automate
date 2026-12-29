@@ -129,6 +129,7 @@ func (s *Step) matchUser(ctx context.Context, u *matchContext, job jobs.Job, now
 	if !wanted && !existed {
 		return false, false, nil
 	}
+	previous := match
 	if !existed || !u.current(match, job) {
 		if u.spent() {
 			return false, true, nil
@@ -140,8 +141,15 @@ func (s *Step) matchUser(ctx context.Context, u *matchContext, job jobs.Job, now
 		}
 	}
 	notify := !match.Rejected && match.Score >= float64(u.threshold)
+	intended := HasIntent(match)
 	if notify && !silent && u.prefs.AlertsEnabled && match.IntentID == nil {
 		if err := s.enqueue(ctx, u, job, match, match.Version, now); err != nil {
+			return false, false, err
+		}
+		intended = true
+	}
+	if !silent && (!existed || previous.JobHash == job.ContentHash || ResultChanged(previous, match)) {
+		if err := s.appendMatched(ctx, match, job.SourceID, u.threshold, intended, now); err != nil {
 			return false, false, err
 		}
 	}

@@ -18,10 +18,6 @@ const purgeOutboxSQL = "DELETE FROM notification_outbox WHERE (due_at, id) IN (S
 
 const purgeIntentsSQL = "DELETE FROM notification_intents WHERE id IN (SELECT id FROM notification_intents WHERE expires_at <= $1 ORDER BY expires_at, id LIMIT $2)"
 
-const purgeReservationsSQL = "DELETE FROM resource_reservations WHERE reservation_id IN (SELECT reservation_id FROM resource_reservations WHERE expires_at IS NOT NULL AND expires_at <= $1 ORDER BY expires_at, reservation_id LIMIT $2)"
-
-const purgeLedgerSQL = "DELETE FROM resource_usage_ledger WHERE (month, day) IN (SELECT month, day FROM resource_usage_ledger WHERE expires_at <= $1 ORDER BY expires_at, month, day LIMIT $2)"
-
 func (db *DB) Purge(ctx context.Context, now time.Time) (int64, error) {
 	var total int64
 	err := db.write(ctx, func(tx *sql.Tx) error {
@@ -36,8 +32,6 @@ func (db *DB) Purge(ctx context.Context, now time.Time) (int64, error) {
 			{purgeJobsSQL, []any{cutoff, purgeBatch}},
 			{purgeOutboxSQL, []any{at, purgeBatch}},
 			{purgeIntentsSQL, []any{at, purgeBatch}},
-			{purgeReservationsSQL, []any{at, purgeBatch}},
-			{purgeLedgerSQL, []any{at, purgeBatch}},
 		} {
 			n, err := exec(ctx, tx, batch.query, batch.args...)
 			if err != nil {

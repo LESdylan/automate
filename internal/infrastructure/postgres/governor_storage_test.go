@@ -15,7 +15,16 @@ import (
 func TestStorage(t *testing.T) {
 	storetest.RunStorage(t, func(t *testing.T) storetest.Storage {
 		db := fresh(t)
-		return storetest.Storage{Store: db.Governor(), DropCounter: func(ctx context.Context, key string) error {
+		return storetest.Storage{Store: db.Governor(), Dump: func(ctx context.Context) (string, error) {
+			var data string
+			err := db.handle.QueryRowContext(ctx, `SELECT json_build_array(
+				(SELECT json_agg(g ORDER BY state_key) FROM governor_state g),
+				(SELECT json_agg(q ORDER BY period_key) FROM resource_quotas q),
+				(SELECT json_agg(r ORDER BY reservation_id) FROM resource_reservations r),
+				(SELECT json_agg(l ORDER BY month,day) FROM resource_usage_ledger l)
+			)::text`).Scan(&data)
+			return data, err
+		}, DropCounter: func(ctx context.Context, key string) error {
 			_, err := db.handle.ExecContext(ctx, "DELETE FROM resource_quotas WHERE period_key = $1", key)
 			return err
 		}, Buckets: func(ctx context.Context, day time.Time) (int, error) {
@@ -57,6 +66,8 @@ func TestGovernorUpgrade(t *testing.T) {
 			}
 			for _, q := range []string{
 				"ALTER TABLE resource_reservations DROP COLUMN start_blocked",
+				"ALTER TABLE governor_state DROP COLUMN latest_ledger_day",
+				"ALTER TABLE governor_state DROP COLUMN last_recovery",
 				"DELETE FROM schema_version WHERE version > 4",
 				"UPDATE governor_state SET opened_periods = NULL",
 			} {
@@ -99,6 +110,12 @@ func TestGovernorLedgerRetention(t *testing.T) {
 	} {
 		now = day.Add(tc.age)
 		if _, err := s.ListExpired(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Pause(ctx, "maintenance", "operator"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Resume(ctx, "operator"); err != nil {
 			t.Fatal(err)
 		}
 		var buckets sql.NullString

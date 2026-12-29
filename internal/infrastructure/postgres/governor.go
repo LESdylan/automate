@@ -17,17 +17,17 @@ import (
 
 const expiredBatch = 1000
 
-const governorColumns = "mode, reason, margin_since, pause_paused, pause_manual, pause_reason, pause_actor, pause_changed_at, snapshot_period, snapshot_sampled_at, snapshot_actual, snapshot_forecast, snapshot_limits, opened_periods, last_acted_at, version"
+const governorColumns = "mode, reason, margin_since, pause_paused, pause_manual, pause_reason, pause_actor, pause_changed_at, snapshot_period, snapshot_sampled_at, snapshot_actual, snapshot_forecast, snapshot_limits, opened_periods, last_acted_at, latest_ledger_day, last_recovery, version"
 
-const saveGovernorSQL = "INSERT INTO governor_state (state_key, " + governorColumns + ") VALUES ('GOVERNOR', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (state_key) DO UPDATE SET mode = excluded.mode, reason = excluded.reason, margin_since = excluded.margin_since, pause_paused = excluded.pause_paused, pause_manual = excluded.pause_manual, pause_reason = excluded.pause_reason, pause_actor = excluded.pause_actor, pause_changed_at = excluded.pause_changed_at, snapshot_period = excluded.snapshot_period, snapshot_sampled_at = excluded.snapshot_sampled_at, snapshot_actual = excluded.snapshot_actual, snapshot_forecast = excluded.snapshot_forecast, snapshot_limits = excluded.snapshot_limits, opened_periods = excluded.opened_periods, last_acted_at = excluded.last_acted_at, version = excluded.version WHERE governor_state.version = excluded.version - 1"
+const saveGovernorSQL = "INSERT INTO governor_state (state_key, " + governorColumns + ") VALUES ('GOVERNOR', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (state_key) DO UPDATE SET mode = excluded.mode, reason = excluded.reason, margin_since = excluded.margin_since, pause_paused = excluded.pause_paused, pause_manual = excluded.pause_manual, pause_reason = excluded.pause_reason, pause_actor = excluded.pause_actor, pause_changed_at = excluded.pause_changed_at, snapshot_period = excluded.snapshot_period, snapshot_sampled_at = excluded.snapshot_sampled_at, snapshot_actual = excluded.snapshot_actual, snapshot_forecast = excluded.snapshot_forecast, snapshot_limits = excluded.snapshot_limits, opened_periods = excluded.opened_periods, last_acted_at = excluded.last_acted_at, latest_ledger_day = excluded.latest_ledger_day, last_recovery = excluded.last_recovery, version = excluded.version WHERE governor_state.version = excluded.version - 1"
 
 func governorState(ctx context.Context, s session, lock bool) (rg.State, error) {
 	var v rg.State
 	var margin, changed, sampled sql.NullTime
-	var actual, forecast, limits, opened, last sql.NullString
+	var actual, forecast, limits, opened, last, latest, recovery sql.NullString
 	err := s.QueryRowContext(ctx, forUpdate("SELECT "+governorColumns+" FROM governor_state WHERE state_key = 'GOVERNOR'", lock)).
 		Scan(&v.Mode, &v.Reason, &margin, &v.Pause.Paused, &v.Pause.Manual, &v.Pause.Reason, &v.Pause.Actor,
-			&changed, &v.Snapshot.Period, &sampled, &actual, &forecast, &limits, &opened, &last, &v.Version)
+			&changed, &v.Snapshot.Period, &sampled, &actual, &forecast, &limits, &opened, &last, &latest, &recovery, &v.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rg.State{}, nil
 	}
@@ -40,6 +40,8 @@ func governorState(ctx context.Context, s session, lock bool) (rg.State, error) 
 	d.json(limits, &v.Snapshot.Limits)
 	d.json(opened, &v.OpenedPeriods)
 	d.json(last, &v.LastActedAt)
+	d.json(latest, &v.LatestLedgerDay)
+	d.json(recovery, &v.LastRecovery)
 	if d.err != nil {
 		return rg.State{}, d.err
 	}
@@ -47,8 +49,21 @@ func governorState(ctx context.Context, s session, lock bool) (rg.State, error) 
 	return v, nil
 }
 
-func saveGovernor(ctx context.Context, s session, v rg.State) error {
-	if v.PrunePeriods() {
+const purgeReservationsSQL = "DELETE FROM resource_reservations WHERE reservation_id IN (SELECT reservation_id FROM resource_reservations WHERE expires_at IS NOT NULL AND expires_at <= $1 ORDER BY expires_at, reservation_id LIMIT $2)"
+
+const purgeLedgerSQL = "DELETE FROM resource_usage_ledger WHERE (month, day) IN (SELECT month, day FROM resource_usage_ledger WHERE expires_at <= $1 ORDER BY expires_at, month, day LIMIT $2)"
+
+const compactLedgerSQL = "UPDATE resource_usage_ledger SET buckets = NULL WHERE (month, day) IN (SELECT month, day FROM resource_usage_ledger WHERE buckets IS NOT NULL AND compact_at <= $1 ORDER BY compact_at, month, day LIMIT $2)"
+
+func saveGovernor(ctx context.Context, s session, v rg.State, cutoff time.Time) error {
+	if !cutoff.IsZero() {
+		for _, query := range []string{purgeReservationsSQL, purgeLedgerSQL, compactLedgerSQL} {
+			if _, err := exec(ctx, s, query, instant(cutoff), expiredBatch); err != nil {
+				return fmt.Errorf("governor retention: %w", err)
+			}
+		}
+	}
+	if v.PrunePeriods(cutoff) {
 		var raw sql.NullString
 		if err := s.QueryRowContext(ctx, "SELECT json_object_agg(period, true)::text FROM resource_reservations CROSS JOIN LATERAL json_array_elements_text(periods::json) AS p(period) WHERE state = 'OPEN'").Scan(&raw); err != nil {
 			return fmt.Errorf("read open periods: %w", err)
@@ -65,7 +80,7 @@ func saveGovernor(ctx context.Context, s session, v rg.State) error {
 	args := []any{string(v.Mode), v.Reason, instant(v.MarginSince),
 		v.Pause.Paused, v.Pause.Manual, v.Pause.Reason, v.Pause.Actor, instant(v.Pause.ChangedAt),
 		v.Snapshot.Period, instant(v.Snapshot.SampledAt),
-		e.json(v.Snapshot.Actual), e.json(v.Snapshot.Forecast), e.json(v.Snapshot.Limits), e.json(v.OpenedPeriods), e.json(v.LastActedAt), v.Version}
+		e.json(v.Snapshot.Actual), e.json(v.Snapshot.Forecast), e.json(v.Snapshot.Limits), e.json(v.OpenedPeriods), e.json(v.LastActedAt), e.json(v.LatestLedgerDay), e.json(v.LastRecovery), v.Version}
 	if e.err != nil {
 		return e.err
 	}
@@ -118,9 +133,9 @@ func (s store) SaveState(ctx context.Context, desired rg.State) error {
 		if err := checkGovernor(stored, state); err != nil {
 			return err
 		}
-		state.PreserveAccounting(stored)
+		cutoff := state.PreserveAccounting(stored)
 		state.Version++
-		return saveGovernor(ctx, tx, state)
+		return saveGovernor(ctx, tx, state, cutoff)
 	})
 }
 
@@ -260,7 +275,8 @@ func (s store) LoadCounters(ctx context.Context, periods []string, now, start ti
 		}
 		l.Periods[key] = c
 	}
-	for day := l.FirstDay(); !day.After(now); day = day.Add(24 * time.Hour) {
+	through := state.LedgerThrough(now)
+	for day := l.FirstDay(); !day.After(through); day = day.Add(24 * time.Hour) {
 		entry, err := ledgerRow(ctx, s.db.handle, day, false)
 		if err != nil {
 			return rg.Ledger{}, err
@@ -408,9 +424,9 @@ func (s store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim, 
 		if err := saveReservation(ctx, tx, r); err != nil {
 			return err
 		}
-		state.PreserveAccounting(current, r.Periods...)
+		cutoff := state.PreserveAccounting(current, r.Periods...)
 		state.Version++
-		if err := saveGovernor(ctx, tx, state); err != nil {
+		if err := saveGovernor(ctx, tx, state, cutoff); err != nil {
 			return err
 		}
 		out = cloneReservation(r)
@@ -435,7 +451,7 @@ func (s store) Transition(ctx context.Context, before, after rg.Reservation, sta
 		if err := checkGovernor(current, state); err != nil {
 			return err
 		}
-		state.PreserveAccounting(current)
+		cutoff := state.PreserveAccounting(current)
 		if !stored.AllowsTransition(before, after) {
 			return rg.ErrConflict
 		}
@@ -460,6 +476,7 @@ func (s store) Transition(ctx context.Context, before, after rg.Reservation, sta
 			if !change.Actual.IsZero() {
 				at := change.SettledAt.UTC()
 				day := at.Truncate(24 * time.Hour)
+				state.RecordLedgerDay(day)
 				entry, err := ledgerRow(ctx, tx, day, true)
 				if err != nil {
 					return err
@@ -487,39 +504,24 @@ func (s store) Transition(ctx context.Context, before, after rg.Reservation, sta
 			return err
 		}
 		state.Version++
-		return saveGovernor(ctx, tx, state)
+		return saveGovernor(ctx, tx, state, cutoff)
 	})
 }
 
 func (s store) ListExpired(ctx context.Context, now time.Time) ([]rg.Reservation, error) {
-	var out []rg.Reservation
-	err := s.db.writeGovernor(ctx, func(tx *sql.Tx) error {
-		out = nil
-		if _, err := exec(ctx, tx,
-			"DELETE FROM resource_reservations WHERE reservation_id IN (SELECT reservation_id FROM resource_reservations WHERE expires_at IS NOT NULL AND expires_at <= $1 ORDER BY expires_at, reservation_id LIMIT $2)",
-			instant(now), expiredBatch); err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx,
-			"SELECT "+reservationColumns+" FROM resource_reservations WHERE state = $1 AND valid_until <= $2 ORDER BY valid_until, reservation_id LIMIT $3",
-			rg.Open, instant(now), expiredBatch)
-		if err != nil {
-			return fmt.Errorf("list expired reservations: %w", err)
-		}
-		entries, err := collect(rows, scanReservation, func(r rg.Reservation) string { return r.ID })
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			out = append(out, e.value)
-		}
-		if _, err := exec(ctx, tx,
-			"DELETE FROM resource_usage_ledger WHERE (month, day) IN (SELECT month, day FROM resource_usage_ledger WHERE expires_at <= $1 ORDER BY expires_at, month, day LIMIT $2)",
-			instant(now), expiredBatch); err != nil {
-			return err
-		}
-		_, err = exec(ctx, tx, "UPDATE resource_usage_ledger SET buckets = NULL WHERE (month, day) IN (SELECT month, day FROM resource_usage_ledger WHERE buckets IS NOT NULL AND compact_at <= $1 ORDER BY compact_at, month, day LIMIT $2)", instant(now), expiredBatch)
-		return err
-	})
-	return out, err
+	rows, err := s.db.handle.QueryContext(ctx,
+		"SELECT "+reservationColumns+" FROM resource_reservations WHERE state = $1 AND valid_until <= $2 ORDER BY valid_until, reservation_id LIMIT $3",
+		rg.Open, instant(now), expiredBatch)
+	if err != nil {
+		return nil, fmt.Errorf("list expired reservations: %w", err)
+	}
+	entries, err := collect(rows, scanReservation, func(r rg.Reservation) string { return r.ID })
+	if err != nil {
+		return nil, err
+	}
+	out := make([]rg.Reservation, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.value)
+	}
+	return out, nil
 }

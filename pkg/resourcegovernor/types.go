@@ -31,15 +31,16 @@ type Decision struct {
 }
 
 type Reservation struct {
-	ID         string
-	Periods    []string
-	Reserved   ResourceCost
-	Actual     ResourceCost
-	State      string
-	ValidUntil time.Time
-	StartedAt  *time.Time
-	SettledAt  *time.Time
-	Emergency  bool
+	ID           string
+	Periods      []string
+	Reserved     ResourceCost
+	Actual       ResourceCost
+	State        string
+	ValidUntil   time.Time
+	StartedAt    *time.Time
+	SettledAt    *time.Time
+	Emergency    bool
+	StartBlocked bool
 }
 
 func (r Reservation) RetentionExpired(now time.Time) bool {
@@ -66,6 +67,7 @@ type ResourceGovernor interface {
 	Release(ctx context.Context, id string) error
 	SettleExpired(ctx context.Context, now time.Time) error
 	Reconcile(ctx context.Context, snapshot UsageSnapshot) error
+	ResetClock(ctx context.Context, now time.Time, actor, reason string) error
 	GetUsage(ctx context.Context) (UsageReport, error)
 	GetOperatingMode(ctx context.Context) (OperatingMode, error)
 }
@@ -77,6 +79,7 @@ type PauseState struct {
 }
 
 type State struct {
+	resetClock    bool
 	OpenedPeriods map[string]bool
 	LastActedAt   time.Time
 	Version       int64
@@ -109,7 +112,7 @@ type Claim struct {
 type Store interface {
 	LoadState(ctx context.Context) (State, error)
 	SaveState(ctx context.Context, state State) error
-	LoadCounters(ctx context.Context, periods []string, now time.Time, start ...time.Time) (Ledger, error)
+	LoadCounters(ctx context.Context, periods []string, now, start time.Time) (Ledger, error)
 	Create(ctx context.Context, r Reservation, claims []Claim, state State) (Reservation, error)
 	Transition(ctx context.Context, before, after Reservation, state State) error
 	Get(ctx context.Context, id string) (Reservation, error)

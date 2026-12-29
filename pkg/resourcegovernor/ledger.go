@@ -3,13 +3,15 @@ package resourcegovernor
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 )
 
 func (s *State) PreserveAccounting(current State, periods ...string) {
-	if current.LastActedAt.After(s.LastActedAt) {
+	if !s.resetClock && current.LastActedAt.After(s.LastActedAt) {
 		s.LastActedAt = current.LastActedAt
 	}
+	s.resetClock = false
 	opened := make(map[string]bool, len(current.OpenedPeriods)+len(periods))
 	maps.Copy(opened, s.OpenedPeriods)
 	maps.Copy(opened, current.OpenedPeriods)
@@ -17,6 +19,21 @@ func (s *State) PreserveAccounting(current State, periods ...string) {
 		opened[key] = true
 	}
 	s.OpenedPeriods = opened
+}
+
+func (s *State) PrunePeriods() bool {
+	now := s.LastActedAt.UTC()
+	if now.IsZero() {
+		return false
+	}
+	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	keep := []string{
+		month.Format("M#2006-01"), month.AddDate(0, -1, 0).Format("M#2006-01"),
+		now.Format("D#2006-01-02"), now.AddDate(0, 0, -1).Format("D#2006-01-02"), now.AddDate(0, 0, -2).Format("D#2006-01-02"),
+	}
+	before := len(s.OpenedPeriods)
+	maps.DeleteFunc(s.OpenedPeriods, func(key string, _ bool) bool { return !slices.Contains(keep, key) })
+	return len(s.OpenedPeriods) < before
 }
 
 func (s State) CheckCounter(key string, c Counters) error {
@@ -63,7 +80,10 @@ func NewLedger(now time.Time, start ...time.Time) (Ledger, error) {
 func (l Ledger) FirstDay() time.Time { return l.start.Truncate(24 * time.Hour) }
 
 func (l Ledger) AddBucket(at time.Time, cost ResourceCost) error {
-	if at.Before(l.start) || at.After(l.now) {
+	if at.After(l.now) {
+		at = l.now
+	}
+	if at.Before(l.start) {
 		return nil
 	}
 	recent := at.After(l.now.Add(-l.Observed))

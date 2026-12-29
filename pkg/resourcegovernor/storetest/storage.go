@@ -25,7 +25,7 @@ func RunStorage(t *testing.T, fresh func(*testing.T) Storage) {
 			g, err := rg.New(s, func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "a", Period: "month", Limit: 100}}})
 			expect(t, err, nil)
 			keys := []string{period}
-			l, err := s.LoadCounters(ctx, keys, now)
+			l, err := s.LoadCounters(ctx, keys, now, now.Add(-24*time.Hour))
 			expect(t, err, nil)
 			if c, ok := l.Periods[period]; !ok || c.Version != 0 || c.Used["a"] != 0 {
 				t.Fatal(l)
@@ -34,7 +34,11 @@ func RunStorage(t *testing.T, fresh func(*testing.T) Storage) {
 				r, err := g.Reserve(ctx, fmt.Sprint(i), rg.ResourceCost{"a": 1})
 				expect(t, err, nil)
 				expect(t, g.Release(ctx, r.ID), nil)
-				now = now.AddDate(0, 1, 0)
+				if period == "M#2026-01" {
+					now = now.AddDate(0, 1, 0)
+				} else {
+					now = now.AddDate(0, 0, 1)
+				}
 			}
 			state, err := s.LoadState(ctx)
 			expect(t, err, nil)
@@ -45,8 +49,36 @@ func RunStorage(t *testing.T, fresh func(*testing.T) Storage) {
 				t.Fatal(stored)
 			}
 			expect(t, s.DropCounter(ctx, period), nil)
-			_, err = s.LoadCounters(ctx, keys, now)
+			_, err = s.LoadCounters(ctx, keys, now, now.Add(-24*time.Hour))
 			expect(t, err, rg.ErrUnreliable)
+		})
+	}
+	for _, period := range []string{"M#2026-01", "D#2026-01-01"} {
+		t.Run("pruned "+period, func(t *testing.T) {
+			ctx, s := t.Context(), fresh(t)
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			g, err := rg.New(s, func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "a", Period: "day", Limit: 100}}})
+			expect(t, err, nil)
+			r, err := g.Reserve(ctx, "closed", rg.ResourceCost{"a": 2})
+			expect(t, err, nil)
+			expect(t, g.Commit(ctx, r.ID, r.Reserved), nil)
+			now = now.AddDate(0, 2, 0)
+			expect(t, g.Pause(ctx, "maintenance", "operator"), nil)
+			state, err := s.LoadState(ctx)
+			expect(t, err, nil)
+			if state.OpenedPeriods[period] {
+				t.Fatal(state)
+			}
+			for _, want := range []int64{2, 0} {
+				if want == 0 {
+					expect(t, s.DropCounter(ctx, period), nil)
+				}
+				l, err := s.LoadCounters(ctx, []string{period}, now, now.Add(-24*time.Hour))
+				expect(t, err, nil)
+				if c, ok := l.Periods[period]; !ok || c.Used["a"] != want || c.Claimed["a"] != want || (c.Version == 0) != (want == 0) {
+					t.Fatal(l)
+				}
+			}
 		})
 	}
 	for _, amount := range []int64{0, 1} {
@@ -69,7 +101,7 @@ func RunStorage(t *testing.T, fresh func(*testing.T) Storage) {
 			expect(t, err, nil)
 			expect(t, s.DropCounter(ctx, r.Periods[1]), nil)
 			expect(t, s.Transition(ctx, r, next, state), rg.ErrUnreliable)
-			_, err = s.LoadCounters(ctx, r.Periods, now)
+			_, err = s.LoadCounters(ctx, r.Periods, now, now.Add(-24*time.Hour))
 			expect(t, err, rg.ErrUnreliable)
 		})
 	}
@@ -149,7 +181,7 @@ func RunStorage(t *testing.T, fresh func(*testing.T) Storage) {
 					}
 				}
 			}
-			l, err := s.LoadCounters(ctx, []string{period}, day.Add(24*time.Hour-time.Second))
+			l, err := s.LoadCounters(ctx, []string{period}, day.Add(24*time.Hour-time.Second), day.Add(-time.Second))
 			expect(t, err, nil)
 			if n == 3000 && l.Recent["requests"] != 3000 {
 				t.Fatal(l)

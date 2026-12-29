@@ -54,7 +54,7 @@ func safety(t *testing.T, newStore func(*testing.T) rg.Store) {
 			if !maps.Equal(original, tc.actual) || !maps.Equal(result.Actual, tc.want) || result.State != wantState {
 				t.Fatalf("input %v, stored %+v", tc.actual, result)
 			}
-			l, err := s.LoadCounters(ctx, r.Periods, now)
+			l, err := s.LoadCounters(ctx, r.Periods, now, now.Add(-24*time.Hour))
 			expect(t, err, nil)
 			for _, key := range r.Periods {
 				c := l.Periods[key]
@@ -87,10 +87,22 @@ func safety(t *testing.T, newStore func(*testing.T) rg.Store) {
 			if got.StartedAt != nil || got.State != rg.Open {
 				t.Fatal(got)
 			}
-			now = now.Add(-time.Second)
+			state, err := s.LoadState(ctx)
+			expect(t, err, nil)
+			now = now.Add(time.Second)
+			expect(t, g.MarkStarted(ctx, r.ID), rg.ErrConflict)
+			again, err := s.LoadState(ctx)
+			expect(t, err, nil)
+			if again.Version != state.Version {
+				t.Fatal("repeated rejection wrote state")
+			}
+			now = now.Add(-2 * time.Second)
+			expect(t, g.MarkStarted(ctx, r.ID), rg.ErrConflict)
+			expect(t, g.ResetClock(ctx, now, "operator", "repair"), nil)
+			expect(t, g.Resume(ctx, "operator"), nil)
 			expect(t, g.MarkStarted(ctx, r.ID), rg.ErrConflict)
 			expect(t, g.SettleExpired(ctx, r.ValidUntil), nil)
-			l, err := s.LoadCounters(ctx, r.Periods, r.ValidUntil)
+			l, err := s.LoadCounters(ctx, r.Periods, r.ValidUntil, r.ValidUntil.Add(-24*time.Hour))
 			expect(t, err, nil)
 			for _, key := range r.Periods {
 				if l.Periods[key].Used["a"] != 3 {
@@ -132,7 +144,14 @@ func safety(t *testing.T, newStore func(*testing.T) rg.Store) {
 				}
 				expect(t, g.MarkStarted(ctx, r.ID), nil)
 				return
-			case "evaluate", "settlement", "read":
+			case "read":
+				d, e := g.Evaluate(ctx, cost)
+				expect(t, e, nil)
+				if !d.Allowed {
+					t.Fatal(d)
+				}
+				return
+			case "evaluate", "settlement":
 				d, e := g.Evaluate(ctx, cost)
 				if d.Allowed {
 					t.Fatal(d)
@@ -171,7 +190,12 @@ func safety(t *testing.T, newStore func(*testing.T) rg.Store) {
 					expect(t, g.Pause(ctx, "maintenance", "operator"), nil)
 				}
 			}
-			now = start
+			state, err := s.LoadState(ctx)
+			expect(t, err, nil)
+			if !state.LastActedAt.Equal(start) {
+				t.Fatal(state)
+			}
+			now = start.Add(-time.Minute - time.Nanosecond)
 			g, err = rg.New(s, clock, policy)
 			expect(t, err, nil)
 			_, err = g.ReserveEmergency(ctx, "rollback", cost)
@@ -222,7 +246,7 @@ func velocity(t *testing.T, newStore func(*testing.T) rg.Store) {
 				now = now.Add(time.Minute)
 			}
 			now = at.Add(tc.age)
-			l, err := s.LoadCounters(ctx, []string{"M#2026-01"}, now)
+			l, err := s.LoadCounters(ctx, []string{"M#2026-01"}, now, now.Add(-24*time.Hour))
 			expect(t, err, nil)
 			if l.Recent["a"] != tc.recent {
 				t.Fatal(l)

@@ -25,35 +25,15 @@ func (g *Governor) Release(ctx context.Context, id string) error {
 }
 
 func (g *Governor) SettleExpired(ctx context.Context, now time.Time) error {
-	s, err := g.recordTime(ctx, now.UTC(), false)
+	s, err := g.load(ctx)
 	if err != nil {
 		return err
 	}
-	return g.settleExpired(ctx, s.LastActedAt)
-}
-
-func (g *Governor) recordTime(ctx context.Context, now time.Time, admission bool) (State, error) {
-	for {
-		s, err := g.load(ctx)
-		if err != nil {
-			return State{}, err
-		}
-		previous := s.LastActedAt
-		if err := s.advance(now, admission); err != nil {
-			return State{}, err
-		}
-		if previous.Equal(s.LastActedAt) {
-			return s, nil
-		}
-		if err := g.store.SaveState(ctx, s); err != nil {
-			if g.stale(ctx, s.Version, err) {
-				continue
-			}
-			return State{}, unreliable(err)
-		}
-		s.Version++
-		return s, nil
+	if err := s.checkClock(now); err != nil {
+		return err
 	}
+	s.advance(now.UTC())
+	return g.settleExpired(ctx, s.LastActedAt)
 }
 
 func (g *Governor) settleExpired(ctx context.Context, now time.Time) error {
@@ -81,10 +61,13 @@ func (g *Governor) change(ctx context.Context, id, action string, actual Resourc
 		if err != nil {
 			return err
 		}
-		previous := s.LastActedAt
-		if err := s.advance(now, action == Open); err != nil {
-			return err
+		if action == Open {
+			if err := s.checkClock(now); err != nil {
+				return err
+			}
 		}
+		requested := now
+		s.advance(now)
 		now = s.LastActedAt
 		r, err := g.store.Get(ctx, id)
 		if err != nil {
@@ -100,11 +83,7 @@ func (g *Governor) change(ctx context.Context, id, action string, actual Resourc
 				return fmt.Errorf("%w: reservation %s", ErrNotFound, id)
 			}
 			if action == Settled || r.State == action && maps.Equal(r.Actual, charge) {
-				if now.After(previous) {
-					_, err := g.recordTime(ctx, now, false)
-					return err
-				}
-				return nil
+				return s.checkClock(requested)
 			}
 			if r.State != Settled || action != Committed || !actual.exceeds(r.Actual) {
 				return fmt.Errorf("%w: %s already %s", ErrConflict, id, r.State)
@@ -124,14 +103,18 @@ func (g *Governor) change(ctx context.Context, id, action string, actual Resourc
 		} else {
 			switch action {
 			case Open:
+				if r.StartedAt != nil || r.StartBlocked {
+					return fmt.Errorf("%w: reservation cannot start", ErrConflict)
+				}
 				if !slices.Equal(r.Periods, periods(now)) {
-					if _, err := g.recordTime(ctx, now, true); err != nil {
-						return err
+					next.StartBlocked = true
+					if err := g.store.Transition(ctx, r, next, s); err != nil {
+						if g.stale(ctx, s.Version, err) {
+							continue
+						}
+						return fmt.Errorf("block start %s: %w", id, err)
 					}
 					return fmt.Errorf("%w: reservation period changed", ErrConflict)
-				}
-				if r.StartedAt != nil {
-					return fmt.Errorf("%w: already started", ErrConflict)
 				}
 				next.StartedAt = &now
 			case Committed:
@@ -244,6 +227,9 @@ func sameHold(a, b Reservation) bool {
 }
 
 func sameStart(a, b Reservation) bool {
+	if a.StartBlocked != b.StartBlocked {
+		return false
+	}
 	if a.StartedAt == nil || b.StartedAt == nil {
 		return a.StartedAt == b.StartedAt
 	}
@@ -269,7 +255,13 @@ func (old Reservation) AllowsTransition(before, next Reservation) bool {
 		return false
 	}
 	if next.State == Open {
-		return old.StartedAt == nil && next.StartedAt != nil && next.StartedAt.Before(old.ValidUntil) && next.SettledAt == nil && len(next.Actual) == 0
+		if old.StartedAt != nil || old.StartBlocked || next.SettledAt != nil || len(next.Actual) != 0 {
+			return false
+		}
+		if next.StartBlocked {
+			return next.StartedAt == nil
+		}
+		return next.StartedAt != nil && next.StartedAt.Before(old.ValidUntil)
 	}
 	if next.SettledAt == nil || !sameStart(old, next) {
 		return false

@@ -74,6 +74,15 @@ func (s *Store) checkState(state rg.State) error {
 
 func (s *Store) save(state rg.State, periods ...string) {
 	state.PreserveAccounting(s.state, periods...)
+	if state.PrunePeriods() {
+		for _, r := range s.reservations {
+			if r.State == rg.Open {
+				for _, key := range r.Periods {
+					state.OpenedPeriods[key] = true
+				}
+			}
+		}
+	}
 	state.Version++
 	s.state = cloneState(state)
 }
@@ -101,13 +110,13 @@ func increment(dst, amount rg.ResourceCost) error {
 	return nil
 }
 
-func (s *Store) LoadCounters(ctx context.Context, periods []string, now time.Time, start ...time.Time) (rg.Ledger, error) {
+func (s *Store) LoadCounters(ctx context.Context, periods []string, now, start time.Time) (rg.Ledger, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return rg.Ledger{}, err
 	}
-	l, err := rg.NewLedger(now, start...)
+	l, err := rg.NewLedger(now, start)
 	if err != nil {
 		return rg.Ledger{}, err
 	}
@@ -157,7 +166,7 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 	if err := s.checkState(state); err != nil {
 		return rg.Reservation{}, err
 	}
-	if r.ID == "" || r.State != rg.Open || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) != 0 || len(r.Reserved) == 0 || r.ValidUntil.IsZero() || len(claims) != len(r.Periods) || len(claims) == 0 {
+	if r.ID == "" || r.State != rg.Open || r.StartBlocked || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) != 0 || len(r.Reserved) == 0 || r.ValidUntil.IsZero() || len(claims) != len(r.Periods) || len(claims) == 0 {
 		return rg.Reservation{}, rg.ErrInvalid
 	}
 	pending := make(map[string]rg.Counters)

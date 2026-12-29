@@ -7,6 +7,12 @@ import (
 	"time"
 )
 
+const (
+	defaultHardAge     = 72 * time.Hour
+	defaultProviderLag = 24 * time.Hour
+	HourlyRetention    = 2 * (defaultHardAge + defaultProviderLag)
+)
+
 type Limit struct {
 	Resource, Period, Class                 string
 	Limit                                   int64
@@ -34,10 +40,10 @@ func (p Policy) normalized() Policy {
 		p.SnapshotSoftAge = 36 * time.Hour
 	}
 	if p.SnapshotHardAge == 0 {
-		p.SnapshotHardAge = 72 * time.Hour
+		p.SnapshotHardAge = defaultHardAge
 	}
 	if p.ProviderLag == 0 {
-		p.ProviderLag = 24 * time.Hour
+		p.ProviderLag = defaultProviderLag
 	}
 	if p.RecoveryHold == 0 {
 		p.RecoveryHold = 30 * time.Minute

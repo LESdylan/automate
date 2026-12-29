@@ -129,7 +129,7 @@ func (c *Client) Poll(ctx context.Context, offset int64, limit int) ([]app.Updat
 		"offset":          offset,
 		"limit":           limit,
 		"timeout":         0,
-		"allowed_updates": []string{"message", "callback_query"},
+		"allowed_updates": allowedUpdates(),
 	})
 	if err != nil {
 		return nil, err
@@ -153,6 +153,8 @@ func (c *Client) Acknowledge(ctx context.Context, callbackID, text string) error
 	_, err := c.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": callbackID, "text": text})
 	return err
 }
+
+func allowedUpdates() []string { return []string{"message", "callback_query"} }
 
 func (c *Client) endpoint(method string) string {
 	return c.cfg.BaseURL + "/bot" + c.cfg.Token + "/" + method

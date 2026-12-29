@@ -91,6 +91,25 @@ Validators are sent only when the cache holds them. Without validators the body 
 
 Items skipped for missing identity are not counted in `FetchStats`: the port exposes only `Requests`, `BytesIn` and `BytesOut`. This is recorded in `.fleet-note.txt`.
 
+## Runtime wiring
+
+The registry is configuration, not discovery. `providers.feeds` maps a board token to an absolute
+feed URL. Validation at load rejects a token outside `^[A-Za-z0-9_-]{1,64}$`, a scheme other than
+`https` (or `http` when `providers.allow_private_networks` is true), user info in the URL, an empty
+host, a duplicate token after lower-casing, and more than 50 feeds. A query string is kept as part
+of the registered URL.
+
+| Condition | Runtime behaviour |
+|---|---|
+| `providers.feeds` empty | The `rss` provider is not registered |
+| `providers.feeds` non-empty | The `rss` provider is registered and every feed host is added to the fetch client's allowed hosts |
+| A seed with provider `rss` whose token is not in the registry | Startup fails |
+
+The local mock serves `GET /feeds/{token}.xml` as an RSS 2.0 feed built from the same in-memory
+jobs as the other mock providers, with an `ETag` and `If-None-Match` support, so a development
+configuration can point the registry at the mock. Adding or removing a job through the mock control
+endpoints changes the feed.
+
 ## Open assumptions
 
 - Unverified assumption — the two format specifications cited above are not listed in `.fleet-ctx/facts.md`; the URLs were supplied by the task. The element names and date layouts are taken from those specifications, not from a verified fact sheet entry.

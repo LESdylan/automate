@@ -19,7 +19,7 @@ IMAGE_TAG ?= $(VERSION)
 IMAGE ?= jobradar42:$(IMAGE_TAG)
 export JOBRADAR_IMAGE_TAG := $(IMAGE_TAG)
 
-.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke e2e audit infra-fmt infra-validate infra-policy k8s-up k8s-down k8s-smoke k8s-lint lambda-zip test-dynamodb emulation-smoke cost-estimate
+.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke e2e audit infra-fmt infra-validate infra-policy k8s-up k8s-down k8s-smoke k8s-lint lambda-zip test-dynamodb emulation-smoke automation-smoke cost-estimate
 
 init:
 	scripts/bootstrap-tools.sh
@@ -113,6 +113,9 @@ test-dynamodb:
 
 emulation-smoke:
 	scripts/smoke-emulation.sh
+
+automation-smoke:
+	scripts/smoke-automation.sh
 
 ESTIMATE_ARGS ?= -allow-over
 

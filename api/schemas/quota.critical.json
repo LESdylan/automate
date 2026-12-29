@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "quota.critical event",
+  "description": "A resource counter crossed a critical threshold. Emitted in every mode. Identical to quota.warning plus emergency_pool_remaining = max(0, emergency_cutoff - claimed), the headroom left in the emergency pool (up to 95% of the limit). name follows domain.ResourceQuota.Name (design document: resource).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "type",
+    "schema_version",
+    "occurred_at",
+    "correlation_id",
+    "idempotency_key",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "type": {
+      "const": "quota.critical"
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "unit",
+        "period",
+        "used",
+        "claimed",
+        "limit",
+        "cutoff",
+        "utilization",
+        "forecast",
+        "mode",
+        "emergency_pool_remaining"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "period": {
+          "type": "string",
+          "enum": ["month", "day"]
+        },
+        "used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "claimed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cutoff": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "utilization": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "forecast": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["NORMAL", "OPTIMIZED", "RESTRICTED", "CRITICAL", "PAUSED"]
+        },
+        "emergency_pool_remaining": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "max(0, emergency_cutoff - claimed)."
+        }
+      }
+    }
+  }
+}

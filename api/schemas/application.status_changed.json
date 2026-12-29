@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "application.status_changed event",
+  "description": "The candidate performed an application state transition. Emitted in every mode except PAUSED; user-scoped. from and to follow applications.RecordedTransition.From and .To (design document: from_state, to_state). The transition is validated against the allowed state machine before the event is appended.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "type",
+    "schema_version",
+    "occurred_at",
+    "correlation_id",
+    "user_id",
+    "idempotency_key",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "type": {
+      "const": "application.status_changed"
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "user_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "from",
+        "to",
+        "actor",
+        "changed_at",
+        "note"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "from": {
+          "type": "string",
+          "enum": [
+            "discovered",
+            "saved",
+            "ignored",
+            "applied",
+            "interview",
+            "offer",
+            "rejected",
+            "withdrawn"
+          ]
+        },
+        "to": {
+          "type": "string",
+          "enum": [
+            "discovered",
+            "saved",
+            "ignored",
+            "applied",
+            "interview",
+            "offer",
+            "rejected",
+            "withdrawn"
+          ]
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Who performed the transition, for example the candidate or a workflow name."
+        },
+        "changed_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+        },
+        "note": {
+          "type": ["string", "null"],
+          "maxLength": 1024
+        }
+      }
+    }
+  }
+}

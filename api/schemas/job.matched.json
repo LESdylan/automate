@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "job.matched event",
+  "description": "A job was scored against the candidate profile. Emitted in NORMAL and OPTIMIZED modes; user-scoped. verdicts follows candidates.JobMatch.Verdicts and each entry follows candidates.Verdict (result, score, evidence). All seven evaluated dimensions are present. score = round(100 * sum(weight_d * score_d) / sum(weights)) with default weights skills 30, seniority 25, geography 20, experience 15, languages 10; category and employment_type carry weight 0. Consumers read score as emitted and recompute nothing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "type",
+    "schema_version",
+    "occurred_at",
+    "correlation_id",
+    "user_id",
+    "idempotency_key",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "type": {
+      "const": "job.matched"
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "user_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "score",
+        "threshold",
+        "verdicts",
+        "matched_skills",
+        "missing_skills",
+        "explanation",
+        "notified"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "threshold": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Notification threshold; default 60."
+        },
+        "verdicts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "category",
+            "seniority",
+            "employment_type",
+            "geography",
+            "skills",
+            "experience",
+            "languages"
+          ],
+          "properties": {
+            "category": { "$ref": "#/$defs/verdict" },
+            "seniority": { "$ref": "#/$defs/verdict" },
+            "employment_type": { "$ref": "#/$defs/verdict" },
+            "geography": { "$ref": "#/$defs/verdict" },
+            "skills": { "$ref": "#/$defs/verdict" },
+            "experience": { "$ref": "#/$defs/verdict" },
+            "languages": { "$ref": "#/$defs/verdict" }
+          }
+        },
+        "matched_skills": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "missing_skills": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "explanation": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "notified": {
+          "type": "boolean",
+          "description": "True when the essential Telegram notification was enqueued for this match."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "verdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result", "score"],
+      "properties": {
+        "result": {
+          "type": "string",
+          "enum": ["compatible", "incompatible", "unknown"]
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "An unknown verdict scores 0.5 and is reported."
+        },
+        "evidence": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    }
+  }
+}

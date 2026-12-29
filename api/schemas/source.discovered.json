@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "source.discovered event",
+  "description": "A source candidate was proposed through an explicit, human-approved import. Automatic discovery is deferred; this event type is reserved for those imports. Emitted in NORMAL and OPTIMIZED modes. token follows sources.Source.Token (design document: board_token). Accepted candidates stay disabled until a human approves registration.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "type",
+    "schema_version",
+    "occurred_at",
+    "correlation_id",
+    "idempotency_key",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "type": {
+      "const": "source.discovered"
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_id",
+        "provider",
+        "token",
+        "origin",
+        "validation_result",
+        "state",
+        "proposed_by"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string",
+          "pattern": "^(greenhouse|lever|ashby):[a-z0-9_-]{1,64}$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["greenhouse", "lever", "ashby"]
+        },
+        "token": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,64}$",
+          "description": "Board token, lowercased (sources.Source.Token)."
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "How the candidate arrived, for example import."
+        },
+        "validation_result": {
+          "type": "string",
+          "enum": ["pending", "valid", "invalid"],
+          "description": "pending until the quota-approved probe has run; valid or invalid afterwards."
+        },
+        "state": {
+          "type": "string",
+          "enum": ["active", "backoff", "open", "half_open", "disabled"],
+          "description": "sources.Source.State; a proposed candidate is disabled until approved."
+        },
+        "proposed_by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    }
+  }
+}

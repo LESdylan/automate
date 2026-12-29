@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "job.discovered event",
+  "description": "A new posting was observed on a registered source. Emitted in NORMAL and OPTIMIZED modes. Payload names follow internal/domain/jobs.Job; canonical_url replaces the design document's apply_url and first_observed_at replaces discovered_at. No full description is ever stored or emitted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "type",
+    "schema_version",
+    "occurred_at",
+    "correlation_id",
+    "idempotency_key",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "type": {
+      "const": "job.discovered"
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "source_id",
+        "company_id",
+        "title",
+        "location",
+        "remote_policy",
+        "employment_type",
+        "canonical_url",
+        "content_hash",
+        "excerpt",
+        "published_at",
+        "published_at_verified",
+        "first_observed_at"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "First 16 bytes, hex encoded, of SHA-256(sourceID NUL externalID)."
+        },
+        "source_id": {
+          "type": "string",
+          "pattern": "^(greenhouse|lever|ashby):[a-z0-9_-]{1,64}$",
+          "description": "<provider>:<token>, lowercased."
+        },
+        "company_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "location": {
+          "type": ["array", "null"],
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "description": "jobs.Job.Location; null when unknown."
+        },
+        "remote_policy": {
+          "type": ["string", "null"],
+          "enum": ["remote", "hybrid", "onsite", null]
+        },
+        "employment_type": {
+          "type": ["string", "null"],
+          "enum": ["full_time", "part_time", "contract", "temporary", "internship", "apprenticeship", null]
+        },
+        "canonical_url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 2048,
+          "pattern": "^https://",
+          "description": "Canonical application URL (jobs.Job.CanonicalURL)."
+        },
+        "content_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Full SHA-256 of the normalized extracted content, hex encoded."
+        },
+        "excerpt": {
+          "type": ["string", "null"],
+          "maxLength": 1024,
+          "description": "At most 1 KB; a full description is never stored."
+        },
+        "published_at": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "Null when unknown, never guessed. Ashby publishedAt only; Greenhouse list and Lever document no publication time."
+        },
+        "published_at_verified": {
+          "type": "boolean",
+          "description": "False whenever published_at is null or comes from an undocumented field."
+        },
+        "first_observed_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+          "description": "jobs.Job.FirstObservedAt."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,131 @@
+package sqlite_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	app "github.com/univers42/jobRadar42/internal/application"
+	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/univers42/jobRadar42/tests/contracts"
+)
+
+const contenders = 32
+
+func TestConcurrentLease(t *testing.T) {
+	db := open(t, filepath.Join(t.TempDir(), "jobradar.db"))
+	ctx := t.Context()
+	now := contracts.Now()
+	outcomes := make([]error, contenders)
+	var wg sync.WaitGroup
+	for i := range contenders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := db.State().AcquireLease(ctx, "tick", fmt.Sprintf("owner-%d", i), time.Minute, now)
+			outcomes[i] = err
+		}()
+	}
+	wg.Wait()
+	winners := 0
+	for i, err := range outcomes {
+		if err == nil {
+			winners++
+			continue
+		}
+		if !errors.Is(err, app.ErrConflict) {
+			t.Fatalf("worker %d: %v", i, err)
+		}
+	}
+	if winners != 1 {
+		t.Fatalf("%d workers hold the lease", winners)
+	}
+	lease, err := db.State().GetLease(ctx, "tick")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Owner == nil || lease.Fence != 1 || lease.Version != 1 {
+		t.Fatalf("%+v", lease)
+	}
+}
+
+func TestConcurrentReservations(t *testing.T) {
+	db := open(t, filepath.Join(t.TempDir(), "jobradar.db"))
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	now := contracts.Now()
+	const ceiling, cost = 90, 10
+	governor, err := rg.New(db.Governor(), func() time.Time { return now }, rg.Policy{
+		Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 100}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	periods := []string{"M#1970-01", "D#1970-01-01"}
+	outcomes := make([]error, contenders)
+	observed := make([]int64, contenders)
+	var wg sync.WaitGroup
+	for i := range contenders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id := fmt.Sprintf("reservation-%d", i)
+			if _, err := governor.Reserve(ctx, id, rg.ResourceCost{"requests": cost}); err != nil {
+				outcomes[i] = err
+				return
+			}
+			ledger, err := db.Governor().LoadCounters(ctx, periods, now)
+			if err != nil {
+				outcomes[i] = err
+				return
+			}
+			observed[i] = ledger.Periods[periods[0]].Claimed["requests"]
+		}()
+	}
+	wg.Wait()
+	granted := 0
+	for i, err := range outcomes {
+		if err != nil {
+			if !errors.Is(err, rg.ErrQuotaExceeded) && !errors.Is(err, rg.ErrPaused) && !errors.Is(err, rg.ErrConflict) {
+				t.Fatalf("worker %d: %v", i, err)
+			}
+			continue
+		}
+		granted++
+		if observed[i] > ceiling {
+			t.Fatalf("worker %d observed %d above the ceiling %d", i, observed[i], ceiling)
+		}
+	}
+	if granted == 0 {
+		t.Fatal("no reservation granted")
+	}
+	ledger, err := db.Governor().LoadCounters(ctx, periods, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range periods {
+		counters := ledger.Periods[key]
+		if counters.Claimed["requests"] != int64(granted*cost) || counters.Claimed["requests"] > ceiling {
+			t.Fatalf("%s: %+v after %d grants", key, counters, granted)
+		}
+		if counters.Used["requests"] != 0 {
+			t.Fatalf("%s: used %+v", key, counters)
+		}
+	}
+	for i, err := range outcomes {
+		if err != nil {
+			continue
+		}
+		r, err := db.Governor().Get(ctx, fmt.Sprintf("reservation-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.State != rg.Open || r.Reserved["requests"] != cost {
+			t.Fatalf("%+v", r)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"math"
 	mrand "math/rand/v2"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +23,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/application/control"
 	"github.com/univers42/jobRadar42/internal/application/discovery"
 	"github.com/univers42/jobRadar42/internal/application/notify"
+	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
 	"github.com/univers42/jobRadar42/internal/application/tick"
 	"github.com/univers42/jobRadar42/internal/config"
 	"github.com/univers42/jobRadar42/internal/domain"
@@ -139,6 +143,10 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 	if err != nil {
 		return nil, err
 	}
+	return newWithStorage(ctx, c, logger, s)
+}
+
+func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s storage) (*Runtime, error) {
 	g, err := rg.New(s.ledger, time.Now, c.Policy())
 	if err != nil {
 		if s.close != nil {
@@ -201,7 +209,24 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 		notices = messenger
 	}
 	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notices, ChatID: chatID, NoticeCost: free})
-	disc, err := buildDiscovery(ctx, c, s)
+	providers, err := buildProviders(c)
+	if err != nil {
+		if s.close != nil {
+			_ = s.close()
+		}
+		return nil, err
+	}
+	var srcDisc *sourcediscovery.Service
+	if c.SourceDiscovery.Enabled {
+		srcDisc, err = buildSourceDiscovery(c, s, g, providers)
+		if err != nil {
+			if s.close != nil {
+				_ = s.close()
+			}
+			return nil, err
+		}
+	}
+	disc, err := buildDiscovery(ctx, c, s, providers, srcDisc)
 	if err != nil {
 		if s.close != nil {
 			_ = s.close()
@@ -209,6 +234,12 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 		return nil, err
 	}
 	if err := seedCandidate(ctx, s, c); err != nil {
+		if s.close != nil {
+			_ = s.close()
+		}
+		return nil, err
+	}
+	if err := queueCandidateFiles(c, srcDisc); err != nil {
 		if s.close != nil {
 			_ = s.close()
 		}
@@ -227,9 +258,12 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 		steps = append(steps, usageStep{provider: usage, governor: g, log: logger})
 	}
 	if messenger != nil {
-		steps = append(steps, buildBot(c, s, g, ctl, messenger, logger))
+		steps = append(steps, buildBot(c, s, g, ctl, messenger, logger, srcDisc))
 	}
 	steps = append(steps, disc)
+	if c.SourceDiscovery.Enabled {
+		steps = append(steps, srcDisc)
+	}
 	if messenger != nil {
 		steps = append(steps, buildNotify(c, s, messenger, logger, budget))
 	}
@@ -281,7 +315,7 @@ func buildMessenger(c config.Config) (app.Messenger, error) {
 	return client, nil
 }
 
-func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, messenger app.Messenger, logger *slog.Logger) *bot.Step {
+func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, messenger app.Messenger, logger *slog.Logger, srcDisc *sourcediscovery.Service) *bot.Step {
 	hosts := make(map[sources.Provider]string, 3)
 	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby} {
 		hosts[provider] = hostFor(c, provider)
@@ -296,10 +330,12 @@ func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, 
 		Governor:     g,
 		Usage:        g,
 		Control:      ctl,
+		Discovery:    srcDisc,
 		Clock:        clock{},
 		Log:          logger,
 	}, bot.Config{
 		AllowedUserIDs: c.Telegram.AllowedUserIDs,
+		AdminUserIDs:   c.Telegram.AdminUserIDs,
 		UserIDs:        c.Discovery.UserIDs,
 		Hosts:          hosts,
 	})
@@ -316,14 +352,10 @@ func buildNotify(c config.Config, s storage, messenger app.Messenger, logger *sl
 	}, notify.Config{MaxMessages: c.Telegram.MaxMessagesPerTick, MessageBudget: budget})
 }
 
-func buildDiscovery(ctx context.Context, c config.Config, s storage) (*discovery.Step, error) {
+func buildDiscovery(ctx context.Context, c config.Config, s storage, providers map[sources.Provider]app.Provider, srcDisc *sourcediscovery.Service) (*discovery.Step, error) {
 	budget, err := time.ParseDuration(c.Discovery.SourceBudget)
 	if err != nil {
 		return nil, fmt.Errorf("source budget: %w", err)
-	}
-	providers, err := buildProviders(c)
-	if err != nil {
-		return nil, err
 	}
 	if err := seedSources(ctx, s, c); err != nil {
 		return nil, err
@@ -347,6 +379,9 @@ func buildDiscovery(ctx context.Context, c config.Config, s storage) (*discovery
 		Clock:     clock{},
 		Jitter:    mrand.Float64,
 	}
+	if srcDisc != nil {
+		deps.ReportJobURLs = srcDisc.RecordJobURLs
+	}
 	return discovery.New(deps, cfg), nil
 }
 
@@ -365,6 +400,64 @@ func buildProviders(c config.Config) (map[sources.Provider]app.Provider, error) 
 		sources.Lever:      lever.New(client, c.Providers.Lever),
 		sources.Ashby:      ashby.New(client, c.Providers.Ashby),
 	}, nil
+}
+
+func buildSourceDiscovery(c config.Config, s storage, g *rg.Governor, providers map[sources.Provider]app.Provider) (*sourcediscovery.Service, error) {
+	return sourcediscovery.New(sourcediscovery.Deps{
+		Sources: s.sources, Events: s.events, Providers: providers, Governor: g, Clock: clock{},
+	}, sourcediscovery.Config{
+		AutoActivate:          c.SourceDiscovery.AutoActivate,
+		MaxValidationsPerTick: c.SourceDiscovery.MaxValidationsPerTick,
+		MaxIntakePerTick:      c.SourceDiscovery.MaxIntakePerTick,
+		MaxPending:            c.SourceDiscovery.MaxPending,
+		MaxSources:            c.Discovery.MaxSources,
+	})
+}
+
+func queueCandidateFiles(c config.Config, svc *sourcediscovery.Service) error {
+	if svc == nil {
+		return nil
+	}
+	var lines []string
+	for _, path := range c.SourceDiscovery.CandidateFiles {
+		fileLines, err := readCandidateFile(path)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, fileLines...)
+	}
+	svc.QueueFileLines(lines)
+	return nil
+}
+
+func readCandidateFile(path string) ([]string, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("open candidate directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return nil, fmt.Errorf("open candidate file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	var lines []string
+	for count := 0; scanner.Scan(); count++ {
+		if count >= 1000 {
+			break
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read candidate file: %w", err)
+	}
+	return lines, nil
 }
 
 func hostFor(c config.Config, provider sources.Provider) string {

@@ -160,7 +160,7 @@ When `job.matched` and `quota.*` are appended:
 
 The result digest covers the payload without `notified`, so the deterministic result and the AI result of the same content version are two events and a replay of either is one. `notified` is true when the match has a notification intent that has not failed or been withdrawn.
 
-The quota level uses the governor thresholds on the same quantity, projected use plus open reservations, for that resource alone. `mode` in a quota payload is the mode that resource calls for; the operating mode can be worse because of another resource, stale provider data or a manual pause, and none of those is a quota event. The control step decides from the usage report it already reads. An event is withheld when `used` exceeds `limit`, because `utilization` cannot exceed 100. `correlation_id` is the source identifier for `job.matched` and the idempotency key for `quota.*`.
+The quota level uses the governor thresholds on the same quantity, projected use plus open reservations, for that resource alone. `mode` in a quota payload is the mode that resource calls for; the operating mode can be worse because of another resource, stale provider data or a manual pause, and none of those is a quota event. The control step decides from the usage report it already reads. `utilization` is above 100 when `used` exceeds `limit`. `threshold` in a `job.matched` payload is the user's own threshold when they have one, otherwise `discovery.notify_threshold`. `correlation_id` is the source identifier for `job.matched` and the idempotency key for `quota.*`.
 
 Field rules that come from verified provider limits:
 

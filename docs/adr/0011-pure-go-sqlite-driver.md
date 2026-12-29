@@ -4,6 +4,8 @@
 
 Accepted
 
+Status update 2026-12-29: PostgreSQL is available as the optional [`extended` Compose profile](../runbooks/local.md#compose-profiles); SQLite stays the default there.
+
 ## Context
 
 Local development and container deployments need a persistence adapter that mirrors the DynamoDB single-table model without an AWS account. The build produces one static binary per target architecture, a minimal multi-stage runtime image, and a Lambda zip whose unzipped size must stay under 250 MB and whose zipped size must stay under 50 MB (https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html). The binding dependency list names `modernc.org/sqlite` alongside `aws-sdk-go-v2` and `aws-lambda-go`.

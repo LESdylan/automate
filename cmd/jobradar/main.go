@@ -96,9 +96,6 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 	c, err := config.Load(ctx, *path)
 	if err != nil {
 		msg := "invalid configuration"
-		if strings.Contains(err.Error(), "not built in this binary") {
-			msg = "storage driver not built in this binary"
-		}
 		if errors.Is(err, config.ErrWebhookSecret) {
 			msg = err.Error()
 		}

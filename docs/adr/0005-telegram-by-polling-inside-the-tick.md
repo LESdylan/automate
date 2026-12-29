@@ -4,6 +4,8 @@
 
 Accepted
 
+Status update 2026-12-29: [webhook mode](../runbooks/telegram.md#webhook-mode) exists for `serve`; polling remains the default.
+
 ## Context
 
 Telegram is the primary interface and the MVP has no public HTTP ingress. `getUpdates` "will not work if an outgoing webhook is set up"; an update is confirmed when `getUpdates` is called with an `offset` higher than its `update_id`; `limit` is 1-100; updates are kept at most 24 hours (https://core.telegram.org/bots/api). Telegram allows about 1 message per second per chat, 20 per minute in a group and about 30 per second in bulk, and returns 429 on excess (https://core.telegram.org/bots/faq). A webhook would need a reachable endpoint and would convert rejected requests into billed invocations.

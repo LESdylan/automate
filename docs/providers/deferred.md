@@ -6,7 +6,7 @@ The [SmartRecruiters Posting API](https://developers.smartrecruiters.com/docs/po
 
 ## RSS and Atom
 
-Defer feed ingestion because arbitrary source URLs are outside the MVP. Require an authorized feed registry, destination controls, bounded parsing and fixtures for identity, edits and missing dates before enabling it.
+No longer deferred. See [RSS and Atom feeds](rss.md).
 
 ## Workday
 
@@ -14,4 +14,4 @@ No endpoint is assumed. Defer direct ingestion until an authorized feed, documen
 
 ## Email alerts
 
-Official alert emails through n8n are the supported route for platforms without verified open access. Defer implementation to the optional integration phase because it requires authorized mailbox access, sender checks, redaction and replay-safe parsing. Submit normalized evidence through authenticated, governed ingestion and keep n8n storage separate.
+Official alert emails through n8n are the supported route for platforms without verified open access. The [email ingestion workflow](../automation/02-email-job-ingestion.md) ships inactive; it requires authorized mailbox access. Submit normalized evidence through authenticated, governed ingestion and keep n8n storage separate.

@@ -7,8 +7,9 @@ activation, environment variables and the licence note.
 ## Purpose
 
 Optional, explicitly opt-in enrichment of high-scoring matches. The workflow asks an approved inference
-endpoint for job-scoped fields and submits them to the backend. It ships inactive and deferred; the
-deterministic matching path never depends on it.
+endpoint for job-scoped fields and submits them to the backend. It ships inactive; the
+deterministic matching path never depends on it. It is separate from the in-tick
+[AI stage](../architecture/ai-stage.md).
 
 The inference request body is `{job_id, score, threshold}`. No candidate profile field, no CV and no
 excerpt leaves the backend through this workflow.

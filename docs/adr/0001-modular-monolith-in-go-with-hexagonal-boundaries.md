@@ -4,6 +4,8 @@
 
 Accepted
 
+Status update 2026-12-29: a [PostgreSQL adapter](../runbooks/local.md) exists for self-hosted use and adds `github.com/jackc/pgx/v5` to the dependencies; AWS stays on DynamoDB.
+
 ## Context
 
 The MVP serves one candidate and must run in three environments without three copies of the business logic: AWS serverless, Docker Compose and Kubernetes. The recurring infrastructure cost target is zero, so every additional network hop, service or always-on process is a cost and an attack surface. Specification section 5 asks for hexagonal architecture and a modular monolith for the MVP; section 7 requires contract tests proving that adapters preserve equivalent domain behaviour.

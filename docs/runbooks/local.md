@@ -1,13 +1,10 @@
 # Local runbook
 
-Run JobRadar42 on a workstation with no cloud account and no credentials. The paths are:
-a local process with the memory driver, the `core` Compose profile with SQLite, the
-`development` Compose profile with SQLite and the mock providers, and the optional `ai` and
-`ai-test` profiles described in [Optional AI stage](#optional-ai-stage).
-Run JobRadar42 on a workstation with no cloud account and no credentials. Four paths exist:
-a local process with the memory driver, the `core` Compose profile with SQLite, the
-`development` Compose profile with SQLite and the mock providers, and the optional `extended`
-Compose profile with PostgreSQL and the mock providers.
+Run JobRadar42 on a workstation with no cloud account and no credentials. Start a local process
+with the memory driver, or one of the [Compose profiles](#compose-profiles): `core` (SQLite),
+`development` (SQLite and mock providers), `aws-emulation` (DynamoDB Local), `automation` (n8n),
+`ai` and `ai-test` ([Optional AI stage](#optional-ai-stage)), or `extended` (PostgreSQL and mock
+providers).
 
 ## Prerequisites
 
@@ -63,7 +60,7 @@ environment variables. `configs/jobradar.example.json` documents every field.
 | Variable | Example | Effect |
 |---|---|---|
 | `JOBRADAR_CONFIG` | `configs/jobradar.container.json` | Configuration file to load |
-| `JOBRADAR_STORAGE_DRIVER` | `memory`, `sqlite`, `postgres` | Persistence adapter; `dynamodb` is not built into this binary |
+| `JOBRADAR_STORAGE_DRIVER` | `memory`, `sqlite`, `postgres`, `dynamodb` | Persistence adapter; `dynamodb` also needs `storage.table` and `storage.region` |
 | `JOBRADAR_STORAGE_PATH` | `/data/jobradar.db` | SQLite file, required for the `sqlite` driver |
 | `JOBRADAR_POSTGRES_DSN` | `postgres://user:pass@host:5432/db` | PostgreSQL connection string, read only from the environment variable named by `storage.dsn_env`; required for the `postgres` driver and never written to a config file or log |
 | `JOBRADAR_HTTP_LISTEN` | `127.0.0.1:8080` | HTTP listener for `serve` and `mock` |
@@ -86,6 +83,13 @@ lists the names with placeholder values.
 | `core` | `jobradar` | `serve` | `configs/jobradar.container.json` | `jobradar-data` | `127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}` |
 | `development` | `mock` | `mock` | None, environment only | None | `127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}` |
 | `development` | `jobradar-dev` | `serve` | `configs/jobradar.dev.json` | `jobradar-dev-data` | `127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}` |
+| `aws-emulation` | `dynamodb-local` | DynamoDB Local, in memory | None | None | `127.0.0.1:${JOBRADAR_DYNAMODB_PORT:-8000}` |
+| `aws-emulation` | `jobradar-aws-init` | `admin create-table` | `configs/jobradar.emulation.json` | None | None |
+| `aws-emulation` | `mock-aws` | `mock` | None, environment only | None | `127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}` |
+| `aws-emulation` | `jobradar-aws` | `serve` | `configs/jobradar.emulation.json` | None, state in DynamoDB Local | `127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}` |
+| `automation` | `jobradar-automation` | `serve` | `configs/jobradar.automation.json` | `jobradar-automation-data` | `127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}` |
+| `automation` | `mock-automation` | `mock` | None, environment only | None | `127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}` |
+| `automation` | `n8n` | image entrypoint | Workflow files | `n8n-data` | `127.0.0.1:${JOBRADAR_N8N_PORT:-5678}` |
 | `ai` | `ollama` | `serve` (the image entrypoint) | None | `ollama-models` | None, compose network only |
 | `ai` | `jobradar-ai` | `serve` | `configs/jobradar.ai.json` | `jobradar-ai-data` | `127.0.0.1:${JOBRADAR_AI_HTTP_PORT:-8090}` and `127.0.0.1:${JOBRADAR_AI_METRICS_PORT:-9090}` |
 | `ai-test` | `mock-ai` | `mock` | None, environment only | None | `127.0.0.1:${JOBRADAR_AI_MOCK_PORT:-8091}` |
@@ -300,7 +304,7 @@ an empty database and applies the migrations again.
 | `permission denied` writing `/data/jobradar.db` | The volume directory is not owned by `65532:65532` | Recreate the volume with `down -v`; a fresh named volume is initialised from the image directory, which the Dockerfile creates with that owner |
 | `read-only file system` | A write outside `/data` and `/tmp` | Only those two paths are writable; change the configuration instead of writing elsewhere |
 | Container stays `unhealthy` | No listener on the configured port, or the state is unreadable | `docker compose logs jobradar-dev`, then `docker compose exec jobradar-dev /jobradar health` |
-| `storage driver not built in this binary` | `JOBRADAR_STORAGE_DRIVER=dynamodb` | Use `memory` or `sqlite`; the DynamoDB adapter ships with the AWS runtime |
+| `invalid configuration` with `JOBRADAR_STORAGE_DRIVER=dynamodb` | `storage.table` or `storage.region` is empty | Set both, or use the `aws-emulation` profile |
 | `sqlite storage path required` | `sqlite` driver with an empty path | Set `storage.path` or `JOBRADAR_STORAGE_PATH` |
 | `the postgres driver requires a DSN in JOBRADAR_POSTGRES_DSN` | `postgres` driver with the environment variable unset | Export the variable named by `storage.dsn_env`; the value is never read from a config file |
 | Smoke test fails at step 3 | Ticks are paused or the governor refused a reservation | `docker compose exec jobradar-dev /jobradar admin status` and `admin usage` before the teardown removes the stack |

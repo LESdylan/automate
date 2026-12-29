@@ -89,7 +89,7 @@ Apply the [shared fetch contract](README.md#provider-adapter-contracts). Use the
 
 Validators are sent only when the cache holds them. Without validators the body hash is stored and compared. The new cache holds one page keyed by the registered URL and the snapshot hash of the body. An empty feed is a complete empty snapshot, not a failure.
 
-Items skipped for missing identity are not counted in `FetchStats`: the port exposes only `Requests`, `BytesIn` and `BytesOut`. This is recorded in `.fleet-note.txt`.
+Items skipped for missing identity are not counted in `FetchStats`: the port exposes only `Requests`, `BytesIn` and `BytesOut`.
 
 ## Runtime wiring
 
@@ -112,7 +112,7 @@ endpoints changes the feed.
 
 ## Open assumptions
 
-- Unverified assumption — the two format specifications cited above are not listed in `.fleet-ctx/facts.md`; the URLs were supplied by the task. The element names and date layouts are taken from those specifications, not from a verified fact sheet entry.
+- Unverified assumption — the element names and date layouts are taken from the two format specifications cited above and were not checked against a live feed.
 - Unverified assumption — per-feed rate limits, ETag and Last-Modified support, reuse and storage rights, completeness of the item list, discovery latency, reliability, data quality, cost and coverage. Verify per feed before activation.
 - Unverified assumption — `guid` stability and `isPermaLink` semantics. The adapter uses the `guid` text as the external ID and does not interpret `isPermaLink`.
 - Unverified assumption — whether a feed lists every open role. A feed that omits roles cannot be distinguished from a closed position, so expiry decisions need a verified complete list.

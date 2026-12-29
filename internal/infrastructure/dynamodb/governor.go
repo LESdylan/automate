@@ -436,7 +436,7 @@ func (s *Store) ListExpired(ctx context.Context, now time.Time) ([]rg.Reservatio
 			}
 		}
 		cursor = p.Cursor
-		if len(out) > 0 || cursor == "" {
+		if cursor == "" {
 			break
 		}
 	}

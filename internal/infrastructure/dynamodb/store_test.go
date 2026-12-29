@@ -411,7 +411,7 @@ func TestReservationRecovery(t *testing.T) {
 		at    time.Time
 		count int
 		first string
-	}{{now, 1000, "hold-0000"}, {now, 1000, "hold-0000"}, {now.Add(-time.Minute), 1, "hold-1000"}} {
+	}{{now, 1001, "hold-1000"}, {now, 1001, "hold-1000"}, {now.Add(-time.Minute), 1, "hold-1000"}} {
 		s = New(s.client, s.table)
 		holds, err := s.ListExpired(ctx, tc.at)
 		check(t, err, nil)

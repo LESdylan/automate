@@ -74,14 +74,15 @@ func skippableStoreError(err error) bool {
 }
 
 type Deps struct {
-	Sources   app.SourceStore
-	Jobs      app.JobStore
-	Matches   app.MatchStore
-	Outbox    app.OutboxStore
-	Events    app.EventStore
-	Providers map[sources.Provider]app.Provider
-	Clock     app.Clock
-	Jitter    func() float64
+	Sources       app.SourceStore
+	Jobs          app.JobStore
+	Matches       app.MatchStore
+	Outbox        app.OutboxStore
+	Events        app.EventStore
+	Providers     map[sources.Provider]app.Provider
+	Clock         app.Clock
+	Jitter        func() float64
+	ReportJobURLs func(sourceID string, job jobs.Job)
 }
 
 type Config struct {
@@ -513,6 +514,9 @@ func (s *Step) applyJob(ctx context.Context, st *syncState, job jobs.Job, now ti
 		}
 		if err := s.applyDelta(ctx, st, app.JobDelta{Member: m, Job: job, Add: dedupKeys(job)}); err != nil {
 			return "", job, err
+		}
+		if s.deps.ReportJobURLs != nil {
+			s.deps.ReportJobURLs(st.src.SourceID, job)
 		}
 		m.Version = member.Version + 1
 		st.members[job.ExternalID] = m

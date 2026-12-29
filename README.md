@@ -31,7 +31,7 @@ Built in phase 8, each optional:
 
 Not built: Redis, SmartRecruiters, Workday and Fly.io deployment.
 
-The [Helm chart](docs/runbooks/kubernetes.md) does not configure the phase 8 options.
+The [Helm chart](docs/runbooks/kubernetes.md#optional-features) configures these options, except Telegram webhook mode. PostgreSQL and Ollama must already run; the chart does not deploy them.
 
 ## Where to start
 

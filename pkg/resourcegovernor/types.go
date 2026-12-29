@@ -137,6 +137,7 @@ const (
 	ErrConflict      failure = "conflict"
 	ErrNotFound      failure = "not found"
 	ErrUnreliable    failure = "unreliable accounting"
+	ErrClock         failure = "clock reading refused"
 	ErrInvalid       failure = "invalid input"
 )
 

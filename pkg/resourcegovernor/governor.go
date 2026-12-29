@@ -55,10 +55,10 @@ func (g *Governor) checkClock(s State, now time.Time, allowRollback bool) error 
 		return nil
 	}
 	if bound := g.policy.MaxClockAdvance; bound > 0 && now.After(s.LastActedAt.Add(bound)) {
-		return fmt.Errorf("%w: clock advanced beyond policy", ErrUnreliable)
+		return fmt.Errorf("%w: %w: advanced beyond policy", ErrUnreliable, ErrClock)
 	}
 	if !allowRollback && s.LastActedAt.Sub(now) > time.Minute {
-		return fmt.Errorf("%w: clock moved backwards", ErrUnreliable)
+		return fmt.Errorf("%w: %w: moved backwards", ErrUnreliable, ErrClock)
 	}
 	return nil
 }

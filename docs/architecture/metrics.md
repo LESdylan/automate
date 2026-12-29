@@ -1,6 +1,6 @@
 # Metrics
 
-Optional Prometheus-compatible metrics for the container and Kubernetes deployments, implemented in `internal/infrastructure/metrics` with no third-party dependency. The only import outside the standard library is `internal/domain/scheduling`, for the operating mode constants. The package is off by default: nothing registers a family, serves an endpoint or opens a socket until a caller does so. Wiring into `internal/runtime` and the HTTP server is a separate task; this package does not import them.
+Optional Prometheus-compatible metrics for the container and Kubernetes deployments, implemented in `internal/infrastructure/metrics` with no third-party dependency. The only import outside the standard library is `internal/domain/scheduling`, for the operating mode constants. The package is off by default: nothing registers a family, serves an endpoint or opens a socket until a caller does so. `internal/runtime` wires it into `serve` behind `metrics.enabled`, which defaults to false; the package still does not import the runtime or the HTTP server. See [Runtime wiring](#runtime-wiring).
 
 ## Families
 
@@ -48,7 +48,7 @@ The registry validates the grammar of metric and label names, not their meaning.
 | `provider` | `greenhouse`, `lever`, `ashby` |
 | `outcome` | Enumerated result of an operation, for example `ok`, `error`, `timeout`, `refused`, `committed`, `released`, `expired`, `sent`, `failed` |
 | `mode` | `NORMAL`, `OPTIMIZED`, `RESTRICTED`, `CRITICAL`, `PAUSED`, taken from `internal/domain/scheduling` |
-| `step` | Tick step name; `control` and `heartbeat` exist today, the other steps arrive with the runtime wiring |
+| `step` | Tick step name: `control`, `usage`, `telegram`, `discovery`, `ai`, `notify`, `heartbeat`; any other name is folded to `other` |
 | `resource` | Governor resource name from configuration, for example `ticks`, `heartbeats`, `scheduler_invocations` |
 | `period` | `day`, `month` |
 | `class` | Governor resource class: billing quota, service limit, local limit, application limit, external API limit |
@@ -136,6 +136,102 @@ The zero-cost AWS profile neither exposes nor ships metrics anywhere.
 
 On containers and Kubernetes the endpoint is scraped locally: loopback in Compose, `kubectl port-forward` to the pod or the ClusterIP Service on Kubernetes. No LoadBalancer, no Ingress and no public interface are added for metrics, and no scraper is deployed by the chart. Scraping is optional; the runtime behaves identically when nobody scrapes.
 
+## Runtime wiring
+
+`internal/runtime` owns the registry and the recording points; `cmd/jobradar` owns the socket.
+Recording is armed by `Serve` only, so `tick`, `admin`, `estimate`, `mock`, `health`, `version` and
+the Lambda entry point expose nothing and record nothing even when `metrics.enabled` is true.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `metrics.enabled` | `false` | Build the registry, arm recording in `serve`, open the listener |
+| `metrics.listen` | `127.0.0.1:9090` | The only address the scrape listener binds |
+| `JOBRADAR_METRICS_ENABLED` | unset | Environment override of `metrics.enabled` |
+| `JOBRADAR_METRICS_LISTEN` | unset | Environment override of `metrics.listen` |
+
+The listener is a second `http.Server`, separate from the automation API and from the `/healthz`
+and `/readyz` mux. It mounts `/metrics` and nothing else: any other path is 404, any other method
+on `/metrics` is 405 with `Allow: GET`, and no token is read.
+
+| Server setting | Value | Reason |
+|---|---|---|
+| `ReadHeaderTimeout` | 5 s | Bound a slow or hostile header |
+| `ReadTimeout` | 10 s | Bound the whole request read |
+| `WriteTimeout` | 15 s | Above the 5 s scrape bound, so a slow scrape is answered rather than cut |
+| `IdleTimeout` | 60 s | Reap keep-alive connections between scrapes |
+| Shutdown grace | 5 s | `serve` stops the metrics listener after the scheduler returns |
+
+### Recording points
+
+| Family | Source | When |
+|---|---|---|
+| `jobradar_ticks_total{outcome}` | `tick.Report.Outcome` | After each tick in `serve` |
+| `jobradar_tick_duration_seconds` | Wall clock around the tick execution | After each tick |
+| `jobradar_step_duration_seconds{step}` | `tick.Report.Steps` name and duration | After each tick |
+| `jobradar_operating_mode{mode}` | Report mode, refreshed from the governor at scrape | Tick and scrape |
+| `jobradar_governor_used{resource,period}` | `UsageReport.Effective` | At scrape |
+| `jobradar_governor_claimed{resource,period}` | `UsageReport.Claimed` | At scrape |
+| `jobradar_governor_limit{resource,period}` | Configured limit, refreshed from `UsageReport.Limits` | Startup and scrape |
+| `jobradar_fetches_total{provider,outcome}` | A runtime wrapper around each provider fetch | Per fetch |
+| `jobradar_fetch_bytes_total{provider,direction}` | `FetchStats.BytesIn` and `BytesOut` | Per fetch |
+| `jobradar_notifications_total{outcome}` | `notify.Step.Result()` sent and failed | After each tick |
+| `jobradar_outbox_depth` | Pages of `OutboxStore.ListDue` | At scrape |
+| `jobradar_build_info{version}` | The version stamped into the binary | When `serve` arms recording |
+
+`jobradar_jobs_processed_total`, `jobradar_matches_total`, `jobradar_reservations_total`,
+`jobradar_telegram_updates_total` and `jobradar_api_requests_total` are registered at zero and not
+recorded yet: their hooks sit in packages this wiring does not change.
+
+### Declared label values
+
+Every series handle is created once at startup, so the tick path only calls `Inc`, `Add`, `Set`
+and `Observe` on stored handles. A value outside the declared set is folded to `other`, the
+registry's overflow value, and can never create a series.
+
+| Label | Declared values |
+|---|---|
+| `outcome` on `jobradar_ticks_total` | `completed`, `failed`, `deadline_exceeded`, `skipped_overlap`, `skipped_paused`, `skipped_quota`, `skipped_duplicate`, `other` |
+| `step` | `control`, `usage`, `telegram`, `discovery`, `ai`, `notify`, `heartbeat`, `other` |
+| `outcome` on `jobradar_fetches_total` | `ok`, `not_modified`, `timeout`, `error`, `other` |
+| `outcome` on `jobradar_notifications_total` | `sent`, `failed` |
+| `provider` | `greenhouse`, `lever`, `ashby` |
+| `direction` | `in`, `out` |
+| `resource`, `period` | One pair per configured governor limit, from `governor.limits` |
+| `version` | The stamped build version, one series |
+
+A fetch is classified `not_modified` when it returns no error and reports a 304, `timeout` when the
+error chain contains `context.DeadlineExceeded`, `error` for any other error and `ok` otherwise.
+
+### Scrape-time collection
+
+`Registry.Collect` refreshes the gauges before the body is written, bounded by the 2 s collect
+timeout; on timeout the scrape uses the last known values.
+
+| Gauge | Formula |
+|---|---|
+| `jobradar_governor_used` | `Effective[resource] = max(local used this period, provider actual + local used in the last 24 h)`; with no provider snapshot the second term is absent, so the gauge equals the local used counter |
+| `jobradar_governor_claimed` | `Claimed[resource] = local used + outstanding reservations` |
+| `jobradar_governor_limit` | `Limits[resource]`, the configured limit for the resource's period |
+| `jobradar_outbox_depth` | Number of pending, unexpired outbox items with `DueAt <= scrape time`, paged 100 at a time over at most 100 pages, so at most 10,000 items are counted |
+| `jobradar_operating_mode` | 1 for `UsageReport.Mode`, 0 for the other four modes |
+
+The governor read is the one `admin usage` performs: it can settle expired reservations and move
+the mode. With a provider snapshot configured, `used` over-counts on purpose and
+`claimed = used + outstanding reservations` no longer holds; without one it does.
+
+### Allocation contract
+
+`TestMetricsHotPathAllocations` asserts `testing.AllocsPerRun` is zero for the tick, fetch and
+notification record path, which is the same contract the registry benchmarks establish. The
+collect hook runs off the request goroutine and is not on the tick path.
+
+### Container binding
+
+The default listener is loopback and is never public. `configs/jobradar.ai.json` and
+`configs/jobradar.ai-test.json` bind `0.0.0.0:9090` inside the container, and Compose publishes
+`127.0.0.1:${JOBRADAR_AI_METRICS_PORT:-9090}` only. The automation API keeps its bearer token; the
+scrape has none, which is why the two listeners are separate.
+
 ## Open assumptions
 
 Every row below is an Unverified assumption.
@@ -147,7 +243,11 @@ Every row below is an Unverified assumption.
 | Default buckets 0.005 to 10 s for a family registered without a bucket list | Proposed general-purpose boundaries |
 | Label value cap of 64 bytes | Proposed; long values collapse into one series instead of being rejected |
 | Collect timeout 2 s and scrape timeout 5 s | Proposed; both must stay below the scrape interval of the scraper the operator chooses |
-| The enumerated value sets for `outcome`, `result`, `kind`, `operation`, `status_class`, `direction`, `authorisation` | A caller contract, not enforced by the registry; the wiring task must map errors and responses to these constants |
+| The enumerated value sets for `outcome`, `result`, `kind`, `operation`, `status_class`, `direction`, `authorisation` | A caller contract, not enforced by the registry; the wiring maps errors and responses to these constants and folds anything else to `other` |
+| Metrics listener timeouts of 5 s read header, 10 s read, 15 s write, 60 s idle and a 5 s shutdown grace | Proposed; the write timeout must stay above the scrape timeout and the shutdown grace below the container stop grace period |
+| Outbox depth scan of 100 pages of 100 items due at or before the scrape time | Proposed bound; a larger backlog is under-reported, and items scheduled in the future are not counted |
+| Default metrics listener `127.0.0.1:9090` | Proposed port; it must not collide with a local Prometheus or another service |
+| Folding an undeclared tick outcome or step name to `other` instead of rejecting it | Keeps the series set closed; an unexpected name is visible as `other` rather than as a new series |
 | Whether calling `GetFreeTierUsage` is free and how fresh its data is, assumed up to 24 h late | The governor gauges show local accounting; account-wide usage may lag ([GetFreeTierUsage](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_freetier_GetFreeTierUsage.html)) |
 | Lambda JSON logging with system log level WARN suppressing platform START, END and REPORT lines | The AWS observability story is logs only, and the log volume estimate depends on it ([CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/)) |
 | Average job-board response size of 150 KB and fetch latency of 400 ms | Used to reason about fetch byte and duration series; measurements must replace them |

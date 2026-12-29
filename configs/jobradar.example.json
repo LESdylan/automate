@@ -5,13 +5,15 @@
     "limits": [
       {"resource": "scheduler_invocations", "period": "month", "class": "billing", "limit": 14000000, "cutoff_basis_points": 9000}
     ],
-    "require_snapshot": false
+    "require_snapshot": false,
+    "max_clock_advance": ""
   },
   "http": {"listen": "127.0.0.1:8080"},
   "providers": {
     "greenhouse": "https://boards-api.greenhouse.io",
     "lever": "https://api.lever.co",
     "ashby": "https://api.ashbyhq.com",
+    "feeds": {},
     "allow_private_networks": false
   },
   "telegram": {
@@ -45,7 +47,12 @@
     "countries": null,
     "locations": null,
     "remote_policies": null,
-    "employment_types": null
+    "employment_types": null,
+    "accepts_relocation": false,
+    "remote_eligibility": null,
+    "excluded_company_ids": null,
+    "excluded_title_keywords": null,
+    "skill_aliases": null
   },
   "log": {"level": "info"}
 }

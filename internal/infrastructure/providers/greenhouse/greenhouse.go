@@ -16,6 +16,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/domain/jobs"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
+	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
 )
 
 const defaultBaseURL = "https://boards-api.greenhouse.io"
@@ -49,16 +50,16 @@ func (a *Adapter) Fetch(ctx context.Context, source sources.Source, cache source
 		ETag:         value(page.ETag),
 		LastModified: value(page.LastModified),
 	})
-	stats := application.FetchStats{Requests: int64(resp.Attempts), BytesIn: resp.Bytes}
+	stats := application.FetchStats{Requests: int64(resp.Attempts), BytesIn: resp.Bytes, BytesOut: resp.Sent}
 	if err != nil {
-		return nil, cache, false, stats, transportError(err)
+		return nil, cache, false, stats, fetcherr.Classify("greenhouse", err)
 	}
 	if resp.NotModified {
 		return nil, cache, true, stats, nil
 	}
 	postings, err := decode(resp.Body)
 	if err != nil {
-		return nil, cache, false, stats, &fetchError{kind: "malformed", err: err}
+		return nil, cache, false, stats, fetcherr.Malformed("greenhouse", err)
 	}
 	hash := bodyHash(resp.Body)
 	if resp.ETag == "" && resp.LastModified == "" && page.BodyHash != nil && *page.BodyHash == hash {
@@ -73,16 +74,20 @@ func (a *Adapter) Fetch(ctx context.Context, source sources.Source, cache source
 
 func validate(source sources.Source) error {
 	if source.Provider != sources.Greenhouse {
-		return &fetchError{kind: "forbidden", err: fmt.Errorf("provider %q is not greenhouse", source.Provider)}
+		return forbidden(fmt.Errorf("provider %q is not greenhouse", source.Provider))
 	}
 	id, err := sources.NewID(source.Provider, source.Token)
 	if err != nil {
-		return &fetchError{kind: "forbidden", err: fmt.Errorf("source identity: %w", err)}
+		return forbidden(fmt.Errorf("source identity: %w", err))
 	}
 	if id != source.SourceID {
-		return &fetchError{kind: "forbidden", err: fmt.Errorf("source ID %q does not match the token", source.SourceID)}
+		return forbidden(fmt.Errorf("source ID %q does not match the token", source.SourceID))
 	}
 	return nil
+}
+
+func forbidden(err error) *fetcherr.Error {
+	return &fetcherr.Error{Provider: "greenhouse", Kind: httpfetch.Forbidden, Err: err}
 }
 
 type board struct {
@@ -209,40 +214,3 @@ func newPage(resp httpfetch.Response, hash string) sources.PageCache {
 	}
 	return page
 }
-
-func transportError(err error) error {
-	var failure httpfetch.Error
-	if !errors.As(err, &failure) {
-		return &fetchError{kind: "transient", err: err}
-	}
-	kind := string(failure.Kind)
-	if failure.Kind == httpfetch.Blocked {
-		kind = "forbidden"
-	}
-	classified := &fetchError{kind: kind, err: err}
-	if failure.RetryAfter > 0 {
-		classified.cooldown = new(time.Now().Add(failure.RetryAfter))
-	}
-	return classified
-}
-
-type fetchError struct {
-	kind     string
-	cooldown *time.Time
-	err      error
-}
-
-func (e *fetchError) Error() string {
-	return "greenhouse " + e.kind + ": " + e.err.Error()
-}
-
-func (e *fetchError) Kind() string { return e.kind }
-
-func (e *fetchError) CooldownUntil() (time.Time, bool) {
-	if e.cooldown == nil {
-		return time.Time{}, false
-	}
-	return *e.cooldown, true
-}
-
-func (e *fetchError) Unwrap() error { return e.err }

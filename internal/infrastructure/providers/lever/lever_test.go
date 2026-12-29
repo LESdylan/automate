@@ -22,6 +22,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
 	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
+	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
 )
 
 //go:embed testdata
@@ -83,11 +84,11 @@ func pageURL(base, token string, skip int) string {
 
 func kindOf(t *testing.T, err error) httpfetch.Kind {
 	t.Helper()
-	var failure httpfetch.Error
-	if !errors.As(err, &failure) {
+	kind := fetcherr.KindOf(err)
+	if kind == "" {
 		t.Fatalf("error is not classified: %v", err)
 	}
-	return failure.Kind
+	return kind
 }
 
 func sentinelCache() sources.CacheState {
@@ -182,7 +183,11 @@ func TestFetchMapsDocumentedFields(t *testing.T) {
 	if next.SnapshotHash == nil || *next.SnapshotHash == "" {
 		t.Error("SnapshotHash is missing")
 	}
-	wantStats := app.FetchStats{Requests: 1, BytesIn: int64(len(body)), BytesOut: 0}
+	wantStats := app.FetchStats{
+		Requests: 1,
+		BytesIn:  int64(len(body)),
+		BytesOut: sentBytes(t, pageURL(srv.URL, "aurora", 0), nil),
+	}
 	if stats != wantStats {
 		t.Errorf("stats = %+v, want %+v", stats, wantStats)
 	}
@@ -558,8 +563,9 @@ func TestFetchRequestShape(t *testing.T) {
 			t.Fatalf("posting %d has id %q, want job-%04d", i, posting.ExternalID, i)
 		}
 	}
-	if stats.Requests != 2 || stats.BytesIn != int64(len(page0)+len(page1)) || stats.BytesOut != 0 {
-		t.Errorf("stats = %+v", stats)
+	wantOut := sentBytes(t, pageURL(srv.URL, "Acme_Corp-1", 0), nil) + sentBytes(t, pageURL(srv.URL, "Acme_Corp-1", 100), nil)
+	if stats.Requests != 2 || stats.BytesIn != int64(len(page0)+len(page1)) || stats.BytesOut != wantOut {
+		t.Errorf("stats = %+v, want 2 requests, %d bytes in and %d bytes out", stats, len(page0)+len(page1), wantOut)
 	}
 }
 

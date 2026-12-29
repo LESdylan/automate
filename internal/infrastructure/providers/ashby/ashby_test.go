@@ -20,6 +20,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/application"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
+	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
 )
 
 //go:embed testdata
@@ -86,19 +87,13 @@ func hashOf(body []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-type classified interface {
-	error
-	Kind() string
-	CooldownUntil() (time.Time, bool)
-}
-
-func classification(t *testing.T, err error) classified {
+func classification(t *testing.T, err error) *fetcherr.Error {
 	t.Helper()
-	var c classified
-	if !errors.As(err, &c) {
+	var failure *fetcherr.Error
+	if !errors.As(err, &failure) {
 		t.Fatalf("error carries no classification: %v", err)
 	}
-	return c
+	return failure
 }
 
 func transportError(t *testing.T, err error) httpfetch.Error {
@@ -171,7 +166,12 @@ func TestFetchEmptyBoard(t *testing.T) {
 	if notModified {
 		t.Error("notModified = true, want a complete empty snapshot reported as changed")
 	}
-	if want := (application.FetchStats{Requests: 1, BytesIn: int64(len(body))}); stats != want {
+	want := application.FetchStats{
+		Requests: 1,
+		BytesIn:  int64(len(body)),
+		BytesOut: sentBytes(t, pageKey(srv.URL, "lumenforge"), nil),
+	}
+	if stats != want {
 		t.Errorf("stats = %+v, want %+v", stats, want)
 	}
 	page := next.Pages[pageKey(srv.URL, "lumenforge")]
@@ -209,7 +209,7 @@ func TestFetchMalformedBody(t *testing.T) {
 			if err == nil {
 				t.Fatal("Fetch accepted a malformed board")
 			}
-			if kind := classification(t, err).Kind(); kind != "malformed" {
+			if kind := string(classification(t, err).Kind); kind != "malformed" {
 				t.Errorf("kind = %q, want malformed", kind)
 			}
 			if postings != nil {
@@ -255,24 +255,19 @@ func TestFetchStatusClassification(t *testing.T) {
 				Pages:        map[string]sources.PageCache{pageKey(srv.URL, "lumenforge"): {ETag: new(`"v1"`)}},
 				SnapshotHash: new("prior"),
 			}
-			before := time.Now()
 			postings, next, notModified, _, err := a.Fetch(context.Background(), sourceFor("lumenforge"), prior)
 			if err == nil {
 				t.Fatalf("Fetch accepted status %d", c.status)
 			}
 			failure := classification(t, err)
-			if failure.Kind() != c.wantKind {
-				t.Errorf("kind = %q, want %q", failure.Kind(), c.wantKind)
+			if string(failure.Kind) != c.wantKind {
+				t.Errorf("kind = %q, want %q", string(failure.Kind), c.wantKind)
 			}
 			if !strings.Contains(err.Error(), c.wantKind) {
 				t.Errorf("error %q does not name the classification", err)
 			}
-			if until, ok := failure.CooldownUntil(); ok != (c.wantRetry > 0) {
-				t.Errorf("cooldown present = %v, want %v", ok, c.wantRetry > 0)
-			} else if ok {
-				if until.Before(before.Add(c.wantRetry)) || until.After(time.Now().Add(c.wantRetry)) {
-					t.Errorf("cooldown = %v, want about %v from now", until, c.wantRetry)
-				}
+			if got := fetcherr.RetryAfter(err); got != c.wantRetry {
+				t.Errorf("cooldown = %v, want %v", got, c.wantRetry)
 			}
 			if got := transportError(t, err).RetryAfter; got != c.wantRetry {
 				t.Errorf("Retry-After = %v, want %v", got, c.wantRetry)
@@ -293,7 +288,7 @@ func TestFetchOversizedBody(t *testing.T) {
 	if err == nil {
 		t.Fatal("Fetch accepted an oversized body")
 	}
-	if kind := classification(t, err).Kind(); kind != "too_large" {
+	if kind := string(classification(t, err).Kind); kind != "too_large" {
 		t.Errorf("kind = %q, want too_large", kind)
 	}
 	if postings != nil || notModified || !reflect.DeepEqual(next, prior) {
@@ -334,7 +329,14 @@ func TestFetchNotModified(t *testing.T) {
 	if !reflect.DeepEqual(next, prior) {
 		t.Errorf("cache = %+v, want the unchanged state %+v", next, prior)
 	}
-	if want := (application.FetchStats{Requests: 1}); stats != want {
+	want := application.FetchStats{
+		Requests: 1,
+		BytesOut: sentBytes(t, pageKey(srv.URL, "lumenforge"), map[string]string{
+			"If-None-Match":     `"lumen-v1"`,
+			"If-Modified-Since": "Wed, 31 Dec 2025 23:59:59 GMT",
+		}),
+	}
+	if stats != want {
 		t.Errorf("stats = %+v, want %+v", stats, want)
 	}
 	mu.Lock()
@@ -437,7 +439,7 @@ func TestFetchRejectsInvalidSource(t *testing.T) {
 			if err == nil {
 				t.Fatal("Fetch accepted an invalid source")
 			}
-			if kind := classification(t, err).Kind(); kind != "forbidden" {
+			if kind := string(classification(t, err).Kind); kind != "forbidden" {
 				t.Errorf("kind = %q, want forbidden", kind)
 			}
 			if hits.Load() != 0 {
@@ -467,7 +469,7 @@ func TestFetchCanceled(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error %v does not wrap context.Canceled", err)
 	}
-	if kind := classification(t, err).Kind(); kind != "canceled" {
+	if kind := string(classification(t, err).Kind); kind != "canceled" {
 		t.Errorf("kind = %q, want canceled", kind)
 	}
 	if hits.Load() != 0 || postings != nil || notModified || !reflect.DeepEqual(next, prior) {
@@ -509,7 +511,7 @@ func TestFetchBlockedDestination(t *testing.T) {
 	if err == nil {
 		t.Fatal("Fetch accepted a host outside the approved configuration")
 	}
-	if kind := classification(t, err).Kind(); kind != "forbidden" {
+	if kind := string(classification(t, err).Kind); kind != "forbidden" {
 		t.Errorf("kind = %q, want forbidden", kind)
 	}
 	if hits.Load() != 0 || postings != nil || notModified || len(next.Pages) != 0 {
@@ -519,14 +521,14 @@ func TestFetchBlockedDestination(t *testing.T) {
 
 func TestClassifyKeepsUnknownCause(t *testing.T) {
 	cause := errors.New("connection reset by peer")
-	err := classify(cause)
-	if kind := classification(t, err).Kind(); kind != "transient" {
+	err := fetcherr.Classify("ashby", cause)
+	if kind := string(classification(t, err).Kind); kind != "transient" {
 		t.Errorf("kind = %q, want transient", kind)
 	}
 	if !errors.Is(err, cause) {
 		t.Errorf("error %v lost the cause", err)
 	}
-	if _, ok := classification(t, err).CooldownUntil(); ok {
-		t.Error("cooldown reported without Retry-After")
+	if got := fetcherr.RetryAfter(err); got != 0 {
+		t.Errorf("cooldown = %v, want none without Retry-After", got)
 	}
 }

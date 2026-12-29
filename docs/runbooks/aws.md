@@ -296,6 +296,157 @@ it from state.
 `*.example.tfvars`), override files, CLI config and the `.plans/` output directory. The committed
 `.terraform.lock.hcl` is not ignored.
 
+## Local emulation
+
+The Lambda tick path is provable offline. DynamoDB Local stands in for the table, the mock stands in
+for the boards and Telegram, and every AWS client used by a test or by the emulation profile is built
+with an explicit endpoint. Nothing in this section reaches a real AWS account.
+
+| Command | Effect | Network |
+|---|---|---|
+| `make lambda-zip` | Builds `cmd/lambda` for `linux/arm64` with `CGO_ENABLED=0` and `-trimpath` as `bootstrap`, then writes `build/bootstrap.zip` | None |
+| `make test-dynamodb` | Runs `scripts/test-dynamodb.sh` (adapter contracts) and `scripts/test-dynamodb-runtime.sh` (runtime and `create-table`) | Local container only |
+| `make emulation-smoke` | Runs `scripts/smoke-emulation.sh` | Local containers only |
+| `make cost-estimate` | Runs `jobradar estimate -allow-over` on `configs/jobradar.aws.json` and prints scenarios A to D | None |
+
+The target sets `ESTIMATE_ARGS ?= -allow-over`. Scenario D is above the cutoff by design, so a strict
+default would make the report command fail on every run and hide the tables. `make cost-estimate
+ESTIMATE_ARGS=` clears the flag and runs the same estimator in strict mode: the estimator exits 1
+while any scenario is above its cutoff and the target fails. Run that before approving a coverage
+change or a new deployment. The binary keeps the strict default: `jobradar estimate` without
+`-allow-over` exits 1 for scenario D.
+
+`scripts/test-dynamodb.sh` is unchanged and covers `internal/infrastructure/dynamodb`. The runtime test
+lives in `internal/runtime`, so the target also runs `scripts/test-dynamodb-runtime.sh`. Both scripts
+start the pinned image `amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86`,
+export `DYNAMODB_ENDPOINT`, remove the container on exit, and fail if any test skipped. Without
+`DYNAMODB_ENDPOINT` those tests skip and `make gate` still passes.
+
+**Compose profile `aws-emulation`**
+
+| Service | Role |
+|---|---|
+| `dynamodb-local` | The pinned DynamoDB Local image with `-inMemory -sharedDb`, published on `127.0.0.1:${JOBRADAR_DYNAMODB_PORT:-8000}` |
+| `jobradar-aws-init` | One-shot `jobradar admin create-table`, `restart: "no"`, healthcheck disabled. The application waits for `service_completed_successfully` |
+| `mock-aws` | `jobradar mock` for boards and Telegram |
+| `jobradar-aws` | `jobradar serve` with `configs/jobradar.emulation.json`, driver `dynamodb`, endpoint `http://dynamodb-local:8000` |
+
+`scripts/smoke-emulation.sh` checks, in order: the one-shot creates the table through the binary; ticks
+consume quota; consumed read and write units are reported above zero; a restart keeps the ledger; pause
+and resume work; one bounded tick summary carries the capacity units; the stack is always removed,
+including on failure.
+
+**Configuration**
+
+| File | Use |
+|---|---|
+| `configs/jobradar.aws.json` | Reference deployment: driver `dynamodb`, table `jobradar`, region `us-east-1`, no endpoint, 10 RCU / 15 WCU, memory 256 MB, deadline 12 s, interval 1 m. The estimator reads this file |
+| `configs/jobradar.emulation.json` | The compose profile: the same deployment with `storage.endpoint` and `aws.endpoint` set to `http://dynamodb-local:8000`, `aws.emulation` true, providers and Telegram pointed at `mock-aws`, interval 2 s |
+
+| Setting | Meaning |
+|---|---|
+| `storage.driver` | `memory`, `sqlite` or `dynamodb` |
+| `storage.table`, `storage.region` | Required for `dynamodb`. The region is a value, never a lookup |
+| `storage.endpoint` | Optional custom endpoint. Required by `admin create-table`, which refuses to create a table anywhere else |
+| `storage.read_units`, `storage.write_units` | Provisioned capacity, 10 and 15. `admin create-table` applies them |
+| `aws.emulation` | Refused by validation when `aws.endpoint` is empty. Emulation clients use static dummy credentials and disable the instance-metadata client |
+| `aws.memory_mb` | Configured Lambda memory, 256. Bounds are the documented 128 to 10,240 MB ([Lambda limits](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html)) |
+| `aws.free_tier` | `interval` (default `6h`), `max_pages`, `page_size` (1 to 1,000, the documented `maxResults` range of [GetFreeTierUsage](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_freetier_GetFreeTierUsage.html)) and `mappings` |
+
+Every AWS client is built with at most 3 attempts. Each service sits behind a small interface
+(`client.API` shapes in `internal/infrastructure/aws/{ssm,freetier,schedule}`) with a fake in its tests.
+
+**Lambda contract**
+
+| Variable | Meaning |
+|---|---|
+| `JOBRADAR_CONFIG_JSON` | Non-secret configuration. Either the nested document used by `configs/*.json`, or a flat object of upper-snake override keys with string values, which is what Terraform's `map(string)` `config` variable can encode. Keys are the `JOBRADAR_` override suffixes, for example `STORAGE_DRIVER`, `TICK_INTERVAL`, `GOVERNOR_LIMITS` (a JSON string) |
+| `JOBRADAR_TABLE` | Table name. Overrides the JSON document |
+| `JOBRADAR_SCHEDULE_NAME` | Schedule the kill switch may disable |
+| `JOBRADAR_TELEGRAM_TOKEN_PARAM` | SSM SecureString parameter name. Only the name is passed |
+
+Cold start reads the configuration, reads the token once from the named parameter with decryption, and
+builds the runtime once; later invocations reuse it. The handler requires the `dynamodb` driver. Each
+invocation runs exactly one tick with a deadline of the invocation's remaining time minus 3 s, logs one
+bounded JSON summary line, and returns nil for a governor refusal (`skipped_*`), so nothing retries. A
+panic is recovered, logged without secrets, and returned as an error. The token is replaced by
+`[redacted]` in every error and log line, and the error field is truncated to 160 bytes.
+
+| Measured resource | Formula |
+|---|---|
+| `lambda_requests` | 1 per invocation |
+| `lambda_gb_seconds` | `ceil(ceil(elapsed ms) × memory_mb ÷ 1,024,000)`, elapsed counted from the start of the invocation so cold-start time is included. The ledger stores whole units |
+| `dynamodb_read_units`, `dynamodb_write_units` | `ceil` of the adapter `Meter` totals. The meter is read and reset when the tick measures its cost; capacity consumed after that point, such as the final commit, is measured at the next tick |
+| Worst-case reservation | `lambda_requests` 1; `lambda_gb_seconds` `ceil(15 × 256 ÷ 1024) = 4`; `scheduler_invocations` 1; `dynamodb_read_units` `10 × 60 = 600`; `dynamodb_write_units` `15 × 60 = 900`, where 60 is `max(tick interval, 1 minute)` in seconds |
+
+The governor pauses on any actual above its reservation, so the DynamoDB reservation covers one minute
+of provisioned capacity rather than the average tick. The monthly counter limits in the reference
+configuration are `10 × S = 26,784,000` read units and `15 × S = 40,176,000` write units with
+`S = 2,678,400` seconds, alongside the Lambda and Scheduler allowances. HTTP requests, body bytes and
+messages stay bounded per tick by the fetch engine, the 8 MB body cap and the message cap. Like the
+existing configurations, the reference configuration reserves no monthly counter for them: a governed
+resource reserved at zero pauses the first tick that consumes it.
+
+**Free-tier usage and the kill switch**
+
+`internal/infrastructure/aws/freetier` implements `application.UsageProvider`. It pages through
+`GetFreeTierUsage` up to `max_pages`, maps rows by service, usage type and unit to governor resource
+names through `aws.free_tier.mappings`, and returns actual, forecast and limits with the sample time.
+Amounts are rounded up. Throttling, a missing row, conflicting limits or an exhausted page bound return
+an error; the tick logs it and continues, and the governor applies its stale-data rules to the last
+stored snapshot. At most one call per `interval` (default 6 h): the last sample time is the snapshot
+already persisted in the governor state, so a cold start does not call again. The reference
+configuration ships an empty mapping table because the real service, usage type and unit strings are
+unknown until read from the account (Unverified assumption U). Fill the table from a real
+`GetFreeTierUsage` response; every mapped resource needs a monthly governor limit.
+
+`internal/infrastructure/aws/schedule` exposes `Disable(ctx)` only. It reads the schedule and updates it
+to `DISABLED`, preserving every other field, and does nothing when it is already disabled. The runtime
+calls it once per persisted `system.paused` transition, keyed by the transition's idempotency key. There
+is no `Enable`: re-enabling is the manual operator action in the emergency-stop procedure above.
+
+**Packaging**
+
+`make lambda-zip` writes `build/bootstrap.zip` with the entry `bootstrap`, a fixed timestamp of
+1980-01-01 00:00:00, mode 0755 and deflate compression, so repeated builds of the same source produce
+the same bytes. It fails and removes the archive above 50,000,000 bytes, a conservative reading of the
+documented [50 MB zip limit](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html).
+The target writes `build/.gitignore` containing `*`, which keeps `build/` out of git without editing the
+repository ignore file.
+
+**Estimator**
+
+`jobradar estimate` reads the deployment values from the configuration and the workload mixes from
+[cost-model.md](../architecture/cost-model.md). `T = 31 × 24 × 60 = 44,640` at a 1 m interval,
+`H = 744`, `S = 2,678,400`. Allowances for `lambda_requests`, `lambda_gb_seconds` and
+`scheduler_invocations` come from the governor limits; the DynamoDB rate allowance of 25 RCU and 25 WCU
+and the 5,000 MB log allowance are the documented constants
+([DynamoDB](https://aws.amazon.com/dynamodb/pricing/provisioned/), [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/)).
+Required compute is `max(T × min(t, timeout) × memory, P ÷ 6 × memory)`, where `P` is monthly board
+demand and 6 is three hosts at two requests per second. For the reference configuration:
+
+| Scenario | Lambda requests | GB-s capped | GB-s required | Scheduler | RCU-hours | WCU-hours | Log bytes | Cutoff 90% |
+|---|---|---|---|---|---|---|---|---|
+| A | 44,640 (4.464%) | 27,900 | 27,900 (6.975%) | 44,640 (0.319%) | 7,440 (40%) | 11,160 (60%) | 17,856,000 (0.357%) | within |
+| B | 44,640 | 55,800 | 55,800 (13.950%) | 44,640 | 7,440 | 11,160 | 17,856,000 | within |
+| C | 44,640 | 111,600 | 111,600 (27.900%) | 44,640 | 7,440 | 11,160 | 17,856,000 | within |
+| D | 44,640 | 167,400 | 420,050 (105.013%) | 44,640 | 7,440 | 11,160 | 17,856,000 | exceeded: compute 420,050 > 360,000 and source reads 26 RCU > 22.5 |
+
+The cutoff is 90% of each allowance (`cutoff_basis_points`, default 9000). The checked quantities are
+`lambda_requests`, required compute, `scheduler_invocations`, `max(provisioned RCU, required source
+RCU)`, provisioned WCU and ingested log bytes. Only scenario D breaches them, on the two full-coverage
+quantities; its capped deployment stays within. Without `-allow-over` the estimator prints the breach
+and exits 1; with it, it prints the same tables and exits 0.
+
+**Open assumptions for this section**
+
+| ID | Status | Verification |
+|---|---|---|
+| Emulation | Unverified assumption | DynamoDB Local reports consumed capacity and conditional-write behaviour close enough to the service for offline proof. Confirm against the real table before relying on the measured units |
+| Zip | Unverified assumption | The 50 MB zip limit is read as 50,000,000 bytes. Confirm the accepted byte count before uploading an artifact near the bound |
+| U | Unverified assumption | The free-tier service, usage type and unit strings, call price and data freshness. Fill `aws.free_tier.mappings` from a real response |
+| L | Unverified assumption | The 400-byte summary estimate and suppression of platform log lines. Measure the emitted line size |
+
 ## Open assumptions
 
 Every row is an Unverified assumption.

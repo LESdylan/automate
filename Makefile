@@ -19,7 +19,7 @@ IMAGE_TAG ?= $(VERSION)
 IMAGE ?= jobradar42:$(IMAGE_TAG)
 export JOBRADAR_IMAGE_TAG := $(IMAGE_TAG)
 
-.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke e2e audit infra-fmt infra-validate infra-policy k8s-up k8s-down k8s-smoke k8s-lint
+.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke e2e audit infra-fmt infra-validate infra-policy k8s-up k8s-down k8s-smoke k8s-lint lambda-zip test-dynamodb emulation-smoke cost-estimate
 
 init:
 	scripts/bootstrap-tools.sh
@@ -100,3 +100,21 @@ k8s-lint:
 	helm template jobradar42 infra/kubernetes/helm/jobradar42 --set mode=server --set mock.enabled=true >/dev/null
 	helm template jobradar42 infra/kubernetes/helm/jobradar42 --set mode=cronjob --set n8n.enabled=true >/dev/null
 	helm template jobradar42 infra/kubernetes/helm/jobradar42 --set mode=server --set mock.enabled=true --set n8n.enabled=true >/dev/null
+
+lambda-zip:
+	mkdir -p build
+	printf '*\n' > build/.gitignore
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o build/bootstrap ./cmd/lambda
+	scripts/zip-bootstrap.sh build/bootstrap build/bootstrap.zip
+
+test-dynamodb:
+	scripts/test-dynamodb.sh
+	scripts/test-dynamodb-runtime.sh
+
+emulation-smoke:
+	scripts/smoke-emulation.sh
+
+ESTIMATE_ARGS ?= -allow-over
+
+cost-estimate:
+	go run ./cmd/jobradar -config configs/jobradar.aws.json estimate $(ESTIMATE_ARGS)

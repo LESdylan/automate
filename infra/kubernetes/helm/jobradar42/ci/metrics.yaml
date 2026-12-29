@@ -1,0 +1,4 @@
+mode: server
+config:
+  metrics:
+    enabled: true

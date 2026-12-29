@@ -1,0 +1,24 @@
+mode: cronjob
+config:
+  users:
+    - user_id: alice-example
+      telegram_user_id: "1001"
+      role: admin
+      enabled: true
+      accepted_seniority_levels:
+        - junior
+        - mid
+      titles:
+        - backend engineer
+      skills:
+        - go
+      countries:
+        - FR
+    - user_id: bob-example
+      telegram_user_id: "1002"
+      role: member
+      enabled: true
+      accepted_seniority_levels:
+        - senior
+      titles:
+        - data engineer

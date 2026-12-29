@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Beacon Logistics careers</title>
+    <item>
+      <title>Guid and link</title>
+      <guid>beacon-1</guid>
+      <link>https://beacon.example/jobs/1</link>
+    </item>
+    <item>
+      <title>Link only</title>
+      <link>https://beacon.example/jobs/2</link>
+    </item>
+    <item>
+      <title>No identity</title>
+      <description>Neither guid nor link.</description>
+    </item>
+    <item>
+      <title>Blank identity</title>
+      <guid>   </guid>
+      <link>  </link>
+    </item>
+    <item>
+      <title>Non-http link</title>
+      <guid>beacon-5</guid>
+      <link>javascript:apply(5)</link>
+    </item>
+    <item>
+      <title>Relative link</title>
+      <guid>beacon-6</guid>
+      <link>/jobs/6</link>
+    </item>
+  </channel>
+</rss>

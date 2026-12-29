@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Beacon Logistics careers</title>
+  <entry>
+    <id>link-1</id>
+    <link rel="self" href="https://beacon.example/self/1"/>
+    <link rel="alternate" href="https://beacon.example/jobs/1"/>
+    <link rel="edit" href="https://beacon.example/edit/1"/>
+  </entry>
+  <entry>
+    <id>link-2</id>
+    <link rel="self" href="https://beacon.example/self/2"/>
+    <link href="https://beacon.example/jobs/2"/>
+  </entry>
+  <entry>
+    <id>link-3</id>
+    <link rel="self" href="https://beacon.example/self/3"/>
+  </entry>
+  <entry>
+    <id>link-4</id>
+    <link rel="alternate" href="javascript:apply(4)"/>
+  </entry>
+  <entry>
+    <id>link-5</id>
+    <link rel="alternate" href="/jobs/5"/>
+  </entry>
+  <entry>
+    <id>link-6</id>
+    <link rel="alternate" href="ftp://beacon.example/jobs/6"/>
+  </entry>
+  <entry>
+    <id>link-7</id>
+    <link rel="alternate" href="https://beacon.example/jobs/7"/>
+    <link rel="alternate" href="https://beacon.example/jobs/7b"/>
+  </entry>
+  <entry>
+    <title>No identifier</title>
+    <link rel="alternate" href="https://beacon.example/jobs/8"/>
+  </entry>
+</feed>

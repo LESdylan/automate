@@ -1,8 +1,8 @@
 # Telegram runbook
 
 Operate the Telegram conversation layer: commands, buttons, application tracking, the notification
-layout and the two tick steps that use them. The bot polls inside the tick; no public HTTP ingress
-is required. Everything here runs against the mock Telegram server in the `development` Compose
+layout and the two tick steps that use them. By default the bot polls inside the tick and no public
+HTTP ingress is required; [Webhook mode](#webhook-mode) is the optional alternative. Everything here runs against the mock Telegram server in the `development` Compose
 profile or against `api.telegram.org` with a real bot token.
 
 ## Configuration
@@ -18,6 +18,10 @@ steps are not registered and the binary still runs.
 | `telegram.allowed_user_ids` | `[]` | Telegram user IDs allowed to act; an empty list authorises nobody |
 | `telegram.chat_id` | `0` | Chat for the emergency notice; `0` falls back to the first allowed user ID |
 | `telegram.max_messages_per_tick` | `10` | Upper bound on outbox sends in one tick |
+| `telegram.mode` | `polling` | `polling` or `webhook`; see [Webhook mode](#webhook-mode) |
+| `telegram.webhook.listen` | `127.0.0.1:8443` | Address of the webhook listener; opened only by `serve` in `webhook` mode |
+| `telegram.webhook.path` | `/telegram/webhook` | The only path the listener answers |
+| `telegram.webhook.secret_env` | `JOBRADAR_TELEGRAM_WEBHOOK_SECRET` | Name of the environment variable holding the webhook secret |
 | `discovery.user_ids` | `[]` | Domain user IDs the bot resolves against the Telegram identity |
 | `discovery.notify_threshold` | `60` | Minimum match score that enqueues a notification |
 | `candidate.*` | empty | Candidate identity, profile and preferences seeded at start-up |
@@ -37,6 +41,10 @@ profile and preferences, and no other provisioning path is built into this binar
 | `JOBRADAR_TELEGRAM_API_BASE_URL` | Overrides the base URL |
 | `JOBRADAR_TELEGRAM_TOKEN_ENV` | Overrides which variable holds the token |
 | `JOBRADAR_TELEGRAM_ALLOWED_USER_IDS` | JSON array of user IDs |
+| `JOBRADAR_TELEGRAM_MODE` | Overrides `telegram.mode` |
+| `JOBRADAR_TELEGRAM_WEBHOOK_LISTEN`, `JOBRADAR_TELEGRAM_WEBHOOK_PATH` | Override the listener address and path |
+| `JOBRADAR_TELEGRAM_WEBHOOK_SECRET_ENV` | Overrides which variable holds the webhook secret |
+| `JOBRADAR_TELEGRAM_WEBHOOK_SECRET` | Webhook secret, 1 to 256 characters of `A-Z a-z 0-9 _ -` |
 
 ## Commands
 
@@ -176,6 +184,67 @@ state, transitions reuse the action ID, and feedback keeps one record per user a
 and the offset does not move. A reply that cannot be sent also leaves the offset untouched, so the
 command is answered again on the next tick.
 
+## Webhook mode
+
+Use polling unless a public HTTPS endpoint already exists. A webhook replaces the outgoing
+`getUpdates` call of every tick with incoming requests. It does not make answers faster: updates wait
+in memory and the `telegram` step still answers them inside the next tick, under its lease and
+reservation. Only `serve` supports this mode; `tick` and the Lambda refuse to start with it because
+they have no listener. In `webhook` mode the process never calls `getUpdates`; in `polling` mode it
+never opens the listener.
+
+The listener speaks plain HTTP on `telegram.webhook.listen`. It needs a public HTTPS endpoint in
+front of it. The reverse proxy or tunnel is the operator's decision and is not provided. It must
+forward the path and the `X-Telegram-Bot-Api-Secret-Token` header unchanged. The Compose files do not
+forward the webhook variables or publish the port.
+
+Configure `telegram.mode` as `webhook` and the allowed user IDs, then:
+
+1. Set the secret in the variable named by `telegram.webhook.secret_env`, and start `serve` with it.
+   Start-up fails and names the variable when the secret is missing or malformed.
+2. With the same environment, register the public address:
+
+```sh
+jobradar admin telegram-webhook set -url https://bot.example.org/telegram/webhook
+jobradar admin telegram-webhook info
+```
+
+`set` sends `url`, `secret_token`, `allowed_updates` (messages and callback queries) and
+`max_connections` of 1, the parameters the [Bot API documents for `setWebhook`](https://core.telegram.org/bots/api#setwebhook).
+One connection makes Telegram deliver updates one at a time, which keeps them in order. Telegram
+[repeats a delivery that is not answered with a 2xx status and gives up after a reasonable number of attempts](https://core.telegram.org/bots/api#setwebhook).
+
+`serve` never registers or removes a webhook by itself. To change the secret, restart `serve` with the
+new value and run `set` again; deliveries between the two steps are answered 401.
+
+To go back to polling, run `delete` first and then change the mode and restart. Telegram
+[does not serve `getUpdates` while a webhook is set](https://core.telegram.org/bots/api), so a polling
+process gets no updates until the webhook is deleted.
+
+```sh
+jobradar admin telegram-webhook delete
+```
+
+| Answer | Reason |
+|---|---|
+| 200 | Queued, already queued, or dropped because the user is not in `telegram.allowed_user_ids` |
+| 400 | The body is not a Telegram update |
+| 401 | The secret header is missing or wrong |
+| 404, 405 | Another path, or a method other than `POST` |
+| 413 | The body is larger than 1 MB (1,048,576 bytes) |
+| 429 | More than 5 wrong secrets from one remote address within one minute |
+| 503 | 8 requests are already in progress, or the inbox holds 200 updates |
+
+Behind a proxy every request has the proxy's address, so the 429 limit is shared by all senders. A
+request with the right secret is never limited, so wrong guesses cannot block Telegram.
+
+Limits of this mode:
+
+- The inbox is memory only. An update acknowledged to Telegram and not yet processed is lost if the
+  process stops or dies. Send the command again.
+- The offset only moves forward. An update that arrives after a later one was processed, for example a
+  retry after a 503, is dropped.
+
 ## Authorisation
 
 An update whose user ID is not in `telegram.allowed_user_ids` is skipped without any reply and
@@ -262,3 +331,4 @@ after a process restart, `/pause`, `/resume`, no reply to an unauthorized user, 
 | `grep`, `sed`, `wc` and `curl` on the host behave as GNU/POSIX utilities | The parsing steps of `make e2e` fail |
 | Host ports 18082 and 18083 are free during `make e2e` | The stack cannot publish its ports |
 | Trimming the explanation before any other line preserves the useful part of a notification | Very long skill lists or titles could still push trailing lines out; measure with real board text |
+| The `admin telegram-webhook` commands were exercised against the mock only, never against Telegram | A difference between the mock and the real API shows up at the first real `set`; `info` then reports what Telegram stored |

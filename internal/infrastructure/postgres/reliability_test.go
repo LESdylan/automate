@@ -33,7 +33,7 @@ func TestUnreliableCounters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = db.Governor().LoadCounters(ctx, []string{"M#1970-01"}, contracts.Now())
+			_, err = db.Governor().LoadCounters(ctx, []string{"M#1970-01"}, contracts.Now(), contracts.Now().Add(-24*time.Hour))
 			if !errors.Is(err, rg.ErrUnreliable) {
 				t.Fatalf("got %v, want %v", err, rg.ErrUnreliable)
 			}
@@ -59,7 +59,7 @@ func TestUnreliableLedger(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = db.Governor().LoadCounters(ctx, []string{"M#1970-01"}, contracts.Now())
+			_, err = db.Governor().LoadCounters(ctx, []string{"M#1970-01"}, contracts.Now(), contracts.Now().Add(-24*time.Hour))
 			if !errors.Is(err, rg.ErrUnreliable) {
 				t.Fatalf("got %v, want %v", err, rg.ErrUnreliable)
 			}
@@ -69,7 +69,7 @@ func TestUnreliableLedger(t *testing.T) {
 
 func TestMissingCountersAreZero(t *testing.T) {
 	db := fresh(t)
-	ledger, err := db.Governor().LoadCounters(t.Context(), []string{"M#1970-01", "D#1970-01-01"}, contracts.Now())
+	ledger, err := db.Governor().LoadCounters(t.Context(), []string{"M#1970-01", "D#1970-01-01"}, contracts.Now(), contracts.Now().Add(-24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}

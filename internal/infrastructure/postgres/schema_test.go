@@ -240,7 +240,7 @@ func TestUpgradeFromMigrationOne(t *testing.T) {
 	if err != nil || job.ContentHash != "hash" || job.RelocationSupport != nil {
 		t.Fatalf("job %+v: %v", job, err)
 	}
-	if got := queryColumn(t, db, "SELECT version FROM schema_version ORDER BY version"); !slices.Equal(got, []string{"1", "2", "3"}) {
+	if got := queryColumn(t, db, "SELECT version FROM schema_version ORDER BY version"); !slices.Equal(got, []string{"1", "2", "3", "4", "5", "6"}) {
 		t.Fatalf("versions %v", got)
 	}
 }

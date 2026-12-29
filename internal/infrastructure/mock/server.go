@@ -26,11 +26,13 @@ type server struct {
 	boards   map[string]map[string]object
 	updates  []update
 	sent     []object
+	calls    map[string]int
+	webhook  string
 	failures map[string][]failure
 }
 
 func New() http.Handler {
-	s := &server{boards: make(map[string]map[string]object), sent: []object{}, failures: make(map[string][]failure)}
+	s := &server{boards: make(map[string]map[string]object), sent: []object{}, calls: make(map[string]int), failures: make(map[string][]failure)}
 	for _, provider := range []string{"greenhouse", "lever", "ashby"} {
 		jobs := map[string]object{}
 		for id, title := range map[string]string{"1": "Junior Backend Engineer", "2": "Platform Engineer"} {
@@ -47,6 +49,7 @@ func New() http.Handler {
 	} {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { s.provider(w, r, name) })
 	}
+	mux.HandleFunc("GET /feeds/{file}", s.feed)
 	mux.HandleFunc("POST /api/generate", s.generate)
 	mux.HandleFunc("POST /{bot}/{method}", s.telegram)
 	mux.HandleFunc("POST /_mock/updates", s.enqueue)
@@ -54,6 +57,11 @@ func New() http.Handler {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		reply(r.Context(), w, s.sent)
+	})
+	mux.HandleFunc("GET /_mock/calls", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		reply(r.Context(), w, s.calls)
 	})
 	mux.HandleFunc("POST /_mock/failures", s.inject)
 	mux.HandleFunc("PUT /_mock/jobs/{provider}/{board}/{id}", s.change)

@@ -772,8 +772,8 @@ func (s *Step) matchJob(ctx context.Context, users []matchContext, job jobs.Job,
 	return worthy, nil
 }
 
-func (s *Step) enqueue(ctx context.Context, u matchContext, job jobs.Job, match candidates.JobMatch, matchVersion int64, now time.Time) error {
-	id := outboxID(u.userID, job.JobID)
+func Intent(userID, chatID string, job jobs.Job, match candidates.JobMatch, now time.Time) (candidates.NotificationOutbox, candidates.Notification, error) {
+	id := outboxID(userID, job.JobID)
 	payload, err := json.Marshal(map[string]any{
 		"job_id":  job.JobID,
 		"title":   deref(job.Title),
@@ -782,16 +782,24 @@ func (s *Step) enqueue(ctx context.Context, u matchContext, job jobs.Job, match 
 		"score":   match.Score,
 	})
 	if err != nil {
-		return fmt.Errorf("encode notification: %w", err)
+		return candidates.NotificationOutbox{}, candidates.Notification{}, fmt.Errorf("encode notification: %w", err)
 	}
 	expires := now.Add(30 * 24 * time.Hour)
 	notice := candidates.Notification{
-		ID: id, UserID: u.userID, JobID: job.JobID, ChatID: u.chatID,
+		ID: id, UserID: userID, JobID: job.JobID, ChatID: chatID,
 		CreatedAt: now, Status: "pending", ExpiresAt: expires,
 	}
 	item := candidates.NotificationOutbox{
-		ID: id, UserID: u.userID, JobID: job.JobID, MatchKey: app.MatchKey(match),
+		ID: id, UserID: userID, JobID: job.JobID, MatchKey: app.MatchKey(match),
 		DueAt: now, DispatchState: "pending", Payload: string(payload), ExpiresAt: expires,
+	}
+	return item, notice, nil
+}
+
+func (s *Step) enqueue(ctx context.Context, u matchContext, job jobs.Job, match candidates.JobMatch, matchVersion int64, now time.Time) error {
+	item, notice, err := Intent(u.userID, u.chatID, job, match, now)
+	if err != nil {
+		return err
 	}
 	err = s.deps.Outbox.Enqueue(ctx, item, notice, matchVersion)
 	if errors.Is(err, app.ErrConflict) {

@@ -152,9 +152,9 @@ func TestPurgeRetention(t *testing.T) {
 		deleted int64
 		want    rowCounts
 	}{
-		{"expired only", 8 * day, 7, rowCounts{jobs: 2, memberships: 2, dedup: 1, outbox: 1, intents: 1, events: 1, reservations: 1, ledger: 1}},
-		{"repeat", 8 * day, 0, rowCounts{jobs: 2, memberships: 2, dedup: 1, outbox: 1, intents: 1, events: 1, reservations: 1, ledger: 1}},
-		{"late", 400 * day, 6, rowCounts{jobs: 1, memberships: 1, dedup: 1, outbox: 0, intents: 0, events: 0, reservations: 1, ledger: 0}},
+		{"expired only", 8 * day, 6, rowCounts{jobs: 2, memberships: 2, dedup: 1, outbox: 1, intents: 1, events: 1, reservations: 2, ledger: 1}},
+		{"repeat", 8 * day, 0, rowCounts{jobs: 2, memberships: 2, dedup: 1, outbox: 1, intents: 1, events: 1, reservations: 2, ledger: 1}},
+		{"late", 400 * day, 5, rowCounts{jobs: 1, memberships: 1, dedup: 1, outbox: 0, intents: 0, events: 0, reservations: 2, ledger: 1}},
 	} {
 		t.Run(phase.name, func(t *testing.T) {
 			at := start.Add(phase.after)

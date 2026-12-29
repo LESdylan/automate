@@ -19,7 +19,7 @@ IMAGE_TAG ?= $(VERSION)
 IMAGE ?= jobradar42:$(IMAGE_TAG)
 export JOBRADAR_IMAGE_TAG := $(IMAGE_TAG)
 
-.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke e2e audit infra-fmt infra-validate infra-policy k8s-up k8s-down k8s-smoke k8s-lint lambda-zip test-dynamodb emulation-smoke automation-smoke cost-estimate
+.PHONY: init fmt lint test gate build dev docker-build docker-buildx docker-up docker-down dev-up dev-down smoke e2e audit infra-fmt infra-validate infra-policy k8s-up k8s-down k8s-smoke k8s-lint lambda-zip test-dynamodb emulation-smoke automation-smoke ai-up ai-down ai-test-up ai-test-down ai-smoke cost-estimate extended-smoke extended-up extended-down
 
 init:
 	scripts/bootstrap-tools.sh
@@ -116,6 +116,30 @@ emulation-smoke:
 
 automation-smoke:
 	scripts/smoke-automation.sh
+
+extended-smoke:
+	scripts/smoke-extended.sh
+
+extended-up:
+	docker compose --profile extended up -d --build --wait
+
+extended-down:
+	docker compose --profile extended down
+
+ai-up:
+	docker compose --profile ai up -d --build --wait
+
+ai-down:
+	docker compose --profile ai down
+
+ai-test-up:
+	docker compose --profile ai-test up -d --build --wait
+
+ai-test-down:
+	docker compose --profile ai-test down
+
+ai-smoke:
+	scripts/smoke-ai.sh
 
 ESTIMATE_ARGS ?= -allow-over
 

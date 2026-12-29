@@ -185,6 +185,9 @@ func (b *batch) put(k key, v any, expected int64) {
 		return
 	}
 	b.putItem(row, expected)
+	if r, ok := v.(*rg.Reservation); ok && k.pk == "RSV" && r.State == rg.Open {
+		b.put(key{"RSV#OPEN", r.ID}, r, expected)
+	}
 }
 
 func (b *batch) putItem(row item, expected int64) *types.Put {
@@ -248,7 +251,7 @@ func (s *Store) save(ctx context.Context, k key, v any, expected int64) error {
 	if b.err != nil {
 		return b.err
 	}
-	if _, ok := app.LeaseFromContext(ctx); ok {
+	if _, ok := app.LeaseFromContext(ctx); ok || len(b.ops) > 1 {
 		return s.commit(ctx, b)
 	}
 	p := b.ops[0].Put

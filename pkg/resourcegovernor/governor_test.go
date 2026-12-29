@@ -255,7 +255,7 @@ func TestSnapshotAge(t *testing.T) {
 
 type unreadable struct{ rg.Store }
 
-func (s unreadable) LoadCounters(context.Context, []string, time.Time) (rg.Ledger, error) {
+func (s unreadable) LoadCounters(context.Context, []string, time.Time, time.Time) (rg.Ledger, error) {
 	return rg.Ledger{}, errors.New("read failure")
 }
 
@@ -309,7 +309,7 @@ func TestConcurrentReservations(t *testing.T) {
 
 func (f *fixture) assertPeriods(periods []string, n int64) {
 	f.Helper()
-	ledger, err := f.store.LoadCounters(f.Context, periods, f.now)
+	ledger, err := f.store.LoadCounters(f.Context, periods, f.now, f.now.Add(-24*time.Hour))
 	check(f.T, err, nil)
 	for _, key := range periods {
 		c := ledger.Periods[key]
@@ -474,7 +474,7 @@ func TestVelocity(t *testing.T) {
 				t.Fatal(u)
 			}
 			f.now = f.now.Add(24 * time.Hour)
-			ledger, err := f.store.LoadCounters(f.Context, r.Periods, f.now)
+			ledger, err := f.store.LoadCounters(f.Context, r.Periods, f.now, f.now.Add(-24*time.Hour))
 			check(t, err, nil)
 			if ledger.Recent[tc.name] != 0 {
 				t.Fatal(ledger)
@@ -617,8 +617,8 @@ type inconsistent struct {
 	fault string
 }
 
-func (s inconsistent) LoadCounters(ctx context.Context, keys []string, now time.Time) (rg.Ledger, error) {
-	ledger, err := s.Store.LoadCounters(ctx, keys, now)
+func (s inconsistent) LoadCounters(ctx context.Context, keys []string, now, start time.Time) (rg.Ledger, error) {
+	ledger, err := s.Store.LoadCounters(ctx, keys, now, start)
 	if err != nil {
 		return rg.Ledger{}, err
 	}
@@ -646,5 +646,84 @@ func TestLedgerIntegrity(t *testing.T) {
 			_, err = f.store.Get(f.Context, "id")
 			check(t, err, rg.ErrNotFound)
 		})
+	}
+}
+
+func TestFutureBucket(t *testing.T) {
+	now := time.Unix(0, 0).UTC()
+	for _, delta := range []time.Duration{time.Nanosecond, 24 * time.Hour} {
+		t.Run(delta.String(), func(t *testing.T) {
+			l, err := rg.NewLedger(now, now.Add(-24*time.Hour))
+			check(t, err, nil)
+			check(t, l.AddBucket(now.Add(delta), units(3)), nil)
+			if l.Recent["units"] != 3 || l.Overlap["units"] != 3 {
+				t.Fatal(l)
+			}
+		})
+	}
+}
+
+func TestReadClock(t *testing.T) {
+	for _, operation := range []string{"usage", "mode", "evaluate", "pause state", "sweep", "reserve replay", "commit replay", "resume"} {
+		t.Run(operation, func(t *testing.T) {
+			f := setup(t)
+			r := f.reserve("done", 1)
+			check(t, f.Commit(f.Context, r.ID, r.Reserved), nil)
+			before, err := f.store.LoadState(f.Context)
+			check(t, err, nil)
+			f.now = f.now.Add(2 * time.Minute)
+			switch operation {
+			case "usage":
+				_, err = f.GetUsage(f.Context)
+			case "mode":
+				_, err = f.GetOperatingMode(f.Context)
+			case "evaluate":
+				_, err = f.Evaluate(f.Context, units(1))
+			case "pause state":
+				_, err = f.PauseState(f.Context)
+			case "sweep":
+				err = f.SettleExpired(f.Context, f.now)
+			case "reserve replay":
+				_, err = f.Reserve(f.Context, r.ID, r.Reserved)
+			case "commit replay":
+				err = f.Commit(f.Context, r.ID, r.Reserved)
+			case "resume":
+				err = f.Resume(f.Context, "operator")
+			}
+			check(t, err, nil)
+			after, err := f.store.LoadState(f.Context)
+			check(t, err, nil)
+			if after.Version != before.Version || !after.LastActedAt.Equal(before.LastActedAt) {
+				t.Fatalf("read changed state from %+v to %+v", before, after)
+			}
+		})
+	}
+}
+
+type resetConflict struct {
+	rg.Store
+	writes int
+}
+
+func (s *resetConflict) SaveState(ctx context.Context, state rg.State) error {
+	s.writes++
+	if s.writes == 1 {
+		if err := s.Store.SaveState(ctx, rg.State{Version: state.Version, LastActedAt: state.LastActedAt.Add(time.Hour)}); err != nil {
+			return err
+		}
+	}
+	return s.Store.SaveState(ctx, state)
+}
+
+func TestResetConflict(t *testing.T) {
+	f := setup(t)
+	s := &resetConflict{Store: f.store}
+	f.store = s
+	f.restart()
+	check(t, f.ResetClock(f.Context, f.now, "operator", "repair"), rg.ErrConflict)
+	state, err := s.LoadState(f.Context)
+	check(t, err, nil)
+	if s.writes != 1 || state.Pause.Manual || !state.LastActedAt.Equal(f.now.Add(time.Hour)) {
+		t.Fatalf("writes %d, state %+v", s.writes, state)
 	}
 }

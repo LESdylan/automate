@@ -17,6 +17,10 @@ func expect(t *testing.T, err, want error) {
 
 func Run(t *testing.T, newStore func(t *testing.T) rg.Store) {
 	t.Helper()
+	safety(t, newStore)
+	clockReset(t, newStore)
+	retainedPeriods(t, newStore)
+	velocity(t, newStore)
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	keys := []string{"M#2026-01", "D#2026-01-01"}
 	for _, name := range []string{
@@ -34,7 +38,7 @@ func Run(t *testing.T, newStore func(t *testing.T) rg.Store) {
 			}
 			counters := func() rg.Ledger {
 				t.Helper()
-				ledger, err := s.LoadCounters(ctx, keys, now)
+				ledger, err := s.LoadCounters(ctx, keys, now, now.Add(-24*time.Hour))
 				expect(t, err, nil)
 				return ledger
 			}

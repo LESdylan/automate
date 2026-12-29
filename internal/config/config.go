@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,6 +24,13 @@ import (
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
+
+const (
+	TelegramPolling = "polling"
+	TelegramWebhook = "webhook"
+)
+
+var ErrWebhookSecret = errors.New("telegram webhook secret missing or malformed")
 
 type Limit struct {
 	Resource          string `json:"resource"`
@@ -48,6 +57,27 @@ type UsageMapping struct {
 	Unit      string `json:"unit"`
 }
 
+type AIConfig struct {
+	Enabled        bool    `json:"enabled"`
+	BaseURL        string  `json:"base_url"`
+	Model          string  `json:"model"`
+	Timeout        string  `json:"timeout"`
+	MaxPerTick     int     `json:"max_per_tick"`
+	MaxPerDay      int     `json:"max_per_day"`
+	MinUnknown     int     `json:"min_unknown"`
+	HighValueScore int     `json:"high_value_score"`
+	MinConfidence  float64 `json:"min_confidence"`
+	AllowRemote    bool    `json:"allow_remote"`
+}
+
+func (a AIConfig) Every() (time.Duration, error) {
+	d, err := time.ParseDuration(a.Timeout)
+	if err != nil {
+		return 0, fmt.Errorf("ai timeout: %w", err)
+	}
+	return d, nil
+}
+
 type FreeTier struct {
 	Interval string         `json:"interval"`
 	MaxPages int            `json:"max_pages"`
@@ -70,6 +100,8 @@ type Config struct {
 		Table      string `json:"table"`
 		Endpoint   string `json:"endpoint"`
 		Region     string `json:"region"`
+		DSNEnv     string `json:"dsn_env"`
+		DSN        string `json:"-"`
 		ReadUnits  int64  `json:"read_units"`
 		WriteUnits int64  `json:"write_units"`
 	} `json:"storage"`
@@ -91,6 +123,7 @@ type Config struct {
 	Governor struct {
 		Limits          []Limit `json:"limits"`
 		RequireSnapshot bool    `json:"require_snapshot"`
+		MaxClockAdvance string  `json:"max_clock_advance"`
 	} `json:"governor"`
 	HTTP struct {
 		Listen                   string `json:"listen"`
@@ -108,11 +141,17 @@ type Config struct {
 		IdleTimeoutSeconds       int    `json:"idle_timeout_seconds"`
 		ReadHeaderTimeoutSeconds int    `json:"read_header_timeout_seconds"`
 	} `json:"http"`
+	Metrics struct {
+		Enabled bool   `json:"enabled"`
+		Listen  string `json:"listen"`
+	} `json:"metrics"`
+	AI        AIConfig `json:"ai"`
 	Providers struct {
-		Greenhouse           string `json:"greenhouse"`
-		Lever                string `json:"lever"`
-		Ashby                string `json:"ashby"`
-		AllowPrivateNetworks bool   `json:"allow_private_networks"`
+		Greenhouse           string            `json:"greenhouse"`
+		Lever                string            `json:"lever"`
+		Ashby                string            `json:"ashby"`
+		Feeds                map[string]string `json:"feeds"`
+		AllowPrivateNetworks bool              `json:"allow_private_networks"`
 	} `json:"providers"`
 	Telegram struct {
 		APIBaseURL         string  `json:"api_base_url"`
@@ -122,6 +161,13 @@ type Config struct {
 		AdminUserIDs       []int64 `json:"admin_user_ids"`
 		ChatID             int64   `json:"chat_id"`
 		MaxMessagesPerTick int     `json:"max_messages_per_tick"`
+		Mode               string  `json:"mode"`
+		Webhook            struct {
+			Listen    string `json:"listen"`
+			Path      string `json:"path"`
+			SecretEnv string `json:"secret_env"`
+			Secret    string `json:"-"`
+		} `json:"webhook"`
 	} `json:"telegram"`
 	Discovery struct {
 		NotifyThreshold int          `json:"notify_threshold"`
@@ -140,23 +186,28 @@ type Config struct {
 		CandidateFiles        []string `json:"candidate_files"`
 	} `json:"source_discovery"`
 	Candidate struct {
-		UserID                  string   `json:"user_id"`
-		TelegramUserID          string   `json:"telegram_user_id"`
-		ChatID                  string   `json:"chat_id"`
-		Enabled                 bool     `json:"enabled"`
-		AlertsEnabled           bool     `json:"alerts_enabled"`
-		Threshold               float64  `json:"threshold"`
-		AcceptedSeniorityLevels []string `json:"accepted_seniority_levels"`
-		Categories              []string `json:"categories"`
-		Titles                  []string `json:"titles"`
-		Skills                  []string `json:"skills"`
-		Languages               []string `json:"languages"`
-		Countries               []string `json:"countries"`
-		ExperienceYears         *float64 `json:"experience_years"`
-		Seniority               string   `json:"seniority"`
-		Locations               []string `json:"locations"`
-		RemotePolicies          []string `json:"remote_policies"`
-		EmploymentTypes         []string `json:"employment_types"`
+		UserID                  string              `json:"user_id"`
+		TelegramUserID          string              `json:"telegram_user_id"`
+		ChatID                  string              `json:"chat_id"`
+		Enabled                 bool                `json:"enabled"`
+		AlertsEnabled           bool                `json:"alerts_enabled"`
+		Threshold               float64             `json:"threshold"`
+		AcceptedSeniorityLevels []string            `json:"accepted_seniority_levels"`
+		Categories              []string            `json:"categories"`
+		Titles                  []string            `json:"titles"`
+		Skills                  []string            `json:"skills"`
+		Languages               []string            `json:"languages"`
+		Countries               []string            `json:"countries"`
+		ExperienceYears         *float64            `json:"experience_years"`
+		Seniority               string              `json:"seniority"`
+		Locations               []string            `json:"locations"`
+		RemotePolicies          []string            `json:"remote_policies"`
+		EmploymentTypes         []string            `json:"employment_types"`
+		AcceptsRelocation       bool                `json:"accepts_relocation"`
+		RemoteEligibility       []string            `json:"remote_eligibility"`
+		ExcludedCompanyIDs      []string            `json:"excluded_company_ids"`
+		ExcludedTitleKeywords   []string            `json:"excluded_title_keywords"`
+		SkillAliases            map[string][]string `json:"skill_aliases"`
 	} `json:"candidate"`
 	Log struct {
 		Level string `json:"level"`
@@ -173,6 +224,7 @@ type SourceSeed struct {
 func Default() Config {
 	var c Config
 	c.Storage.Driver = "memory"
+	c.Storage.DSNEnv = "JOBRADAR_POSTGRES_DSN"
 	c.Storage.ReadUnits, c.Storage.WriteUnits = 10, 15
 	c.AWS.MemoryMB, c.AWS.LogLineBytes = 256, 400
 	c.AWS.FreeTier = FreeTier{Interval: "6h", MaxPages: 10, PageSize: 100}
@@ -184,12 +236,18 @@ func Default() Config {
 	c.HTTP.MaxInFlight, c.HTTP.AuthRateLimit, c.HTTP.RetryAfterSeconds = 8, 5, 30
 	c.HTTP.ReadTimeoutSeconds, c.HTTP.WriteTimeoutSeconds = 10, 15
 	c.HTTP.IdleTimeoutSeconds, c.HTTP.ReadHeaderTimeoutSeconds = 60, 10
+	c.Metrics.Listen = "127.0.0.1:9090"
+	c.AI = AIConfig{Timeout: "10s", MaxPerTick: 5, MaxPerDay: 60, MinUnknown: 2, HighValueScore: 75, MinConfidence: 0.8}
 	c.Providers.Greenhouse = "https://boards-api.greenhouse.io"
 	c.Providers.Lever = "https://api.lever.co"
 	c.Providers.Ashby = "https://api.ashbyhq.com"
 	c.Telegram.APIBaseURL = "https://api.telegram.org"
 	c.Telegram.TokenEnv = "JOBRADAR_TELEGRAM_TOKEN"
 	c.Telegram.MaxMessagesPerTick = 10
+	c.Telegram.Mode = TelegramPolling
+	c.Telegram.Webhook.Listen = "127.0.0.1:8443"
+	c.Telegram.Webhook.Path = "/telegram/webhook"
+	c.Telegram.Webhook.SecretEnv = "JOBRADAR_TELEGRAM_WEBHOOK_SECRET"
 	c.Discovery.NotifyThreshold = 60
 	c.Discovery.MaxSources = 20
 	c.Discovery.SourceBudget = "2s"
@@ -213,11 +271,14 @@ func (c Config) Redacted() map[string]any {
 		"level":                  c.Log.Level,
 		"allow_private_networks": c.Providers.AllowPrivateNetworks,
 		"require_snapshot":       c.Governor.RequireSnapshot,
+		"telegram_mode":          c.Telegram.Mode,
+		"metrics_enabled":        c.Metrics.Enabled,
+		"ai_enabled":             c.AI.Enabled,
 	}
 }
 
 func (c Config) Policy() rg.Policy {
-	p := rg.Policy{RequireSnapshot: c.Governor.RequireSnapshot, ReservationTTL: c.Tick.LeaseTTL}
+	p := rg.Policy{RequireSnapshot: c.Governor.RequireSnapshot, ReservationTTL: c.Tick.LeaseTTL, MaxClockAdvance: c.maxClockAdvance()}
 	seen := make(map[string]bool, len(c.Governor.Limits))
 	for _, l := range c.Governor.Limits {
 		seen[l.Resource] = true
@@ -227,6 +288,17 @@ func (c Config) Policy() rg.Policy {
 		p.Limits = append(p.Limits, rg.Limit{Resource: "source_validation_requests", Period: "day", Class: "external_api", Limit: c.SourceDiscovery.MaxPerDay, CutoffBasisPoints: 9000})
 	}
 	return p
+}
+
+func (c Config) maxClockAdvance() time.Duration {
+	if c.Governor.MaxClockAdvance == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(c.Governor.MaxClockAdvance)
+	if err != nil || d < 0 {
+		return 0
+	}
+	return d
 }
 
 func (c Config) Validate() error {
@@ -251,6 +323,13 @@ func (c Config) Validate() error {
 				return err
 			}
 		}
+	case "postgres":
+		if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", c.Storage.DSNEnv); !ok {
+			return errors.New("invalid postgres DSN environment variable name")
+		}
+		if c.Storage.DSN == "" {
+			return errors.New("the postgres driver requires a DSN in " + c.Storage.DSNEnv)
+		}
 	default:
 		return errors.New("invalid storage driver")
 	}
@@ -268,6 +347,12 @@ func (c Config) Validate() error {
 	if err := c.validateHTTP(); err != nil {
 		return err
 	}
+	if err := c.validateMetrics(); err != nil {
+		return err
+	}
+	if err := c.validateAI(); err != nil {
+		return err
+	}
 	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby} {
 		if raw == "" {
 			continue
@@ -275,6 +360,9 @@ func (c Config) Validate() error {
 		if err := validateAPIBaseURL(raw, c.Providers.AllowPrivateNetworks); err != nil {
 			return err
 		}
+	}
+	if err := c.validateFeeds(); err != nil {
+		return err
 	}
 	if err := validateAPIBaseURL(c.Telegram.APIBaseURL, c.Providers.AllowPrivateNetworks); err != nil {
 		return err
@@ -304,12 +392,20 @@ func (c Config) Validate() error {
 	if c.Telegram.MaxMessagesPerTick <= 0 {
 		return errors.New("invalid per-tick message cap")
 	}
+	if err := c.validateWebhook(); err != nil {
+		return err
+	}
 	if err := c.validateCandidate(); err != nil {
 		return err
 	}
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(c.Log.Level)); err != nil {
 		return fmt.Errorf("log level: %w", err)
+	}
+	if c.Governor.MaxClockAdvance != "" {
+		if d, err := time.ParseDuration(c.Governor.MaxClockAdvance); err != nil || d < 0 {
+			return errors.New("invalid governor max clock advance")
+		}
 	}
 	for _, l := range c.Governor.Limits {
 		switch l.Class {
@@ -324,6 +420,35 @@ func (c Config) Validate() error {
 	return nil
 }
 
+func (c Config) validateWebhook() error {
+	hook := c.Telegram.Webhook
+	if _, port, err := net.SplitHostPort(hook.Listen); err != nil {
+		return fmt.Errorf("telegram webhook listen address: %w", err)
+	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("telegram webhook port: %w", err)
+	}
+	if ok, _ := regexp.MatchString(`^(/[A-Za-z0-9._~-]+)+$`, hook.Path); !ok || path.Clean(hook.Path) != hook.Path {
+		return errors.New("invalid telegram webhook path")
+	}
+	if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", hook.SecretEnv); !ok {
+		return errors.New("invalid webhook secret environment variable name")
+	}
+	switch c.Telegram.Mode {
+	case TelegramPolling:
+		return nil
+	case TelegramWebhook:
+		return c.CheckWebhookSecret()
+	}
+	return errors.New("invalid telegram mode")
+}
+
+func (c Config) CheckWebhookSecret() error {
+	if ok, _ := regexp.MatchString("^[A-Za-z0-9_-]{1,256}$", c.Telegram.Webhook.Secret); !ok {
+		return fmt.Errorf("%w: %s must hold 1 to 256 characters of A-Z a-z 0-9 _ -", ErrWebhookSecret, c.Telegram.Webhook.SecretEnv)
+	}
+	return nil
+}
+
 func validateAPIBaseURL(raw string, allowPrivate bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && (u.Scheme != "http" || !allowPrivate) {
@@ -332,6 +457,31 @@ func validateAPIBaseURL(raw string, allowPrivate bool) error {
 	ip := net.ParseIP(u.Hostname())
 	if !allowPrivate && (strings.EqualFold(u.Hostname(), "localhost") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate())) {
 		return errors.New("private API address disabled")
+	}
+	return nil
+}
+
+func (c Config) validateFeeds() error {
+	if len(c.Providers.Feeds) > 50 {
+		return errors.New("at most 50 feeds")
+	}
+	seen := make(map[string]bool, len(c.Providers.Feeds))
+	for token, feed := range c.Providers.Feeds {
+		if _, err := sources.NewID(sources.RSS, token); err != nil {
+			return fmt.Errorf("feed %q: %w", token, err)
+		}
+		key := strings.ToLower(token)
+		if seen[key] {
+			return fmt.Errorf("feed %q is registered twice", key)
+		}
+		seen[key] = true
+		u, err := url.Parse(feed)
+		if err != nil || u.Hostname() == "" || u.User != nil {
+			return fmt.Errorf("feed %q: invalid URL", token)
+		}
+		if u.Scheme != "https" && (u.Scheme != "http" || !c.Providers.AllowPrivateNetworks) {
+			return fmt.Errorf("feed %q: https required", token)
+		}
 	}
 	return nil
 }
@@ -365,6 +515,72 @@ func (c Config) validateHTTP() error {
 		}
 	}
 	return nil
+}
+
+func (c Config) validateMetrics() error {
+	if _, port, err := net.SplitHostPort(c.Metrics.Listen); err != nil {
+		return fmt.Errorf("metrics listen address: %w", err)
+	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("metrics port: %w", err)
+	}
+	return nil
+}
+
+func (c Config) validateAI() error {
+	a := c.AI
+	timeout, err := a.Every()
+	if err != nil {
+		return err
+	}
+	if timeout <= 0 {
+		return errors.New("invalid ai timeout")
+	}
+	if a.MaxPerTick < 0 || a.MaxPerDay < 0 {
+		return errors.New("invalid ai analysis caps")
+	}
+	if a.MinUnknown < 1 {
+		return errors.New("invalid ai ambiguity band")
+	}
+	if a.HighValueScore < 0 || a.HighValueScore > 100 {
+		return errors.New("invalid ai high value score")
+	}
+	if math.IsNaN(a.MinConfidence) || a.MinConfidence < 0 || a.MinConfidence > 1 {
+		return errors.New("invalid ai minimum confidence")
+	}
+	if !a.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(a.Model) == "" || strings.ContainsAny(a.Model, " \t\r\n") {
+		return errors.New("the AI stage requires a model name")
+	}
+	if err := validateAIBaseURL(a.BaseURL, a.AllowRemote); err != nil {
+		return err
+	}
+	for _, l := range c.Governor.Limits {
+		if l.Resource == "inference_operations" {
+			return nil
+		}
+	}
+	return errors.New("the AI stage requires a governor limit for inference_operations")
+}
+
+func validateAIBaseURL(raw string, allowRemote bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
+		return errors.New("invalid ai base URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("ai base URL scheme must be http or https")
+	}
+	if allowRemote {
+		return nil
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	if strings.EqualFold(host, "localhost") || ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
+		return nil
+	}
+	return errors.New("ai base URL must be loopback or private unless ai.allow_remote is true")
 }
 
 func validateEndpoint(raw string) error {
@@ -433,9 +649,16 @@ func (c Config) validateDiscovery() error {
 			return errors.New("invalid discovery user ID")
 		}
 	}
+	registered := make(map[string]bool, len(c.Providers.Feeds))
+	for token := range c.Providers.Feeds {
+		registered[strings.ToLower(token)] = true
+	}
 	for _, seed := range c.Discovery.Seeds {
 		if _, err := sources.NewID(sources.Provider(seed.Provider), seed.Token); err != nil {
 			return fmt.Errorf("seed source: %w", err)
+		}
+		if sources.Provider(seed.Provider) == sources.RSS && !registered[strings.ToLower(seed.Token)] {
+			return fmt.Errorf("seed source: rss token %q has no registered feed", seed.Token)
 		}
 		if seed.Priority == "" {
 			continue
@@ -489,6 +712,26 @@ func (c Config) validateCandidate() error {
 	if err != nil || id <= 0 {
 		return errors.New("invalid candidate Telegram user ID")
 	}
+	for _, v := range k.RemoteEligibility {
+		if strings.TrimSpace(v) == "" {
+			return errors.New("invalid remote eligibility")
+		}
+	}
+	for _, v := range k.ExcludedTitleKeywords {
+		if strings.TrimSpace(v) == "" {
+			return errors.New("invalid excluded title keyword")
+		}
+	}
+	for skill, aliases := range k.SkillAliases {
+		if strings.TrimSpace(skill) == "" {
+			return errors.New("invalid skill alias")
+		}
+		for _, alias := range aliases {
+			if strings.TrimSpace(alias) == "" {
+				return errors.New("invalid skill alias")
+			}
+		}
+	}
 	if err := c.CandidateProfile().Validate(); err != nil {
 		return fmt.Errorf("candidate profile: %w", err)
 	}
@@ -518,6 +761,7 @@ func (c Config) CandidateProfile() candidates.CandidateProfile {
 		{k.Skills, &profile.Skills},
 		{k.Languages, &profile.Languages},
 		{k.Countries, &profile.Countries},
+		{k.RemoteEligibility, &profile.RemoteEligibility},
 	} {
 		if field.values != nil {
 			*field.target = new(slices.Clone(field.values))
@@ -529,6 +773,13 @@ func (c Config) CandidateProfile() candidates.CandidateProfile {
 	if k.Seniority != "" {
 		profile.Seniority = new(k.Seniority)
 	}
+	if k.SkillAliases != nil {
+		aliases := make(map[string][]string, len(k.SkillAliases))
+		for skill, list := range k.SkillAliases {
+			aliases[skill] = slices.Clone(list)
+		}
+		profile.SkillAliases = aliases
+	}
 	return profile
 }
 
@@ -538,7 +789,8 @@ func (c Config) CandidatePreferences() candidates.UserPreferences {
 	if threshold == 0 {
 		threshold = float64(c.Discovery.NotifyThreshold)
 	}
-	prefs := candidates.UserPreferences{UserID: k.UserID, AlertsEnabled: k.AlertsEnabled, Threshold: threshold}
+	prefs := candidates.UserPreferences{UserID: k.UserID, AlertsEnabled: k.AlertsEnabled, Threshold: threshold,
+		AcceptsRelocation: k.AcceptsRelocation, ExcludedCompanyIDs: slices.Clone(k.ExcludedCompanyIDs), ExcludedTitleKeywords: slices.Clone(k.ExcludedTitleKeywords)}
 	for _, field := range []struct {
 		values []string
 		target **[]string
@@ -672,12 +924,16 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 	for key, dest := range map[string]*string{
 		"STORAGE_DRIVER": &c.Storage.Driver, "STORAGE_PATH": &c.Storage.Path, "HTTP_LISTEN": &c.HTTP.Listen,
 		"STORAGE_TABLE": &c.Storage.Table, "STORAGE_ENDPOINT": &c.Storage.Endpoint, "STORAGE_REGION": &c.Storage.Region,
+		"STORAGE_DSN_ENV": &c.Storage.DSNEnv, "GOVERNOR_MAX_CLOCK_ADVANCE": &c.Governor.MaxClockAdvance,
 		"AWS_REGION": &c.AWS.Region, "AWS_ENDPOINT": &c.AWS.Endpoint, "AWS_SCHEDULE_NAME": &c.AWS.ScheduleName,
 		"AWS_TELEGRAM_TOKEN_PARAM": &c.AWS.TelegramTokenParam,
 		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby,
 		"TELEGRAM_API_BASE_URL": &c.Telegram.APIBaseURL, "TELEGRAM_TOKEN_ENV": &c.Telegram.TokenEnv, "LOG_LEVEL": &c.Log.Level,
 		"HTTP_TOKEN_ENV": &c.HTTP.TokenEnv,
-		"TICK_INTERVAL":  &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
+		"TELEGRAM_MODE":  &c.Telegram.Mode, "TELEGRAM_WEBHOOK_LISTEN": &c.Telegram.Webhook.Listen,
+		"TELEGRAM_WEBHOOK_PATH": &c.Telegram.Webhook.Path, "TELEGRAM_WEBHOOK_SECRET_ENV": &c.Telegram.Webhook.SecretEnv,
+		"METRICS_LISTEN": &c.Metrics.Listen, "AI_BASE_URL": &c.AI.BaseURL, "AI_MODEL": &c.AI.Model, "AI_TIMEOUT": &c.AI.Timeout,
+		"TICK_INTERVAL": &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
 	} {
 		if v, ok := lookup(key); ok {
 			*dest = v
@@ -707,6 +963,14 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		"HTTP_WRITE_TIMEOUT_SECONDS":       &c.HTTP.WriteTimeoutSeconds,
 		"HTTP_IDLE_TIMEOUT_SECONDS":        &c.HTTP.IdleTimeoutSeconds,
 		"HTTP_READ_HEADER_TIMEOUT_SECONDS": &c.HTTP.ReadHeaderTimeoutSeconds,
+		"METRICS_ENABLED":                  &c.Metrics.Enabled,
+		"AI_ENABLED":                       &c.AI.Enabled,
+		"AI_ALLOW_REMOTE":                  &c.AI.AllowRemote,
+		"AI_MAX_PER_TICK":                  &c.AI.MaxPerTick,
+		"AI_MAX_PER_DAY":                   &c.AI.MaxPerDay,
+		"AI_MIN_UNKNOWN":                   &c.AI.MinUnknown,
+		"AI_HIGH_VALUE_SCORE":              &c.AI.HighValueScore,
+		"AI_MIN_CONFIDENCE":                &c.AI.MinConfidence,
 	} {
 		if v, ok := lookup(key); ok {
 			if err := decode([]byte(v), dest); err != nil {
@@ -722,7 +986,9 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		*dest = d
 	}
 	c.Telegram.Token = os.Getenv(c.Telegram.TokenEnv)
+	c.Telegram.Webhook.Secret = os.Getenv(c.Telegram.Webhook.SecretEnv)
 	c.HTTP.Token = os.Getenv(c.HTTP.TokenEnv)
+	c.Storage.DSN = os.Getenv(c.Storage.DSNEnv)
 	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}

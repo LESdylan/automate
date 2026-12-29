@@ -240,7 +240,7 @@ func TestNoStoreAccessDuringConstruction(t *testing.T) {
 		state: mem, sources: counting, jobs: counting, matches: mem, applications: mem,
 		outbox: mem, events: mem, ledger: memstore.New(),
 	}
-	r, err := newWithStorage(t.Context(), c, slog.New(slog.DiscardHandler), s)
+	r, err := newWithStorage(t.Context(), c, slog.New(slog.DiscardHandler), s, settings{})
 	if err != nil {
 		t.Fatal(err)
 	}

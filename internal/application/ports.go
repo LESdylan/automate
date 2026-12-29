@@ -45,6 +45,7 @@ type JobDelta struct {
 
 type JobStore interface {
 	ListMemberships(ctx context.Context, sourceID string, limit int, cursor string) (Page[sources.Membership], error)
+	ListJobMemberships(ctx context.Context, jobID string, limit int, cursor string) (Page[sources.Membership], error)
 	PutMembership(ctx context.Context, member sources.Membership, expected int64) error
 	GetJob(ctx context.Context, id string) (jobs.Job, error)
 	PutJob(ctx context.Context, job jobs.Job, expected int64) error
@@ -66,6 +67,7 @@ func MatchKey(m candidates.JobMatch) string {
 
 type MatchRecords interface {
 	GetMatch(ctx context.Context, userID, key string) (candidates.JobMatch, error)
+	GetMatchByJob(ctx context.Context, userID, jobID string) (candidates.JobMatch, error)
 	PutMatch(ctx context.Context, match candidates.JobMatch, expected int64) error
 }
 
@@ -97,6 +99,7 @@ type OutboxStore interface {
 	Deliver(ctx context.Context, due time.Time, id string, expected int64, at time.Time) error
 	Retry(ctx context.Context, due time.Time, id string, expected int64, next time.Time) error
 	MarkUncertain(ctx context.Context, due time.Time, id string, expected int64) error
+	Fail(ctx context.Context, due time.Time, id string, expected int64, at time.Time) error
 }
 
 type EventStore interface {

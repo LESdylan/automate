@@ -30,7 +30,7 @@ Accept only tokens matching `^[A-Za-z0-9_-]{1,64}$`. Compute `sourceID = lowerca
 | `firstObservedAt` | First persisted observation of this identity, immutable across edits. |
 | `lastObservedAt` | While active, derive from the source's last successful sync. Freeze the previous success when complete absence is observed. For a merged view take the latest confirmed member observation. |
 | `lastUpdatedAt` | Local time of the last material job change, independent of sync attempts. |
-| `notifiedAt` | Confirmed delivery for that user and notification only. Enqueue time and attempts cannot supply it. |
+| `notifiedAt` | Confirmed terminal delivery outcome for that user and notification only: delivered, or permanently failed. Enqueue time and attempts cannot supply it. |
 
 | Entity | Fields and types | Meaning |
 |---|---|---|
@@ -40,7 +40,7 @@ Accept only tokens matching `^[A-Za-z0-9_-]{1,64}$`. Compute `sourceID = lowerca
 | JobMatch | `userID ID, jobID ID, matchedAt time, jobHash hash, profileVersion int, preferencesVersion int, verdicts map[enum]Verdict, score number, rejected bool, explanation string, matchedSkills [string], missingSkills [string], intentID ID?, notification Notification?` | `Verdict{result enum, score number, evidence string?}` uses compatible, incompatible or unknown. Key by stable first match time for each job. |
 | UserFeedback | `userID ID, jobID ID, preference enum, changedAt time, actionID ID` | More like this or Less like this, independent of application status. |
 | Application | `userID ID, jobID ID, state enum, changedAt time, history [Transition]` | `Transition{from enum?, to enum, at time, actor ID, actionID ID}`. First transition has no predecessor. |
-| Notification | `id ID, userID ID, jobID ID, chatID ID, createdAt time, notifiedAt time?, status enum, expiresAt time` | Embedded delivery record in the match. Pending, delivered, uncertain or expired. Preserve a minimal deduplication marker after payload removal. |
+| Notification | `id ID, userID ID, jobID ID, chatID ID, createdAt time, notifiedAt time?, status enum, expiresAt time` | Embedded delivery record in the match. Pending, delivered, uncertain, failed or expired. A permanent failure deletes the outbox item and keeps the intent so the job is never enqueued again. Preserve a minimal deduplication marker after payload removal. |
 | NotificationOutbox | `id ID, userID ID, jobID ID, matchKey string, dueAt time, attempts int, dispatchState enum, payload string, expiresAt time` | Use a deterministic intent ID for the user and canonical vacancy. Retry the same intent. |
 | IntegrationEvent | `id ID, type enum, schema_version int, occurred_at time, correlation_id ID, user_id ID?, idempotency_key string, payload JSON` | User ID absent for system events. Sortable IDs and a separate consumer cursor support replay. |
 
@@ -64,6 +64,7 @@ Use one configured DynamoDB table (deployment name `jobradar`) with string parti
 | Source | `SRC` | `<sourceID>` |
 | Source membership | `SRC#<sourceID>` | `J#<externalID>` |
 | Job | `JOB#<jobID>` | `META` |
+| Job membership pointer | `JOB#<jobID>` | `M#<sourceID>#<externalID>` |
 | Dedup key | `DEDUP#<kind>#<hash>` | `<jobID>` |
 | Company | `CO#<companyID>` | `META` |
 | User, profile, preferences | `USER#<userID>` | `META`, `PROFILE`, `PREFS` |
@@ -92,16 +93,17 @@ Provision 10 RCU and 15 WCU. The [regional provisioned allowance](https://aws.am
 | Scheduler, source list, company list | Query pages, filter by due time or company in memory | `PK = SRC` in SK order | ΣR | — |
 | Registration and source controls | Get, create if absent or update by version | `SRC / sourceID` | R | W |
 | Changed sync start, completion, failure or daily tier change | Conditional update including cache and scheduling | `SRC / sourceID` | — | W, normally 1 |
-| Changed board | Query membership, put changed or closed members | `PK = SRC#sourceID`, prefix `J#` | ΣR | W per delta before transaction multiplier |
+| Changed board | Query membership, put changed or closed members with their job-partition pointer | `PK = SRC#sourceID`, prefix `J#`, plus `JOB#jobID / M#sourceID#externalID` | ΣR | T(2) per member write before dedup pointers |
+| Closing job | Query every member of one canonical job, owner and aliases, in any state | `PK = JOB#jobID`, prefix `M#` | ΣR | — |
 | Normalizer and job display | Get by derived ID, put if absent or changed | `JOB#jobID / META` | R per job | W per delta |
 | Deduplicator | Query exact buckets, insert or remove pointers | `PK = DEDUP#U#hash` or `DEDUP#K#hash`, SK job ID for mutation | ΣR per bucket plus R per target job | T(1) per standalone mutation |
 | Company administration and registration | Get or conditional put | `CO#companyID / META` from source or preferences | R | W on change |
 | Commands and matcher | Get or versioned update | `USER#userID` and exact `META`, `PROFILE` or `PREFS` | R per item | W for profile or preferences. T(1) for a user, T(2) on registration, T(3) to change Telegram identity |
-| Matcher, latest, top and stats | Query ordered matches, get or put exact match | `USER#userID`, prefix `MATCH#` or full SK | ΣR for pages, R for exact | T(2) on creation, W on update |
+| Matcher, latest, top and stats | Query ordered matches, get exact match by key or by job, put exact match | `USER#userID`, prefix `MATCH#`, full SK, or `JOB#jobID` pointer then full SK | ΣR for pages, R for exact, 2R by job | T(2) on creation, W on update |
 | Saved, applied, feedback and transition actions | Query prefix or get and conditional update exact item | `USER#userID`, `APP#` or `FB#` plus job ID | ΣR or R | W per change |
 | Notifier enqueue | Transactionally mark match and insert intent once | Exact match, absent `OUTBOX / dueAt#id` and `INTENT / id` | R per match and intent | T(3) |
-| Notifier drain | Query due range, claim before send, delete and mark delivered or move retry | `PK = OUTBOX`, SK through current time including ties, exact match from intent | ΣR plus R per checked item | T(1) per claim, T(2) per delivery, T(3) per move |
-| Match recovery | Reuse changed-board query, clear pending flag after durable effects | `PK = SRC#sourceID`, prefix `J#`, update by external ID and version | ΣR if reloaded | W per cleared member |
+| Notifier drain | Query due range, claim before send, delete and mark delivered or permanently failed, or move retry | `PK = OUTBOX`, SK through current time including ties, exact match from intent | ΣR plus R per checked item | T(1) per claim, T(2) per delivery or permanent failure, T(3) per move |
+| Match recovery | Reuse changed-board query, clear pending flag after durable effects | `PK = SRC#sourceID`, prefix `J#`, update by external ID and version with its pointer | ΣR if reloaded | T(2) per cleared member |
 | Integration producer and cap maintenance | Append once, increment count or evict oldest | `EVT / id`, `EVTKEY / idempotencyKey`, first SK in `EVT`, `SYS / STATE` | R plus oldest page if full | T(3) on append, T(5) with eviction |
 | Integration consumer | Query after cursor, acknowledge monotonically | `PK = EVT`, `SK > after`, `SYS / CURSOR#consumer` | ΣR plus R | W per advance |
 | Telegram poller | Read and advance after durable effects | `SYS / TG#OFFSET` by prior offset | R | W per advance |
@@ -111,9 +113,9 @@ Provision 10 RCU and 15 WCU. The [regional provisioned allowance](https://aws.am
 | Governor commit or settlement | Conditional transaction on open hold, periods and daily ledger | `RSV / id`, original `QUOTA` keys, `LEDGER#month / day` | R per checked item | T(3 + p) with usage, T(2 + p) on release |
 | Governor forecast and usage reports | Get the two UTC days covering the trailing 24 hours | `LEDGER#month / day` for each date | R per day | — |
 
-Derive the sortable event ID once from the original occurrence time and idempotency key. Retain both on retry. Read events consistently before advancing a cursor. No tick operation performs a table scan. Page `SRC` once for selection. Recheck authoritative state before dispatch. Query one membership partition per changed sync, following its pages. Compare content and fuzzy candidates within already loaded company evidence or bounded reads of that company's known source partitions. Never search all jobs. Carry the stable match key in actions and intents. When rematching, recover it from the candidate's ordered match pages if necessary. Bound ranking and statistics to the requested window, disclose partial results and return a cursor. For future users, prefilter by company, location and category before per-user matching and meter each user's work.
+Derive the sortable event ID once from the original occurrence time and idempotency key. Retain both on retry. Read events consistently before advancing a cursor. No tick operation performs a table scan. Page `SRC` once for selection. Recheck authoritative state before dispatch. Query one membership partition per changed sync, following its pages. Compare content and fuzzy candidates within already loaded company evidence or bounded reads of that company's known source partitions. Never search all jobs. Carry the stable match key in actions and intents. The `USER#userID / JOB#jobID` pointer stores that key, so rematching reads the pointer then the exact match: two key reads, never a match listing. Bound ranking and statistics to the requested window, disclose partial results and return a cursor. For future users, prefilter by company, location and category before per-user matching and meter each user's work.
 
-Combine membership, job and changed dedup pointers for one delta transaction. For one member, one job and two new pointers, estimate `T(1 + 1 + 2) = 8 WCU` before extra checks. Avoid charging the component rows twice. Page reservation recovery with a persisted `SYS` consumer cursor. Outstanding claims continue to block capacity until settled. Never treat a partial page sequence as proof of absence. Stop on exhausted read, write or time budget.
+The job membership pointer carries the membership fields and the same TTL, is written in the same transaction as every membership write, and is the only access path from a canonical job to its members. Combine membership, its pointer, job and changed dedup pointers for one delta transaction. For one member, its pointer, one job and two new dedup pointers, estimate `T(1 + 1 + 1 + 2) = 10 WCU` before extra checks. Avoid charging the component rows twice. Page reservation recovery with a persisted `SYS` consumer cursor. Outstanding claims continue to block capacity until settled. Never treat a partial page sequence as proof of absence. Stop on exhausted read, write or time budget.
 
 **Sizing.** Unverified assumption — at roughly 250 B per source, the study approximates eventual read units by `companies × 250 / 8000` for one board per company. The planning figures for 100, 500, 1,000 and 10,000 companies are about 3, 16, 31 and 312 RCU per tick. Use the rounded per-page formula for admission. Pace reads against 10 RCU/s. An unchanged sync updates one source for 1 WCU when it fits one unit. Target about 1 KB per job. Trim the permitted excerpt first to fit metadata and never exceed 1 KB of excerpt. Charge measured size even when required fields exceed the target. At 50 jobs per company and 1.3 KB per job including related data, `companies × 50 × 1.3 KB` gives roughly 6.5, 32, 65 and 650 MB. Add retained history and other records separately before comparing with the [25 GB regional allowance](https://aws.amazon.com/dynamodb/pricing/provisioned/).
 
@@ -124,7 +126,7 @@ The study's approximate governance baseline of 8 WCU per tick corresponds to `T(
 | Tables | Primary key in order | Additional index or access path |
 |---|---|---|
 | `sources` | `source_id` | `(company_id, source_id)`, read all sources in source order for scheduling |
-| `source_memberships` | `source_id, external_id` | `(job_id, source_id)` for aliases |
+| `source_memberships` | `source_id, external_id` | `(job_id, source_id)` for aliases and closing reads, ordered by `source_id, external_id` |
 | `jobs` | `job_id` | `(company_id, content_hash, job_id)`, `(expires_at, job_id)` |
 | `dedup_keys` | `kind, hash, job_id` | Primary prefix for both kinds |
 | `companies` | `company_id` | Primary key |

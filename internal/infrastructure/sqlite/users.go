@@ -289,6 +289,17 @@ func (s store) GetMatch(ctx context.Context, user, key string) (candidates.JobMa
 	return visibleMatch(v, s.db.now()), nil
 }
 
+func (s store) GetMatchByJob(ctx context.Context, user, job string) (candidates.JobMatch, error) {
+	v, err := scanMatch(s.db.handle.QueryRowContext(ctx, "SELECT "+matchColumns+" FROM job_matches WHERE user_id = ? AND job_id = ?", user, job))
+	if errors.Is(err, sql.ErrNoRows) {
+		return candidates.JobMatch{}, app.ErrNotFound
+	}
+	if err != nil {
+		return candidates.JobMatch{}, err
+	}
+	return visibleMatch(v, s.db.now()), nil
+}
+
 func (s store) PutMatch(ctx context.Context, v candidates.JobMatch, expected int64) error {
 	return s.db.write(ctx, func(tx *sql.Tx) error {
 		if err := s.db.writable(ctx, tx); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http/httptest"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/application/tick"
 	"github.com/univers42/jobRadar42/internal/config"
 	"github.com/univers42/jobRadar42/internal/domain/events"
+	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
 )
 
 func TestAdminNotice(t *testing.T) {
@@ -200,5 +202,65 @@ func TestServePurge(t *testing.T) {
 				t.Fatal(err, purges.Load(), ticks.Load())
 			}
 		})
+	}
+}
+
+func TestTickFetchesMockIntoSQLite(t *testing.T) {
+	srv := httptest.NewServer(mock.New())
+	defer srv.Close()
+	c := config.Default()
+	c.Storage.Driver = "sqlite"
+	c.Storage.Path = filepath.Join(t.TempDir(), "jobradar.db")
+	c.Providers.Greenhouse = srv.URL
+	c.Providers.Lever = srv.URL
+	c.Providers.Ashby = srv.URL
+	c.Providers.AllowPrivateNetworks = true
+	c.Discovery.Seeds = []config.SourceSeed{{Provider: "greenhouse", Token: "orbit", CompanyName: "Orbit Workshop", Priority: "high"}}
+	r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	report, err := r.Run(t.Context())
+	if err != nil || report.Outcome != "completed" {
+		t.Fatal(report, err)
+	}
+	page, err := r.jobs.ListMemberships(t.Context(), "greenhouse:orbit", 10, "")
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("mock board jobs not persisted: %+v %v", page.Items, err)
+	}
+	for _, member := range page.Items {
+		if _, err := r.jobs.GetJob(t.Context(), member.JobID); err != nil {
+			t.Fatalf("job %s not stored: %v", member.JobID, err)
+		}
+	}
+}
+
+func TestSeedingIdempotent(t *testing.T) {
+	c := config.Default()
+	c.Storage.Driver = "sqlite"
+	c.Storage.Path = filepath.Join(t.TempDir(), "jobradar.db")
+	c.Discovery.Seeds = []config.SourceSeed{{Provider: "lever", Token: "orbit", CompanyName: "Orbit Workshop", Priority: "high"}}
+	build := func() *Runtime {
+		t.Helper()
+		r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	first := build()
+	source, err := first.sources.GetSource(t.Context(), "lever:orbit")
+	if err != nil || source.Version != 1 {
+		t.Fatalf("seed: %+v %v", source, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second := build()
+	t.Cleanup(func() { _ = second.Close() })
+	again, err := second.sources.GetSource(t.Context(), "lever:orbit")
+	if err != nil || again.Version != 1 || again.CompanyID != source.CompanyID {
+		t.Fatalf("reseed changed source: %+v %v", again, err)
 	}
 }

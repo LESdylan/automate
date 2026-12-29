@@ -39,6 +39,26 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestStorage(t *testing.T) {
+	t.Setenv("JOBRADAR_CONFIG", "")
+	for _, tc := range []struct {
+		name, data string
+		ok         bool
+	}{
+		{"memory", `{"storage":{"driver":"memory"}}`, true},
+		{"sqlite", `{"storage":{"driver":"sqlite","path":"/data/jobradar.db"}}`, true},
+		{"sqlite without path", `{"storage":{"driver":"sqlite","path":""}}`, false},
+		{"dynamodb", `{"storage":{"driver":"dynamodb","path":"jobradar"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Load(t.Context(), file(t.Context(), t, tc.data))
+			if (err == nil) != tc.ok || tc.ok && c.Storage.Driver == "" {
+				t.Fatal(c, err)
+			}
+		})
+	}
+}
+
 func file(_ context.Context, t *testing.T, data string) string {
 	t.Helper()
 	p := t.TempDir() + "/config.json"

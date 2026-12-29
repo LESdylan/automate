@@ -37,7 +37,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "JSON file")
 	if flags.Parse(args) != nil || flags.NArg() == 0 {
-		logger.ErrorContext(ctx, "expected tick, serve, admin, mock or version")
+		logger.ErrorContext(ctx, "expected tick, serve, admin, mock, health or version")
 		return 2
 	}
 	command := flags.Arg(0)
@@ -80,11 +80,19 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 	}
 	level.Set(configured)
 	logger.DebugContext(ctx, "configuration", "config", c.Redacted())
-	r, err := runtime.New(c, logger)
+	if command == "health" {
+		if err := probe(ctx, c.HTTP.Listen); err != nil {
+			logger.ErrorContext(ctx, "health probe failed", "error", err)
+			return 1
+		}
+		return 0
+	}
+	r, err := runtime.New(ctx, c, logger)
 	if err != nil {
 		logger.ErrorContext(ctx, "runtime initialization failed")
 		return 1
 	}
+	defer func() { _ = r.Close() }()
 	switch command {
 	case "tick":
 		_, err = r.Run(ctx)
@@ -96,7 +104,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 		l, err = lc.Listen(ctx, "tcp", c.HTTP.Listen)
 		if err == nil {
 			if command == "mock" {
-				err = serve(ctx, l, mock.New(), nil, logger)
+				err = serve(ctx, l, mockHandler(r), nil, logger)
 			} else {
 				err = serve(ctx, l, health(r), r.Serve, logger)
 			}
@@ -143,7 +151,41 @@ func admin(ctx context.Context, r *runtime.Runtime, action, reason string, out i
 	return nil
 }
 
-func health(r *runtime.Runtime) http.Handler {
+func mockHandler(r *runtime.Runtime) http.Handler {
+	mux := health(r)
+	mux.Handle("/", mock.New())
+	return mux
+}
+
+func probe(ctx context.Context, listen string) error {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return fmt.Errorf("health address: %w", err)
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/readyz", nil)
+	if err != nil {
+		return fmt.Errorf("health request: %w", err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("health probe: %w", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("health status: %d", res.StatusCode)
+	}
+	return nil
+}
+
+func health(r *runtime.Runtime) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -11,17 +11,18 @@ type Skill struct {
 }
 
 type Language struct {
-	Seniority     []Terms  `json:"seniority"`
-	Employment    []Terms  `json:"employment"`
-	Relocation    []Terms  `json:"relocation"`
-	Remote        []Terms  `json:"remote"`
-	Experience    []string `json:"experience"`
-	ExperienceMin []string `json:"experienceMin"`
-	Proficiency   []string `json:"proficiency"`
-	Languages     []Terms  `json:"languages"`
-	Skills        []Skill  `json:"skills"`
-	Required      []string `json:"required"`
-	Preferred     []string `json:"preferred"`
+	Seniority      []Terms  `json:"seniority"`
+	SeniorityRoles []string `json:"seniorityRoles"`
+	Employment     []Terms  `json:"employment"`
+	Relocation     []Terms  `json:"relocation"`
+	Remote         []Terms  `json:"remote"`
+	Experience     []string `json:"experience"`
+	ExperienceMin  []string `json:"experienceMin"`
+	Proficiency    []string `json:"proficiency"`
+	Languages      []Terms  `json:"languages"`
+	Skills         []Skill  `json:"skills"`
+	Required       []string `json:"required"`
+	Preferred      []string `json:"preferred"`
 }
 
 type Lexicon struct {
@@ -233,6 +234,10 @@ func DefaultLexicon() Lexicon {
 			terms("intern", "practicas", "pasantia", "becario", "practicante"),
 		},
 	}
+	seniorityRoles := map[string][]string{
+		"en": {"account executive", "sales executive", "executive assistant", "executive recruiter", "executive search"},
+		"es": {"ejecutivo de cuentas", "ejecutivo de ventas", "asistente ejecutivo", "reclutador ejecutivo"},
+	}
 	employment := map[string][]Terms{
 		"en": {
 			terms("full_time", "full time", "full-time", "fulltime", "permanent"),
@@ -362,17 +367,18 @@ func DefaultLexicon() Lexicon {
 			}
 		}
 		langs[code] = Language{
-			Seniority:     seniority[code],
-			Employment:    employment[code],
-			Remote:        remote[code],
-			Relocation:    relocation[code],
-			Experience:    experience[code],
-			ExperienceMin: experienceMin[code],
-			Proficiency:   proficiency[code],
-			Languages:     spoken,
-			Skills:        skills,
-			Required:      required[code],
-			Preferred:     preferred[code],
+			Seniority:      seniority[code],
+			SeniorityRoles: seniorityRoles[code],
+			Employment:     employment[code],
+			Remote:         remote[code],
+			Relocation:     relocation[code],
+			Experience:     experience[code],
+			ExperienceMin:  experienceMin[code],
+			Proficiency:    proficiency[code],
+			Languages:      spoken,
+			Skills:         skills,
+			Required:       required[code],
+			Preferred:      preferred[code],
 		}
 	}
 	return Lexicon{Languages: langs}

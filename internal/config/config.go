@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -46,6 +47,27 @@ type UsageMapping struct {
 	Service   string `json:"service"`
 	UsageType string `json:"usage_type"`
 	Unit      string `json:"unit"`
+}
+
+type AIConfig struct {
+	Enabled        bool    `json:"enabled"`
+	BaseURL        string  `json:"base_url"`
+	Model          string  `json:"model"`
+	Timeout        string  `json:"timeout"`
+	MaxPerTick     int     `json:"max_per_tick"`
+	MaxPerDay      int     `json:"max_per_day"`
+	MinUnknown     int     `json:"min_unknown"`
+	HighValueScore int     `json:"high_value_score"`
+	MinConfidence  float64 `json:"min_confidence"`
+	AllowRemote    bool    `json:"allow_remote"`
+}
+
+func (a AIConfig) Every() (time.Duration, error) {
+	d, err := time.ParseDuration(a.Timeout)
+	if err != nil {
+		return 0, fmt.Errorf("ai timeout: %w", err)
+	}
+	return d, nil
 }
 
 type FreeTier struct {
@@ -108,6 +130,11 @@ type Config struct {
 		IdleTimeoutSeconds       int    `json:"idle_timeout_seconds"`
 		ReadHeaderTimeoutSeconds int    `json:"read_header_timeout_seconds"`
 	} `json:"http"`
+	Metrics struct {
+		Enabled bool   `json:"enabled"`
+		Listen  string `json:"listen"`
+	} `json:"metrics"`
+	AI        AIConfig `json:"ai"`
 	Providers struct {
 		Greenhouse           string `json:"greenhouse"`
 		Lever                string `json:"lever"`
@@ -174,6 +201,8 @@ func Default() Config {
 	c.HTTP.MaxInFlight, c.HTTP.AuthRateLimit, c.HTTP.RetryAfterSeconds = 8, 5, 30
 	c.HTTP.ReadTimeoutSeconds, c.HTTP.WriteTimeoutSeconds = 10, 15
 	c.HTTP.IdleTimeoutSeconds, c.HTTP.ReadHeaderTimeoutSeconds = 60, 10
+	c.Metrics.Listen = "127.0.0.1:9090"
+	c.AI = AIConfig{Timeout: "10s", MaxPerTick: 5, MaxPerDay: 60, MinUnknown: 2, HighValueScore: 75, MinConfidence: 0.8}
 	c.Providers.Greenhouse = "https://boards-api.greenhouse.io"
 	c.Providers.Lever = "https://api.lever.co"
 	c.Providers.Ashby = "https://api.ashbyhq.com"
@@ -199,6 +228,8 @@ func (c Config) Redacted() map[string]any {
 		"level":                  c.Log.Level,
 		"allow_private_networks": c.Providers.AllowPrivateNetworks,
 		"require_snapshot":       c.Governor.RequireSnapshot,
+		"metrics_enabled":        c.Metrics.Enabled,
+		"ai_enabled":             c.AI.Enabled,
 	}
 }
 
@@ -247,6 +278,12 @@ func (c Config) Validate() error {
 		return fmt.Errorf("http port: %w", err)
 	}
 	if err := c.validateHTTP(); err != nil {
+		return err
+	}
+	if err := c.validateMetrics(); err != nil {
+		return err
+	}
+	if err := c.validateAI(); err != nil {
 		return err
 	}
 	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby} {
@@ -335,6 +372,72 @@ func (c Config) validateHTTP() error {
 		}
 	}
 	return nil
+}
+
+func (c Config) validateMetrics() error {
+	if _, port, err := net.SplitHostPort(c.Metrics.Listen); err != nil {
+		return fmt.Errorf("metrics listen address: %w", err)
+	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("metrics port: %w", err)
+	}
+	return nil
+}
+
+func (c Config) validateAI() error {
+	a := c.AI
+	timeout, err := a.Every()
+	if err != nil {
+		return err
+	}
+	if timeout <= 0 {
+		return errors.New("invalid ai timeout")
+	}
+	if a.MaxPerTick < 0 || a.MaxPerDay < 0 {
+		return errors.New("invalid ai analysis caps")
+	}
+	if a.MinUnknown < 1 {
+		return errors.New("invalid ai ambiguity band")
+	}
+	if a.HighValueScore < 0 || a.HighValueScore > 100 {
+		return errors.New("invalid ai high value score")
+	}
+	if math.IsNaN(a.MinConfidence) || a.MinConfidence < 0 || a.MinConfidence > 1 {
+		return errors.New("invalid ai minimum confidence")
+	}
+	if !a.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(a.Model) == "" || strings.ContainsAny(a.Model, " \t\r\n") {
+		return errors.New("the AI stage requires a model name")
+	}
+	if err := validateAIBaseURL(a.BaseURL, a.AllowRemote); err != nil {
+		return err
+	}
+	for _, l := range c.Governor.Limits {
+		if l.Resource == "inference_operations" {
+			return nil
+		}
+	}
+	return errors.New("the AI stage requires a governor limit for inference_operations")
+}
+
+func validateAIBaseURL(raw string, allowRemote bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
+		return errors.New("invalid ai base URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("ai base URL scheme must be http or https")
+	}
+	if allowRemote {
+		return nil
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	if strings.EqualFold(host, "localhost") || ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
+		return nil
+	}
+	return errors.New("ai base URL must be loopback or private unless ai.allow_remote is true")
 }
 
 func validateEndpoint(raw string) error {
@@ -619,7 +722,8 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby,
 		"TELEGRAM_API_BASE_URL": &c.Telegram.APIBaseURL, "TELEGRAM_TOKEN_ENV": &c.Telegram.TokenEnv, "LOG_LEVEL": &c.Log.Level,
 		"HTTP_TOKEN_ENV": &c.HTTP.TokenEnv,
-		"TICK_INTERVAL":  &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
+		"METRICS_LISTEN": &c.Metrics.Listen, "AI_BASE_URL": &c.AI.BaseURL, "AI_MODEL": &c.AI.Model, "AI_TIMEOUT": &c.AI.Timeout,
+		"TICK_INTERVAL": &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
 	} {
 		if v, ok := lookup(key); ok {
 			*dest = v
@@ -647,6 +751,14 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		"HTTP_WRITE_TIMEOUT_SECONDS":       &c.HTTP.WriteTimeoutSeconds,
 		"HTTP_IDLE_TIMEOUT_SECONDS":        &c.HTTP.IdleTimeoutSeconds,
 		"HTTP_READ_HEADER_TIMEOUT_SECONDS": &c.HTTP.ReadHeaderTimeoutSeconds,
+		"METRICS_ENABLED":                  &c.Metrics.Enabled,
+		"AI_ENABLED":                       &c.AI.Enabled,
+		"AI_ALLOW_REMOTE":                  &c.AI.AllowRemote,
+		"AI_MAX_PER_TICK":                  &c.AI.MaxPerTick,
+		"AI_MAX_PER_DAY":                   &c.AI.MaxPerDay,
+		"AI_MIN_UNKNOWN":                   &c.AI.MinUnknown,
+		"AI_HIGH_VALUE_SCORE":              &c.AI.HighValueScore,
+		"AI_MIN_CONFIDENCE":                &c.AI.MinConfidence,
 	} {
 		if v, ok := lookup(key); ok {
 			if err := decode([]byte(v), dest); err != nil {

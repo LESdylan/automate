@@ -46,22 +46,21 @@ type Posting struct {
 }
 
 type FetchStats struct {
-	Requests, Retries, Pages, DownloadedBytes, OutboundBytes int64
-	Elapsed                                                  time.Duration
+	Requests, BytesIn, BytesOut int64
 }
 
-type FetchError interface {
-	error
-	Kind() string
-	CooldownUntil() (time.Time, bool)
-	Unwrap() error
+type FetchError struct {
+	Provider   string
+	Kind       Kind
+	RetryAfter time.Duration
+	Err        error
 }
 ```
 
-`Source` is the fetch projection of [JobSource](../architecture/domain-and-data.md). Validate the token against `^[A-Za-z0-9_-]{1,64}$` and check `ID = lowercase(provider + ":" + token)`. Preserve token spelling for the request. Resolve the host from approved configuration only. Nil means unknown. Keep raw compensation only during decoding. Wrap the cause with `%w` and expose the classification and optional host cooldown through the error chain.
+`Source` is the fetch projection of [JobSource](../architecture/domain-and-data.md). Validate the token against `^[A-Za-z0-9_-]{1,64}$` and check `ID = lowercase(provider + ":" + token)`. Preserve token spelling for the request. Resolve the host from approved configuration only. Nil means unknown. Keep raw compensation only during decoding. Wrap the cause with `%w`. All three adapters return the one shared error type `fetcherr.Error` from `internal/infrastructure/providers/fetcherr`; it holds the provider name, the kind, the host cooldown as a `RetryAfter` duration rather than a wall-clock instant, and the cause. `fetcherr.KindOf(err)` and `fetcherr.RetryAfter(err)` read them through the error chain. A blocked destination is reported as `forbidden`.
 
 1. Admit only HTTPS to the adapter's allowlist. Check every dial for private, loopback and link-local addresses. Revalidate each redirect, allowing at most three on the same host. Share eight concurrent request slots and a bucket per hostname with refill two requests/s and burst four.
-2. Charge each network attempt before dispatch against the tick reservation. Bound each request by the earlier of 10 s and the remaining context deadline. Reject bodies above 8 MB, including decoded content. Count requests, bytes and elapsed time on every exit.
+2. Charge each network attempt before dispatch against the tick reservation. Bound each request by the earlier of 10 s and the remaining context deadline. Reject bodies above 8 MB, including decoded content. Count requests, downloaded bytes and request bytes on every exit, including failures. `Requests` counts every attempt sent, retries included; `BytesIn` counts every body byte read, including the bodies of failed attempts and the part read before a size-limit failure; `BytesOut` is the request-line and header size estimated from the request as built, summed over all attempts. A request refused before dispatch reports zero for all three.
 3. Key validators by exact request including pagination. Send `If-None-Match` and `If-Modified-Since` only for supplied ETag and Last-Modified values. Compare body hashes when validators are absent. An unchanged page needs a prior complete baseline. For a changed paginated board, refetch any unchanged pages without validators if needed to assemble the full snapshot within budget.
 4. Return `notModified=true` only for a complete unchanged board. An empty successful changed list means complete absence. On any failure return no usable postings, the old cache, false, stats and an error. Publish the new cache only after durable synchronization. Pass measured usage to the governor even when synchronization fails.
 

@@ -47,6 +47,19 @@ func governorState(ctx context.Context, s session) (rg.State, error) {
 }
 
 func saveGovernor(ctx context.Context, s session, v rg.State) error {
+	if v.PrunePeriods() {
+		var raw sql.NullString
+		if err := s.QueryRowContext(ctx, "SELECT json_group_object(p.value, json('true')) FROM resource_reservations AS r, json_each(r.periods) AS p WHERE r.state = 'OPEN'").Scan(&raw); err != nil {
+			return fmt.Errorf("read open periods: %w", err)
+		}
+		var d decoder
+		var held map[string]bool
+		d.json(raw, &held)
+		if d.err != nil {
+			return d.err
+		}
+		maps.Copy(v.OpenedPeriods, held)
+	}
 	var e encoder
 	args := []any{string(v.Mode), v.Reason, milliseconds(v.MarginSince),
 		v.Pause.Paused, v.Pause.Manual, v.Pause.Reason, v.Pause.Actor, milliseconds(v.Pause.ChangedAt),
@@ -133,8 +146,6 @@ type ledgerEntry struct {
 	buckets rg.HourlyUsage
 }
 
-type ledgerDay struct{ month, day string }
-
 func ledgerRow(ctx context.Context, s session, day time.Time) (ledgerEntry, error) {
 	var entry ledgerEntry
 	var totals, buckets sql.NullString
@@ -168,6 +179,12 @@ func ledgerRow(ctx context.Context, s session, day time.Time) (ledgerEntry, erro
 	if entry.totals == nil {
 		entry.totals = rg.ResourceCost{}
 	}
+	if !buckets.Valid && len(entry.totals) > 0 {
+		entry.buckets = rg.HourlyUsage{}
+		if err := entry.buckets.Record(day.Add(24*time.Hour-time.Nanosecond), entry.totals); err != nil {
+			return ledgerEntry{}, fmt.Errorf("%w: compacted day: %w", rg.ErrUnreliable, err)
+		}
+	}
 	return entry, nil
 }
 
@@ -182,15 +199,15 @@ func saveLedger(ctx context.Context, s session, day time.Time, entry ledgerEntry
 		buckets = e.json(stamps)
 	}
 	args := []any{day.Format("2006-01"), day.Format("2006-01-02"), e.json(entry.totals), buckets,
-		day.AddDate(0, 13, 0).UnixMilli(), day.AddDate(0, 13, 0).UnixMilli()}
+		day.AddDate(0, 13, 0).UnixMilli(), day.Add(rg.HourlyRetention).UnixMilli()}
 	if e.err != nil {
 		return e.err
 	}
 	return written(exec(ctx, s, "INSERT INTO resource_usage_ledger (month, day, totals, buckets, expires_at, compact_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(month, day) DO UPDATE SET totals = excluded.totals, buckets = excluded.buckets, expires_at = excluded.expires_at, compact_at = excluded.compact_at", args...))
 }
 
-func (s store) LoadCounters(ctx context.Context, periods []string, now time.Time, start ...time.Time) (rg.Ledger, error) {
-	l, err := rg.NewLedger(now, start...)
+func (s store) LoadCounters(ctx context.Context, periods []string, now, start time.Time) (rg.Ledger, error) {
+	l, err := rg.NewLedger(now, start)
 	if err != nil {
 		return rg.Ledger{}, err
 	}
@@ -213,11 +230,6 @@ func (s store) LoadCounters(ctx context.Context, periods []string, now time.Time
 		if err != nil {
 			return rg.Ledger{}, err
 		}
-		if entry.buckets == nil && len(entry.totals) > 0 {
-			if err := l.AddBucket(day.Add(23*time.Hour), entry.totals); err != nil {
-				return rg.Ledger{}, err
-			}
-		}
 		for _, bucket := range entry.buckets {
 			if err := l.AddBucket(bucket.Last, bucket.Cost); err != nil {
 				return rg.Ledger{}, err
@@ -227,15 +239,15 @@ func (s store) LoadCounters(ctx context.Context, periods []string, now time.Time
 	return l, nil
 }
 
-const reservationColumns = "reservation_id, periods, reserved, actual, state, emergency, valid_until, started_at, settled_at"
+const reservationColumns = "reservation_id, periods, reserved, actual, state, emergency, valid_until, started_at, settled_at, start_blocked"
 
-const saveReservationSQL = "INSERT INTO resource_reservations (" + reservationColumns + ", expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(reservation_id) DO UPDATE SET periods = excluded.periods, reserved = excluded.reserved, actual = excluded.actual, state = excluded.state, emergency = excluded.emergency, valid_until = excluded.valid_until, started_at = excluded.started_at, settled_at = excluded.settled_at, expires_at = excluded.expires_at"
+const saveReservationSQL = "INSERT INTO resource_reservations (" + reservationColumns + ", expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(reservation_id) DO UPDATE SET periods = excluded.periods, reserved = excluded.reserved, actual = excluded.actual, state = excluded.state, emergency = excluded.emergency, valid_until = excluded.valid_until, started_at = excluded.started_at, settled_at = excluded.settled_at, start_blocked = excluded.start_blocked, expires_at = excluded.expires_at"
 
 func scanReservation(row scanner) (rg.Reservation, error) {
 	var r rg.Reservation
 	var periods, reserved, actual sql.NullString
 	var valid, started, settled sql.NullInt64
-	if err := row.Scan(&r.ID, &periods, &reserved, &actual, &r.State, &r.Emergency, &valid, &started, &settled); err != nil {
+	if err := row.Scan(&r.ID, &periods, &reserved, &actual, &r.State, &r.Emergency, &valid, &started, &settled, &r.StartBlocked); err != nil {
 		return rg.Reservation{}, err
 	}
 	var d decoder
@@ -264,7 +276,7 @@ func saveReservation(ctx context.Context, s session, r rg.Reservation) error {
 		expires = r.SettledAt.Add(7 * 24 * time.Hour).UnixMilli()
 	}
 	args := []any{r.ID, e.json(r.Periods), e.json(r.Reserved), e.json(r.Actual), r.State, r.Emergency,
-		milliseconds(r.ValidUntil), millisecondsPtr(r.StartedAt), millisecondsPtr(r.SettledAt), expires}
+		milliseconds(r.ValidUntil), millisecondsPtr(r.StartedAt), millisecondsPtr(r.SettledAt), r.StartBlocked, expires}
 	if e.err != nil {
 		return e.err
 	}
@@ -316,7 +328,7 @@ func (s store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim, 
 		if err := checkGovernor(current, state); err != nil {
 			return err
 		}
-		if r.ID == "" || r.State != rg.Open || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) != 0 ||
+		if r.ID == "" || r.State != rg.Open || r.StartBlocked || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) != 0 ||
 			len(r.Reserved) == 0 || r.ValidUntil.IsZero() || len(claims) != len(r.Periods) || len(claims) == 0 {
 			return rg.ErrInvalid
 		}
@@ -463,24 +475,8 @@ func (s store) ListExpired(ctx context.Context, now time.Time) ([]rg.Reservation
 		if _, err := exec(ctx, tx, "DELETE FROM resource_usage_ledger WHERE (month, day) IN (SELECT month, day FROM resource_usage_ledger WHERE expires_at <= ? ORDER BY expires_at, month, day LIMIT ?)", now.UnixMilli(), expiredBatch); err != nil {
 			return err
 		}
-		days, err := tx.QueryContext(ctx, "SELECT month, day FROM resource_usage_ledger WHERE compact_at <= ? AND buckets IS NOT NULL ORDER BY compact_at, month, day LIMIT ?", now.UnixMilli(), expiredBatch)
-		if err != nil {
-			return fmt.Errorf("list compactable ledger days: %w", err)
-		}
-		compacted, err := collect(days, func(row scanner) (ledgerDay, error) {
-			var v ledgerDay
-			err := row.Scan(&v.month, &v.day)
-			return v, err
-		}, func(v ledgerDay) string { return v.day })
-		if err != nil {
-			return err
-		}
-		for _, e := range compacted {
-			if _, err := exec(ctx, tx, "UPDATE resource_usage_ledger SET buckets = NULL WHERE month = ? AND day = ?", e.value.month, e.value.day); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err = exec(ctx, tx, "UPDATE resource_usage_ledger SET buckets = NULL WHERE (month, day) IN (SELECT month, day FROM resource_usage_ledger WHERE buckets IS NOT NULL AND compact_at <= ? ORDER BY compact_at, month, day LIMIT ?)", now.UnixMilli(), expiredBatch)
+		return err
 	})
 	return out, err
 }

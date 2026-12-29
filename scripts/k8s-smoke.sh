@@ -199,7 +199,9 @@ fi
 grown="$(wait_usage "$after")" || fail "usage did not grow past $after after recreation"
 step "usage before=$recorded after=$after grown=$grown, state survived on the PVC"
 
-step "3/5 NetworkPolicy enforcement"
+step "3/5 NetworkPolicy enforcement and the metrics port"
+helm upgrade "$release" "$chart" -n "$namespace" --reuse-values --set config.metrics.enabled=true --wait --timeout 3m || fail "helm upgrade with metrics failed"
+k rollout status "deployment/$release" --timeout=180s || fail "backend not ready with metrics enabled"
 k delete pod np-allowed np-denied --ignore-not-found --grace-period=1 >/dev/null 2>&1 || true
 k delete job np-egress --ignore-not-found --cascade=foreground >/dev/null 2>&1 || true
 create_probe_pod np-allowed "$access_key: $access_value"
@@ -252,6 +254,13 @@ probe_reaches np-denied "http://$release-mock:8081/healthz" ||
 if ! probe_blocked np-denied "http://$release:8080/readyz"; then
   fail "NetworkPolicy ingress is NOT enforced: an unlabelled pod reached the backend. The cluster CNI does not enforce NetworkPolicy (kind's kindnetd never does); scripts/k8s-up.sh installs Calico, so re-run it after scripts/k8s-down.sh"
 fi
+probe_reaches np-allowed "http://$release:9090/metrics" ||
+  fail "a pod carrying $access_key=$access_value cannot scrape the metrics port"
+scrape="$(k exec np-allowed -- wget -q -O - -T 5 "http://$release:9090/metrics")" || fail "the metrics scrape failed"
+[[ "$scrape" == *jobradar_operating_mode* ]] || fail "the metrics scrape has no jobradar_operating_mode family"
+if ! probe_blocked np-denied "http://$release:9090/metrics"; then
+  fail "an unlabelled pod reached the metrics port"
+fi
 probe_reaches "$egress_pod" "http://$release-mock:8081/healthz" ||
   fail "a backend-labelled pod cannot reach the mock, so its allowed egress is broken"
 if ! probe_blocked "$egress_pod" "http://$release:8080/readyz"; then
@@ -264,10 +273,10 @@ k delete job np-egress --wait=false --ignore-not-found >/dev/null
 wait_pod_gone np-allowed || true
 wait_pod_gone np-denied || true
 wait_pod_gone "$egress_pod" || true
-step "NetworkPolicy ingress and egress enforced"
+step "NetworkPolicy ingress and egress enforced, metrics reachable only with the access label"
 
 step "4/5 cronjob mode: a job completes and Forbid prevents overlap"
-helm upgrade "$release" "$chart" -n "$namespace" --reuse-values --set mode=cronjob --wait --timeout 3m || fail "helm upgrade to cronjob failed"
+helm upgrade "$release" "$chart" -n "$namespace" --reuse-values --set mode=cronjob --set config.metrics.enabled=false --wait --timeout 3m || fail "helm upgrade to cronjob failed"
 cp="$(k get cronjob "$release" -o jsonpath='{.spec.concurrencyPolicy}')"
 [ "$cp" = "Forbid" ] || fail "concurrencyPolicy is $cp, expected Forbid"
 bl="$(k get cronjob "$release" -o jsonpath='{.spec.jobTemplate.spec.backoffLimit}')"

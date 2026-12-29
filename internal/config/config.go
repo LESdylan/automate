@@ -93,7 +93,20 @@ type Config struct {
 		RequireSnapshot bool    `json:"require_snapshot"`
 	} `json:"governor"`
 	HTTP struct {
-		Listen string `json:"listen"`
+		Listen                   string `json:"listen"`
+		Enabled                  bool   `json:"enabled"`
+		TokenEnv                 string `json:"token_env"`
+		Token                    string `json:"-"`
+		MaxBodyBytes             int64  `json:"max_body_bytes"`
+		MaxQueryBytes            int    `json:"max_query_bytes"`
+		MaxHeaderBytes           int    `json:"max_header_bytes"`
+		MaxInFlight              int    `json:"max_in_flight"`
+		AuthRateLimit            int    `json:"auth_rate_limit"`
+		RetryAfterSeconds        int    `json:"retry_after_seconds"`
+		ReadTimeoutSeconds       int    `json:"read_timeout_seconds"`
+		WriteTimeoutSeconds      int    `json:"write_timeout_seconds"`
+		IdleTimeoutSeconds       int    `json:"idle_timeout_seconds"`
+		ReadHeaderTimeoutSeconds int    `json:"read_header_timeout_seconds"`
 	} `json:"http"`
 	Providers struct {
 		Greenhouse           string `json:"greenhouse"`
@@ -156,6 +169,11 @@ func Default() Config {
 	c.Tick.Interval, c.Tick.Deadline, c.Tick.LeaseTTL = time.Minute, 12*time.Second, time.Minute
 	c.Governor.Limits = []Limit{{"scheduler_invocations", "month", "billing", 14_000_000, 9000}}
 	c.HTTP.Listen = "127.0.0.1:8080"
+	c.HTTP.TokenEnv = "JOBRADAR_API_TOKEN"
+	c.HTTP.MaxBodyBytes, c.HTTP.MaxQueryBytes, c.HTTP.MaxHeaderBytes = 256*1024, 8*1024, 8*1024
+	c.HTTP.MaxInFlight, c.HTTP.AuthRateLimit, c.HTTP.RetryAfterSeconds = 8, 5, 30
+	c.HTTP.ReadTimeoutSeconds, c.HTTP.WriteTimeoutSeconds = 10, 15
+	c.HTTP.IdleTimeoutSeconds, c.HTTP.ReadHeaderTimeoutSeconds = 60, 10
 	c.Providers.Greenhouse = "https://boards-api.greenhouse.io"
 	c.Providers.Lever = "https://api.lever.co"
 	c.Providers.Ashby = "https://api.ashbyhq.com"
@@ -228,6 +246,9 @@ func (c Config) Validate() error {
 	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return fmt.Errorf("http port: %w", err)
 	}
+	if err := c.validateHTTP(); err != nil {
+		return err
+	}
 	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby} {
 		if raw == "" {
 			continue
@@ -281,6 +302,37 @@ func validateAPIBaseURL(raw string, allowPrivate bool) error {
 	ip := net.ParseIP(u.Hostname())
 	if !allowPrivate && (strings.EqualFold(u.Hostname(), "localhost") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate())) {
 		return errors.New("private API address disabled")
+	}
+	return nil
+}
+
+func (c Config) validateHTTP() error {
+	if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", c.HTTP.TokenEnv); !ok {
+		return errors.New("invalid API token environment variable name")
+	}
+	if c.HTTP.MaxBodyBytes <= 0 || c.HTTP.MaxQueryBytes <= 0 || c.HTTP.MaxHeaderBytes <= 0 {
+		return errors.New("invalid HTTP size limits")
+	}
+	if c.HTTP.MaxInFlight <= 0 || c.HTTP.AuthRateLimit <= 0 || c.HTTP.RetryAfterSeconds <= 0 {
+		return errors.New("invalid HTTP concurrency or rate limits")
+	}
+	if c.HTTP.ReadTimeoutSeconds <= 0 || c.HTTP.WriteTimeoutSeconds <= 0 || c.HTTP.IdleTimeoutSeconds <= 0 || c.HTTP.ReadHeaderTimeoutSeconds <= 0 {
+		return errors.New("invalid HTTP timeouts")
+	}
+	if !c.HTTP.Enabled {
+		return nil
+	}
+	if c.HTTP.Token == "" {
+		return errors.New("the automation API requires a token in " + c.HTTP.TokenEnv)
+	}
+	limits := make(map[string]bool, len(c.Governor.Limits))
+	for _, l := range c.Governor.Limits {
+		limits[l.Resource] = true
+	}
+	for _, resource := range []string{"http_requests", "dynamodb_read_units", "dynamodb_write_units"} {
+		if !limits[resource] {
+			return errors.New("the automation API requires a governor limit for " + resource)
+		}
 	}
 	return nil
 }
@@ -566,7 +618,8 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		"AWS_TELEGRAM_TOKEN_PARAM": &c.AWS.TelegramTokenParam,
 		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby,
 		"TELEGRAM_API_BASE_URL": &c.Telegram.APIBaseURL, "TELEGRAM_TOKEN_ENV": &c.Telegram.TokenEnv, "LOG_LEVEL": &c.Log.Level,
-		"TICK_INTERVAL": &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
+		"HTTP_TOKEN_ENV": &c.HTTP.TokenEnv,
+		"TICK_INTERVAL":  &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
 	} {
 		if v, ok := lookup(key); ok {
 			*dest = v
@@ -583,6 +636,17 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		"AWS_MEMORY_MB":                    &c.AWS.MemoryMB,
 		"AWS_LOG_LINE_BYTES":               &c.AWS.LogLineBytes,
 		"AWS_FREE_TIER":                    &c.AWS.FreeTier,
+		"HTTP_ENABLED":                     &c.HTTP.Enabled,
+		"HTTP_MAX_BODY_BYTES":              &c.HTTP.MaxBodyBytes,
+		"HTTP_MAX_QUERY_BYTES":             &c.HTTP.MaxQueryBytes,
+		"HTTP_MAX_HEADER_BYTES":            &c.HTTP.MaxHeaderBytes,
+		"HTTP_MAX_IN_FLIGHT":               &c.HTTP.MaxInFlight,
+		"HTTP_AUTH_RATE_LIMIT":             &c.HTTP.AuthRateLimit,
+		"HTTP_RETRY_AFTER_SECONDS":         &c.HTTP.RetryAfterSeconds,
+		"HTTP_READ_TIMEOUT_SECONDS":        &c.HTTP.ReadTimeoutSeconds,
+		"HTTP_WRITE_TIMEOUT_SECONDS":       &c.HTTP.WriteTimeoutSeconds,
+		"HTTP_IDLE_TIMEOUT_SECONDS":        &c.HTTP.IdleTimeoutSeconds,
+		"HTTP_READ_HEADER_TIMEOUT_SECONDS": &c.HTTP.ReadHeaderTimeoutSeconds,
 	} {
 		if v, ok := lookup(key); ok {
 			if err := decode([]byte(v), dest); err != nil {
@@ -598,6 +662,7 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		*dest = d
 	}
 	c.Telegram.Token = os.Getenv(c.Telegram.TokenEnv)
+	c.HTTP.Token = os.Getenv(c.HTTP.TokenEnv)
 	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}

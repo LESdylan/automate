@@ -61,6 +61,7 @@ jobs:
       - run: make docker-buildx
       - run: make smoke
       - run: make e2e
+      - run: make emulation-smoke
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: jobradar42:dev
@@ -138,7 +139,9 @@ jobs:
           path: .tools
           key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-tools.sh', 'go.sum') }}
       - run: make init
-      - run: scripts/test-dynamodb.sh
+      - run: make test-dynamodb
+      - run: make lambda-zip
+      - run: make cost-estimate
 
   postgres:
     needs: gate

@@ -31,6 +31,12 @@ type guardedClient struct {
 	t *testing.T
 }
 
+type unsweptTables struct{ *sdk.Client }
+
+func (unsweptTables) UpdateTimeToLive(context.Context, *sdk.UpdateTimeToLiveInput, ...func(*sdk.Options)) (*sdk.UpdateTimeToLiveOutput, error) {
+	return &sdk.UpdateTimeToLiveOutput{}, nil
+}
+
 func (g guardedClient) Scan(context.Context, *sdk.ScanInput, ...func(*sdk.Options)) (*sdk.ScanOutput, error) {
 	g.t.Error("unexpected Scan")
 	return nil, errors.New("scan forbidden")
@@ -84,7 +90,7 @@ func fresh(t *testing.T) *Store {
 	}
 	client := sdk.New(sdk.Options{Region: "us-east-1", BaseEndpoint: &endpoint, Credentials: credentials.NewStaticCredentialsProvider("dummy", "dummy", "")})
 	table := "radar" + rand.Text()
-	check(t, CreateTable(t.Context(), client, table, 10, 15), nil)
+	check(t, CreateTable(t.Context(), unsweptTables{client}, table, 10, 15), nil)
 	t.Cleanup(func() {
 		_, err := client.DeleteTable(context.WithoutCancel(t.Context()), &sdk.DeleteTableInput{TableName: &table})
 		if err != nil {

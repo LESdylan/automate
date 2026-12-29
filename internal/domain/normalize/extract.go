@@ -527,3 +527,17 @@ func country(text string) *string {
 	}
 	return nil
 }
+
+func relocationSupport(text string, langs map[string]Language) *bool {
+	var support *bool
+	for _, m := range findTerms(text, langs, func(l Language) []Terms { return l.Relocation }) {
+		start := strings.LastIndexAny(text[:m.pos], ".!?;") + 1
+		if m.value == "false" || negated(text[start:], m.pos-start, m.end-start) {
+			return new(false)
+		}
+		if m.value == "true" {
+			support = new(true)
+		}
+	}
+	return support
+}

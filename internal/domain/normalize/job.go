@@ -66,6 +66,10 @@ func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedA
 	sec := buildSections(text, langs)
 	j.Seniority = seniority(text, langs)
 	j.EmploymentType = employment(posting.EmploymentType, text, langs)
+	j.RelocationSupport = posting.RelocationSupport
+	if j.RelocationSupport == nil {
+		j.RelocationSupport = relocationSupport(text, langs)
+	}
 	j.RemotePolicy = remotePolicy(posting.Remote, posting.WorkplaceType, text, langs)
 	j.ExperienceMinYears, j.ExperienceMaxYears = experience(text, langs)
 	j.Languages = languages(text, langs, sec)

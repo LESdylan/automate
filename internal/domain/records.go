@@ -45,6 +45,23 @@ type ResourceQuota struct {
 	Version                                       int64
 }
 
+func ResourceUnit(name string) string {
+	switch name {
+	case "scheduler_invocations":
+		return "invocations"
+	case "http_requests", "lambda_requests":
+		return "requests"
+	case "dynamodb_read_units":
+		return "read_units"
+	case "dynamodb_write_units":
+		return "write_units"
+	case "lambda_gb_seconds":
+		return "gb_seconds"
+	default:
+		return "units"
+	}
+}
+
 type Cost map[string]int64
 type ResourceReservation struct {
 	ReservationID                   string

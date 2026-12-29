@@ -793,8 +793,15 @@ func (s *Step) matchJob(ctx context.Context, users []matchContext, job jobs.Job,
 		if !existed {
 			version = 1
 		}
+		intended := HasIntent(updated)
 		if notify && !silent && u.enabled && u.prefs.AlertsEnabled && updated.IntentID == nil {
 			if err := s.enqueue(ctx, u, job, updated, version, now); err != nil {
+				return false, err
+			}
+			intended = true
+		}
+		if !silent && (!existed || match.JobHash == job.ContentHash || ResultChanged(match, updated)) {
+			if err := s.appendMatched(ctx, updated, job.SourceID, intended, now); err != nil {
 				return false, err
 			}
 		}

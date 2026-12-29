@@ -2,6 +2,7 @@ package events
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -53,5 +54,20 @@ func TestWireFields(t *testing.T) {
 		if (fields["user_id"] == nil) != (user == nil) {
 			t.Errorf("user_id in %s", data)
 		}
+	}
+}
+
+func TestNewID(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
+	long := strings.Repeat("k", 400)
+	id := NewID(at, long)
+	if len(id) > 128 {
+		t.Fatalf("id length %d exceeds the contract limit", len(id))
+	}
+	if id != NewID(at, long) || id == NewID(at, long+"x") {
+		t.Fatal("id must be stable for a key and differ between keys")
+	}
+	if earlier := NewID(at.Add(-time.Second), long); earlier >= id {
+		t.Fatal("ids must sort by time")
 	}
 }

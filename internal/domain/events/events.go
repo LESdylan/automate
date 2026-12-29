@@ -1,6 +1,8 @@
 package events
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,4 +65,9 @@ func NewEnvelope(e Envelope) (Envelope, error) {
 	}
 	e.OccurredAt = e.OccurredAt.UTC()
 	return e, nil
+}
+
+func NewID(at time.Time, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return at.UTC().Format("20060102150405.000000000") + "#" + hex.EncodeToString(sum[:16])
 }

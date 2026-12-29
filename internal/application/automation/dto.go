@@ -315,14 +315,7 @@ type RunResult struct {
 }
 
 func clip(value string, limit int) string {
-	if len(value) <= limit {
-		return value
-	}
-	cut := limit
-	for cut > 0 && (value[cut]&0xC0) == 0x80 {
-		cut--
-	}
-	return value[:cut]
+	return events.Clip(value, limit)
 }
 
 func joinExplanation(lines []string) string {

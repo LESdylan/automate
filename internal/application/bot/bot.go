@@ -11,7 +11,9 @@ import (
 	"sync/atomic"
 
 	app "github.com/univers42/jobRadar42/internal/application"
+	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
 	"github.com/univers42/jobRadar42/internal/application/tick"
+	"github.com/univers42/jobRadar42/internal/domain/candidates"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
@@ -44,12 +46,14 @@ type Deps struct {
 	Governor     app.Governor
 	Usage        Usage
 	Control      Control
+	Discovery    *sourcediscovery.Service
 	Clock        app.Clock
 	Log          *slog.Logger
 }
 
 type Config struct {
 	AllowedUserIDs []int64
+	AdminUserIDs   []int64
 	UserIDs        []string
 	Hosts          map[sources.Provider]string
 	UpdateLimit    int
@@ -73,6 +77,7 @@ type Step struct {
 
 func New(deps Deps, cfg Config) *Step {
 	cfg.AllowedUserIDs = slices.Clone(cfg.AllowedUserIDs)
+	cfg.AdminUserIDs = slices.Clone(cfg.AdminUserIDs)
 	cfg.UserIDs = slices.Clone(cfg.UserIDs)
 	if cfg.UpdateLimit <= 0 {
 		cfg.UpdateLimit = defaultUpdateLimit
@@ -123,6 +128,8 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 	if err != nil {
 		return fmt.Errorf("poll telegram: %w", err)
 	}
+	var users []candidates.User
+	loaded := false
 	for _, update := range updates {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -130,8 +137,16 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 		s.updates.Add(1)
 		if !slices.Contains(s.cfg.AllowedUserIDs, update.UserID) {
 			s.unauthorized.Add(1)
-		} else if err := s.handle(ctx, run, update); err != nil {
-			return err
+		} else {
+			if !loaded {
+				if users, err = s.directory(ctx); err != nil {
+					return err
+				}
+				loaded = true
+			}
+			if err := s.handle(ctx, run, users, update); err != nil {
+				return err
+			}
 		}
 		following := update.ID + 1
 		if err := s.deps.State.AdvanceTelegramOffset(ctx, following, expected); err != nil {
@@ -142,16 +157,23 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 	return nil
 }
 
-func (s *Step) handle(ctx context.Context, run *tick.Run, update app.Update) error {
+func (s *Step) handle(ctx context.Context, run *tick.Run, users []candidates.User, update app.Update) error {
+	user, disabled := sender(users, update)
 	if update.Callback != "" || update.CallbackID != "" {
 		s.callbacks.Add(1)
-		return s.callback(ctx, update)
+		if disabled {
+			return s.acknowledge(ctx, update.CallbackID, accountDisabled)
+		}
+		return s.callback(ctx, user, update)
 	}
 	if strings.TrimSpace(update.Text) == "" {
 		return nil
 	}
 	s.commands.Add(1)
-	return s.command(ctx, run, update)
+	if disabled {
+		return s.reply(ctx, run, update.ChatID, accountDisabled)
+	}
+	return s.command(ctx, run, user, update)
 }
 
 func (s *Step) reply(ctx context.Context, run *tick.Run, chatID int64, text string) error {
@@ -160,23 +182,6 @@ func (s *Step) reply(ctx context.Context, run *tick.Run, chatID int64, text stri
 	}
 	run.Counters.Add(tick.Counters{Messages: 1})
 	return nil
-}
-
-func (s *Step) user(ctx context.Context, update app.Update) (string, error) {
-	identity := strconv.FormatInt(update.UserID, 10)
-	for _, id := range s.cfg.UserIDs {
-		user, err := s.deps.Matches.GetUser(ctx, id)
-		if errors.Is(err, app.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return "", fmt.Errorf("load user %s: %w", id, err)
-		}
-		if user.TelegramUserID == identity || user.ChatID != nil && *user.ChatID == identity {
-			return id, nil
-		}
-	}
-	return "", nil
 }
 
 func actorOf(update app.Update) string { return strconv.FormatInt(update.UserID, 10) }

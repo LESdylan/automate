@@ -2,6 +2,10 @@
 
 ## Repository structure
 
+The tree and the table below are the plan made before the code. The code differs: for example
+`internal/application/` also holds `bot`, `control`, `discovery`, `enrichment` and `sourcediscovery`,
+and there is no `infra/docker/`. Read the repository for the current layout.
+
 Refined from specification section 38 for two binaries. The four entry points proposed there (`server`, `worker`, `cli`, `lambda`) collapse into `cmd/jobradar` with subcommands and `cmd/lambda`, because there is one use case and one accounting path.
 
 ```text
@@ -93,14 +97,14 @@ jobradar42/
 | `internal/domain/event/` | Integration envelope and payload types |
 | `internal/application/` | Use cases; imports domain and `pkg/` only |
 | `internal/application/ports/` | Every port interface the infrastructure must implement |
-| `internal/application/tick/` | The single bounded `Tick` use case and its eleven steps |
+| `internal/application/tick/` | The single bounded `Tick` use case: lease, reservation, steps and commit |
 | `internal/application/scheduling/` | Due selection, tier recomputation, interval and jitter, per-host budget |
-| `internal/application/matching/` | Match orchestration over the domain rules and the AI port with its no-op adapter |
+| `internal/application/matching/` | Match orchestration over the domain rules; the optional [AI stage](ai-stage.md) is separate |
 | `internal/application/notify/` | Outbox drain, per-chat rate limit, message rendering, Telegram command handling |
 | `internal/application/integration/` | Event append, consumer cursors, the four inbound commands |
 | `internal/infrastructure/` | Port implementations; never imported by domain or application |
 | `internal/infrastructure/httpfetch/` | Shared client, SSRF guards, redirect and body caps, retries, breaker, token bucket |
-| `internal/infrastructure/providers/` | Greenhouse, Lever and Ashby adapters and normalization |
+| `internal/infrastructure/providers/` | Greenhouse, Lever, Ashby and RSS adapters and normalization |
 | `internal/infrastructure/dynamodb/` | Single-table adapter and the governor `Store` implementation |
 | `internal/infrastructure/sqlite/` | Mirrored schema, adapter and governor `Store` implementation |
 | `internal/infrastructure/telegram/` | `getUpdates`, `sendMessage`, offset handling, mocked endpoint for tests |
@@ -184,7 +188,7 @@ The 23 simulated failures are enumerated with their detection, behaviour, recove
 
 GitHub Actions. Standard GitHub-hosted runners are free in public repositories (https://docs.github.com/en/billing/concepts/product-billing/github-actions), which is the premise for running the full matrix on every pull request.
 
-Current state of the repository: `.github/workflows/ci.yml` implements stages 1 to 4 in a single `gate` job through `make gate`, plus the commit-trailer check on pull requests. Stages 5 to 15 are added by the later phases and are specified here.
+Current state of the repository: `.github/workflows/ci.yml` has the jobs `gate` (`make gate` and the commit-trailer check), `audit`, `container` (multi-arch build, smoke, end-to-end and profile smoke tests, image scan), `kubernetes`, `infra`, `contract`, `dynamodb` (DynamoDB tests, Lambda zip, cost estimate) and `postgres`. It has no plan or deploy job. The table below is the design; its job names and path filters differ from the workflow.
 
 | Stage | Job | Path filter | Caching | Human approval |
 |---|---|---|---|---|
@@ -241,7 +245,7 @@ Execution rules:
 | Permissions | `contents: read` by default; `id-token: write` only in `plan` and `deploy` |
 | Checkout credentials | `persist-credentials: false`, already in place |
 | Timeouts | An explicit `timeout-minutes` on every job; the existing gate uses 15 |
-| Action pinning | Every action reference is a full commit SHA. In use today: `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1` and `actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`. Any action added later is pinned the same way before it is merged |
+| Action pinning | Every action reference is a full commit SHA. In use today: `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1`, `actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9`, `docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069` and `aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25`. Any action added later is pinned the same way before it is merged |
 | Tool pinning | `scripts/bootstrap-tools.sh` downloads Go, golangci-lint, Terraform and kind at fixed versions and verifies each SHA-256; `jq` is added the same way for stage 10 |
 | Cloud identity | GitHub OIDC assumes the deployment role; no long-lived access key exists |
 | Pull-request safety | No AWS credentials, no production state, no apply; policy checks run against committed fixture plans |
@@ -274,7 +278,7 @@ No hosted observability service is provisioned. Every measure below is derived f
 
 | Measure | Derivation | Extra cost |
 |---|---|---|
-| Active sources | Count by state over the `SRC` partition already loaded in step 6 | None |
+| Active sources | Count by state over the `SRC` partition already loaded by the discovery step | None |
 | Source synchronization success rate | `successes / (successes + failures)` from counters in the `LEDGER#<yyyy-mm>/<day>` item written by the tick | None |
 | Source failures | Per-source `consecutive_failures` and breaker state in the source item; daily total in the ledger | None |
 | Jobs discovered per day | Ledger counter incremented in the same transaction as the job write | None |
@@ -287,7 +291,7 @@ No hosted observability service is provisioned. Every measure below is derived f
 | Lambda execution duration | Measured around the tick through the `Clock` port and emitted in the summary line | None |
 | Source request volume | Per-host and per-provider request and byte counters from the fetch statistics, accumulated in the ledger | None |
 | Resource quota utilization | `used / limit` and `claimed / cutoff` from the `QUOTA` period item the governor already reads | None |
-| Current operating mode | `SYS/STATE`, already read at step 1 | None |
+| Current operating mode | `SYS/STATE`, already read by the control step | None |
 | Estimated infrastructure cost | Consumed units multiplied by the official price pages; within an always-free allowance the estimate is zero | None |
 | n8n integration backlog | `event_sequence - consumer_cursor_sequence`, both stored counters | None |
 | Notification backlog | `outbox_depth` counter in `SYS/STATE`, updated in the same transaction as enqueue and delete | None |
@@ -308,7 +312,7 @@ Cost of the observability itself:
 
 Health summaries reach the candidate through Telegram: `/health` reports mode, last tick, lease holder and backlogs; `/stats` reports the daily counters; `/budget` reports per-resource `used`, `claimed`, `limit`, `cutoff` and the forecast. These reads reuse items the tick already touched, so monitoring cannot become an unbounded workload.
 
-Local Prometheus-compatible metrics are permitted by specification section 34 for container and Kubernetes deployments but are deferred by the binding decisions. If they are added later they stay local, add no hosted service, and are derived from the same counters.
+Local Prometheus-compatible [metrics](metrics.md) exist for `serve`, off by default. They add no hosted service. The Helm chart exposes them in `mode: server` only, to pods carrying the access label (see the [Kubernetes runbook](../runbooks/kubernetes.md)).
 
 **Open assumptions**
 

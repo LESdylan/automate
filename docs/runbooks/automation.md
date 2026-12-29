@@ -45,7 +45,7 @@ the JSON file is rejected. Without a resolved token, or without the governor lim
 validation fails and the process does not start.
 
 The size caps (256 KiB body, 8 KiB query, 8 KiB headers) are stated in the contract. The in-flight
-cap reuses the binding global fetch concurrency of 8 from [decisions](../../.fleet-ctx/decisions.md).
+cap reuses the global fetch concurrency of 8 (`defaultMaxConcurrency` in `internal/infrastructure/httpfetch`).
 The timeouts, the auth rate limit and `retry_after_seconds` are self-imposed operational bounds
 (see Open assumptions).
 
@@ -57,9 +57,9 @@ cost afterwards. The API therefore requires a monthly limit for each resource it
 | Resource | Limit | Formula | Source |
 |---|---|---|---|
 | `scheduler_invocations` | 14,000,000 | EventBridge Scheduler free invocations per month | https://aws.amazon.com/eventbridge/pricing/ |
-| `http_requests` | 3,214,080 | 4,320 requests/hour × 24 h × 31 days | [decisions](../../.fleet-ctx/decisions.md) tick capacity |
-| `dynamodb_read_units` | 26,784,000 | 10 RCU × 86,400 s × 31 days | [decisions](../../.fleet-ctx/decisions.md) fixed capacity |
-| `dynamodb_write_units` | 40,176,000 | 15 WCU × 86,400 s × 31 days | [decisions](../../.fleet-ctx/decisions.md) fixed capacity |
+| `http_requests` | 3,214,080 | 4,320 requests/hour × 24 h × 31 days | [ADR 0002](../adr/0002-one-bounded-tick-use-case-shared-by-every-runtime.md) tick capacity |
+| `dynamodb_read_units` | 26,784,000 | 10 RCU × 86,400 s × 31 days | [ADR 0003](../adr/0003-dynamodb-single-table-fixed-provisioned-capacity-no-secondary-index.md) fixed capacity |
+| `dynamodb_write_units` | 40,176,000 | 15 WCU × 86,400 s × 31 days | [ADR 0003](../adr/0003-dynamodb-single-table-fixed-provisioned-capacity-no-secondary-index.md) fixed capacity |
 
 `4,320 requests/hour = 72 requests/tick × 60 ticks/hour`, and `72 = 2 requests/s/host × 3 hosts × 12 s`.
 The read and write unit limits reuse the fixed provisioned capacity (10 RCU / 15 WCU); the unit
@@ -121,7 +121,7 @@ afterwards. The governor pauses the system on a reservation overrun (committed a
 reserved worst case), so the tick reserves the fetch client's token-bucket ceiling:
 `provider hosts × (burst 4 + ceil(2 requests/s × tick deadline))`. With the 12 s deadline and three
 ATS hosts this is `3 × (4 + 24) = 84`; the sustained ceiling behind the monthly limit is
-`2 × 3 × 12 = 72` requests/tick (see [decisions](../../.fleet-ctx/decisions.md)). The runtime sets the
+`2 × 3 × 12 = 72` requests/tick (see [ADR 0002](../adr/0002-one-bounded-tick-use-case-shared-by-every-runtime.md)). The runtime sets the
 fetch client's per-host rate and burst from the same constants it uses for this reservation, so the
 bound and the throttle cannot drift apart.
 
@@ -142,6 +142,18 @@ The outbox is bounded whether or not anyone consumes it: TTL 7 days, cap 10000 i
 at the cap. A cursor that points into dropped history returns 409 `cursor_gap` with
 `details.oldest_cursor`; the consumer resets to that cursor and rebuilds from current state.
 
+## Quota events
+
+The control step appends `quota.warning` when one resource reaches 50% of its limit and
+`quota.critical` when it reaches 70%, counting projected use and open reservations. Each is appended
+at most once per resource and period, also while paused. A failed append is logged as `quota events`,
+does not fail the tick and is retried on the next one. The store remembers a key for 7 days, so a
+process restarted later in the same month can report the same monthly level again. The key is the
+same each time, and workflow `05-budget-alert.json` alerts once per key. The memory of what was
+reported lives in the process: a long-running process stops after two refused appends per key, while
+a process that starts fresh on every tick (the `tick` command, a cold Lambda start) spends one
+refused conditional write per degraded resource on each such tick.
+
 ## Writes
 
 Every write requires an `Idempotency-Key` header (1–256 characters). A replay with the same key and
@@ -153,8 +165,19 @@ rejected, and all input is treated as untrusted.
 An ingested posting goes through the same `normalize.Job`, `dedup.Classify` and `matching.Evaluate`
 path as a fetched posting and is persisted with the same delta. The job record has no origin field,
 so the origin is carried by the integration event: `correlation_id` is prefixed `automation/` and
-the event idempotency key is derived from the job fact. A source candidate is stored disabled and
-`validation_result: pending`; it is never fetched synchronously and needs human approval to register.
+the event idempotency key is derived from the job fact. A source candidate is stored
+with `enabled: false`, state `pending` and `validation_result: pending`; it is never fetched
+synchronously. Resubmitting a known source returns its current state.
+
+| Source state | Meaning |
+|---|---|
+| `active`, `backoff`, `open`, `half_open`, `disabled` | Registered source; the state follows collection |
+| `pending` | Candidate waiting for validation |
+| `validated` | Candidate whose board answered; waits for an admin |
+| `rejected` | Candidate refused by validation or by an admin |
+
+When `source_discovery.enabled` is false, candidates stay `pending`: no step validates them. See
+[source discovery](../architecture/source-discovery.md).
 
 `submitEnrichment` applies job-scoped fields to an existing job and recomputes the match. The
 enrichment key is `(job_id, model, schema_version)`: a repeat with the same fields returns

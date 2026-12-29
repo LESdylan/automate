@@ -89,11 +89,30 @@ Apply the [shared fetch contract](README.md#provider-adapter-contracts). Use the
 
 Validators are sent only when the cache holds them. Without validators the body hash is stored and compared. The new cache holds one page keyed by the registered URL and the snapshot hash of the body. An empty feed is a complete empty snapshot, not a failure.
 
-Items skipped for missing identity are not counted in `FetchStats`: the port exposes only `Requests`, `BytesIn` and `BytesOut`. This is recorded in `.fleet-note.txt`.
+Items skipped for missing identity are not counted in `FetchStats`: the port exposes only `Requests`, `BytesIn` and `BytesOut`.
+
+## Runtime wiring
+
+The registry is configuration, not discovery. `providers.feeds` maps a board token to an absolute
+feed URL. Validation at load rejects a token outside `^[A-Za-z0-9_-]{1,64}$`, a scheme other than
+`https` (or `http` when `providers.allow_private_networks` is true), user info in the URL, an empty
+host, a duplicate token after lower-casing, and more than 50 feeds. A query string is kept as part
+of the registered URL.
+
+| Condition | Runtime behaviour |
+|---|---|
+| `providers.feeds` empty | The `rss` provider is not registered |
+| `providers.feeds` non-empty | The `rss` provider is registered and every feed host is added to the fetch client's allowed hosts |
+| A seed with provider `rss` whose token is not in the registry | Startup fails |
+
+The local mock serves `GET /feeds/{token}.xml` as an RSS 2.0 feed built from the same in-memory
+jobs as the other mock providers, with an `ETag` and `If-None-Match` support, so a development
+configuration can point the registry at the mock. Adding or removing a job through the mock control
+endpoints changes the feed.
 
 ## Open assumptions
 
-- Unverified assumption — the two format specifications cited above are not listed in `.fleet-ctx/facts.md`; the URLs were supplied by the task. The element names and date layouts are taken from those specifications, not from a verified fact sheet entry.
+- Unverified assumption — the element names and date layouts are taken from the two format specifications cited above and were not checked against a live feed.
 - Unverified assumption — per-feed rate limits, ETag and Last-Modified support, reuse and storage rights, completeness of the item list, discovery latency, reliability, data quality, cost and coverage. Verify per feed before activation.
 - Unverified assumption — `guid` stability and `isPermaLink` semantics. The adapter uses the `guid` text as the external ID and does not interpret `isPermaLink`.
 - Unverified assumption — whether a feed lists every open role. A feed that omits roles cannot be distinguished from a closed position, so expiry decisions need a verified complete list.

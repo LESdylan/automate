@@ -1,0 +1,28 @@
+mode: server
+config:
+  providers:
+    feeds:
+      example: https://example.com/jobs.rss
+  telegram:
+    allowed_user_ids:
+      - 1001
+    admin_user_ids:
+      - 1001
+  discovery:
+    notify_threshold: 60
+    max_sources: 20
+    source_budget: 2s
+    max_matches_per_user_per_tick: 0
+    user_ids: []
+    seeds:
+      - provider: rss
+        token: example
+        company_name: Example
+        priority: normal
+  source_discovery:
+    enabled: true
+    auto_activate: false
+    max_validations_per_tick: 1
+    max_intake_per_tick: 5
+    max_per_day: 20
+    max_pending: 200

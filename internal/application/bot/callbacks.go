@@ -13,25 +13,19 @@ import (
 
 const maxCallbackBytes = 64
 
-func (s *Step) callback(ctx context.Context, update app.Update) error {
+func (s *Step) callback(ctx context.Context, user string, update app.Update) error {
 	action, jobID, ok := parseCallback(update.Callback)
-	if !ok {
+	spec, known := callbackTable()[action]
+	if !ok || !known {
 		return s.acknowledge(ctx, update.CallbackID, "")
 	}
-	user, err := s.user(ctx, update)
-	if err != nil {
-		return err
+	if !s.permits(spec.role, update) {
+		return s.acknowledge(ctx, update.CallbackID, adminOnly)
 	}
 	if user == "" {
 		return s.acknowledge(ctx, update.CallbackID, noProfile)
 	}
-	var text string
-	switch action {
-	case "more", "less":
-		text, err = s.feedback(ctx, user, jobID, action, update)
-	default:
-		text, err = s.transition(ctx, user, jobID, action, update)
-	}
+	text, err := spec.run(s, ctx, user, jobID, action, update)
 	if err != nil {
 		return err
 	}
@@ -46,12 +40,7 @@ func parseCallback(data string) (string, string, bool) {
 	if !found || jobID == "" || strings.Contains(jobID, ":") {
 		return "", "", false
 	}
-	switch action {
-	case "save", "ignore", "applied", "more", "less":
-		return action, jobID, true
-	default:
-		return "", "", false
-	}
+	return action, jobID, true
 }
 
 func (s *Step) acknowledge(ctx context.Context, callbackID, text string) error {

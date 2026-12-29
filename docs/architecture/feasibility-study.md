@@ -32,6 +32,8 @@ Priorities incorporate the binding scope decisions. Section numbers refer to the
 | F10 | Package scheduled execution with Helm and exercise recovery on kind. | portfolio | §6–7, §41 |
 | F11 | Discover sources automatically, share collection across users and evaluate additional providers and AI scoring. | deferred | §2, §41 |
 
+Priorities record the study's scope. Parts of F11 are built since; see [Mandatory and optional components](#mandatory-and-optional-components).
+
 ## Non-functional requirements
 
 | ID | Requirement | Priority | Source section |
@@ -71,13 +73,15 @@ Use AWS for unattended operation and Compose for reproducible offline testing. B
 
 The work deadline is 15 − 3 = 12 seconds. Every trigger, including a manual run, goes through the same lease and governor.
 
+The table is the study's plan. The code runs the steps in this order: control, usage (AWS usage provider only) and Telegram, under an emergency reservation and before the lease. It then takes the lease, settles expired reservations, rechecks pause, reserves, and runs discovery, AI (optional), source discovery (optional), notify and heartbeat.
+
 | Order | Tick behavior |
 |---|---|
 | 1–4 | Check system state, acquire the lease conditionally, settle expired reservations as fully used and reserve the maximum tick cost. Recheck pause before reserving. |
-| 5 | Poll [Telegram](https://core.telegram.org/bots/api) with a persisted offset and an allowlist. Disable webhooks. While paused, allow only bounded recovery controls and emergency accounting. |
+| 5 | Poll [Telegram](https://core.telegram.org/bots/api) with a persisted offset and an allowlist. Polling is the default and requires that no webhook is set; [webhook mode](../runbooks/telegram.md#webhook-mode) is optional. While paused, allow only bounded recovery controls and emergency accounting. |
 | 6 | Query the source partition. Prefer high, medium, normal and low tiers in that order, then the most overdue boards. Base intervals are 5, 20, 60 and 240 minutes. |
 | 7–8 | Normalize changes, deduplicate by source ID and external ID, canonical URL, company/title/location and hash. Flag fuzzy matches for review. Persist deltas and score new or changed jobs. |
-| 9–11 | Drain the bounded notification outbox, append enabled integration events, commit measured usage, recompute mode and release the lease. |
+| 9–11 | Drain the bounded notification outbox, commit measured usage, recompute mode and release the lease. Enabled integration events are appended earlier, during discovery. |
 
 Construct HTTPS requests from an allowlisted provider and a validated board token. Use [Greenhouse](https://docs.greenhouse.io/job-board.html) list content, [Lever](https://github.com/lever/postings-api/blob/master/README.md) pagination capped locally at ten pages and [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) board data. Block private, loopback and link-local destinations at dial time. Limit each request to 10 seconds, 8 MB, three same-host redirects and two retries within the deadline. Respect `Retry-After`, use supplied cache validators and fall back to body hashes. Open a source breaker after five consecutive failures.
 
@@ -91,7 +95,8 @@ Use the higher of current and forecast utilization. At 50% double normal and low
 |---|---|
 | Mandatory MVP | Go core with JSON configuration, resource governor, scheduler, kill switch, SQLite and DynamoDB adapters, three board adapters, deterministic matching, AI port with no-op adapter, Telegram polling, outbox, application tracking, Compose with mocks, Terraform and AWS serverless deployment |
 | Optional portfolio after MVP | n8n Community Edition workflows and private integration, Helm on kind with resource limits and recovery tests |
-| Deferred | Automatic discovery, arbitrary URLs, SmartRecruiters, RSS, Workday, multi-user operation, AI inference, Ollama, PostgreSQL, Redis, Telegram webhooks, Prometheus and Fly.io |
+| Deferred and still not built | Arbitrary URLs, SmartRecruiters, Workday, Redis and Fly.io |
+| Deferred at study time, since built | [Source discovery](source-discovery.md), [RSS](../providers/rss.md), [multi-user operation](multi-user.md), [AI inference with Ollama](ai-stage.md), [PostgreSQL](../runbooks/local.md), [Telegram webhooks](../runbooks/telegram.md#webhook-mode) and [Prometheus metrics](metrics.md). All are optional |
 
 ## Implementation roadmap
 
@@ -140,7 +145,7 @@ Advance only after validating the preceding phase. The portfolio phases add no d
 | Polling contention or outages | Defer lower tiers and report overdue boards. Never infer publication time from first observation. |
 | Loss of a command during shutdown | Inspect offsets and state after recovery. [Telegram keeps updates for at most 24 hours](https://core.telegram.org/bots/api). |
 | Incomplete descriptions or uncertain duplicates | Expose missing evidence and flag fuzzy matches. Keep the application decision with the candidate. |
-| Growth beyond one user | Treat C and D as [capacity studies](cost-model.md#scenario-c). Validate fan-out, privacy and budgets before implementation. |
+| Growth beyond one user | [Multi-user operation](multi-user.md) is built. Treat C and D as [capacity studies](cost-model.md#scenario-c) and validate fan-out, privacy and budgets before running them. |
 
 **Open assumptions**
 

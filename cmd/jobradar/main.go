@@ -20,6 +20,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/infrastructure/httpapi"
 	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
 	"github.com/univers42/jobRadar42/internal/runtime"
+	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
 
 var version = "dev"
@@ -57,13 +58,35 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 		return 2
 	}
 	rest = flags.Args()
-	var action, reason string
+	var action, reason, actor, operation, target string
 	if command == "admin" && len(rest) > 0 {
 		action = rest[0]
 		if action == "pause" {
 			flags.StringVar(&reason, "reason", "", "pause reason")
 		}
-		if flags.Parse(rest[1:]) != nil || flags.NArg() != 0 {
+		rest = rest[1:]
+		if action == "telegram-webhook" {
+			if len(rest) == 0 {
+				return 2
+			}
+			operation, rest = rest[0], rest[1:]
+			switch operation {
+			case "set":
+				flags.StringVar(&target, "url", "", "public https URL")
+			case "delete", "info":
+			default:
+				return 2
+			}
+		}
+		if action == "reset-clock" {
+			flags.StringVar(&actor, "actor", "", "reset actor")
+			flags.StringVar(&reason, "reason", "", "reset reason")
+		}
+		if flags.Parse(rest) != nil || flags.NArg() != 0 {
+			return 2
+		}
+		if action == "reset-clock" && (strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "") {
+			logger.ErrorContext(ctx, "reset-clock requires -actor and -reason")
 			return 2
 		}
 	}
@@ -73,8 +96,8 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 	c, err := config.Load(ctx, *path)
 	if err != nil {
 		msg := "invalid configuration"
-		if strings.Contains(err.Error(), "not built in this binary") {
-			msg = "storage driver not built in this binary"
+		if errors.Is(err, config.ErrWebhookSecret) {
+			msg = err.Error()
 		}
 		logger.ErrorContext(ctx, msg)
 		return 1
@@ -106,9 +129,24 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 		}
 		return 0
 	}
-	r, err := runtime.New(ctx, c, logger)
+	if command == "admin" && action == "telegram-webhook" {
+		if err := telegramWebhook(ctx, c, operation, target, out); err != nil {
+			logger.ErrorContext(ctx, "telegram webhook command failed", "error", err)
+			return 1
+		}
+		return 0
+	}
+	opts := []runtime.Option{runtime.WithVersion(version)}
+	if command != "tick" {
+		opts = append(opts, runtime.AllowWebhook())
+	}
+	r, err := runtime.New(ctx, c, logger, opts...)
 	if err != nil {
-		logger.ErrorContext(ctx, "runtime initialization failed")
+		msg := "runtime initialization failed"
+		if errors.Is(err, runtime.ErrWebhookMode) {
+			msg = err.Error()
+		}
+		logger.ErrorContext(ctx, msg)
 		return 1
 	}
 	defer func() { _ = r.Close() }()
@@ -116,7 +154,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 	case "tick":
 		_, err = r.Run(ctx)
 	case "admin":
-		err = admin(ctx, r, action, reason, out)
+		err = admin(ctx, r, action, reason, actor, out)
 	case "serve", "mock":
 		var lc net.ListenConfig
 		var l net.Listener
@@ -136,7 +174,20 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 					h.Handle("/", api.Handler())
 					opts = append(opts, api.Apply)
 				}
-				err = serve(ctx, l, h, r.Serve, logger, opts...)
+				stopMetrics, metricsErr := startMetrics(ctx, c, r, logger)
+				if metricsErr != nil {
+					logger.ErrorContext(ctx, "metrics listener failed", "error", metricsErr)
+					return 1
+				}
+				schedule, listenErr := scheduler(ctx, r, c, logger)
+				if listenErr != nil {
+					stopMetrics()
+					_ = l.Close()
+					logger.ErrorContext(ctx, "telegram webhook initialization failed", "error", listenErr)
+					return 1
+				}
+				err = serve(ctx, l, h, schedule, logger, opts...)
+				stopMetrics()
 			}
 		}
 	default:
@@ -152,7 +203,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 	return 0
 }
 
-func admin(ctx context.Context, r *runtime.Runtime, action, reason string, out io.Writer) error {
+func admin(ctx context.Context, r *runtime.Runtime, action, reason, actor string, out io.Writer) error {
 	var result any
 	var err error
 	switch action {
@@ -163,6 +214,10 @@ func admin(ctx context.Context, r *runtime.Runtime, action, reason string, out i
 		err = r.Control.Pause(ctx, reason, "admin")
 	case "resume":
 		err = r.Control.Resume(ctx, "admin")
+	case "reset-clock":
+		if err = r.Governor.ResetClock(ctx, time.Now().UTC(), actor, reason); err == nil {
+			result, err = r.Control.Status(ctx)
+		}
 	case "status":
 	case "usage":
 		result, err = r.Governor.GetUsage(ctx)
@@ -173,6 +228,9 @@ func admin(ctx context.Context, r *runtime.Runtime, action, reason string, out i
 		result, err = r.Control.Status(ctx)
 	}
 	if err != nil {
+		if errors.Is(err, rg.ErrClock) {
+			_ = json.NewEncoder(out).Encode(map[string]any{"clock": "refused", "remedy": "admin reset-clock"})
+		}
 		return fmt.Errorf("admin: %w", err)
 	}
 	if err := json.NewEncoder(out).Encode(result); err != nil {

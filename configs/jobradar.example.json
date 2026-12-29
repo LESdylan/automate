@@ -5,28 +5,61 @@
     "limits": [
       {"resource": "scheduler_invocations", "period": "month", "class": "billing", "limit": 14000000, "cutoff_basis_points": 9000}
     ],
-    "require_snapshot": false
+    "require_snapshot": false,
+    "max_clock_advance": ""
   },
   "http": {"listen": "127.0.0.1:8080"},
+  "metrics": {"enabled": false, "listen": "127.0.0.1:9090"},
+  "ai": {
+    "enabled": false,
+    "base_url": "",
+    "model": "",
+    "timeout": "10s",
+    "max_per_tick": 5,
+    "max_per_day": 60,
+    "min_unknown": 2,
+    "high_value_score": 75,
+    "min_confidence": 0.8,
+    "allow_remote": false
+  },
   "providers": {
     "greenhouse": "https://boards-api.greenhouse.io",
     "lever": "https://api.lever.co",
     "ashby": "https://api.ashbyhq.com",
+    "feeds": {},
     "allow_private_networks": false
   },
   "telegram": {
     "api_base_url": "https://api.telegram.org",
     "token_env": "JOBRADAR_TELEGRAM_TOKEN",
     "allowed_user_ids": [],
+    "admin_user_ids": [],
     "chat_id": 0,
-    "max_messages_per_tick": 10
+    "max_messages_per_tick": 10,
+    "max_notifications_per_user_per_day": 20,
+    "mode": "polling",
+    "webhook": {
+      "listen": "127.0.0.1:8443",
+      "path": "/telegram/webhook",
+      "secret_env": "JOBRADAR_TELEGRAM_WEBHOOK_SECRET"
+    }
   },
   "discovery": {
     "notify_threshold": 60,
     "max_sources": 20,
     "source_budget": "2s",
+    "max_matches_per_user_per_tick": 200,
     "user_ids": [],
     "seeds": []
+  },
+  "source_discovery": {
+    "enabled": false,
+    "auto_activate": false,
+    "max_validations_per_tick": 1,
+    "max_intake_per_tick": 5,
+    "max_per_day": 20,
+    "max_pending": 200,
+    "candidate_files": []
   },
   "candidate": {
     "user_id": "",
@@ -45,7 +78,13 @@
     "countries": null,
     "locations": null,
     "remote_policies": null,
-    "employment_types": null
+    "employment_types": null,
+    "accepts_relocation": false,
+    "remote_eligibility": null,
+    "excluded_company_ids": null,
+    "excluded_title_keywords": null,
+    "skill_aliases": null
   },
+  "users": [],
   "log": {"level": "info"}
 }

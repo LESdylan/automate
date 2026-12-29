@@ -371,12 +371,12 @@ func TestSourceCandidatesPending(t *testing.T) {
 	ctx := t.Context()
 	req := automation.SourceCandidatesRequest{Candidates: []automation.SourceCandidate{{Provider: "lever", Token: "newboard", CompanyName: "New Board"}}}
 	first, err := f.service.ProposeSourceCandidates(ctx, "cand-1", req)
-	if err != nil || len(first.Candidates) != 1 || first.Candidates[0].ValidationResult != "pending" || first.Candidates[0].State != "disabled" {
+	if err != nil || len(first.Candidates) != 1 || first.Candidates[0].ValidationResult != "pending" || first.Candidates[0].State != "pending" {
 		t.Fatalf("candidates: %+v %v", first, err)
 	}
 	src, err := f.store.GetSource(ctx, "lever:newboard")
-	if err != nil || src.Enabled || src.State != sources.Disabled {
-		t.Fatalf("candidate must stay disabled: %+v %v", src, err)
+	if err != nil || src.Enabled || src.State != sources.Pending {
+		t.Fatalf("candidate must stay pending and disabled: %+v %v", src, err)
 	}
 	replay, err := f.service.ProposeSourceCandidates(ctx, "cand-1", req)
 	if err != nil || !reflect.DeepEqual(replay, first) {

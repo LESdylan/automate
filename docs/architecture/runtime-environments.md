@@ -4,9 +4,9 @@ The core business logic is shared; only the entry point, the scheduling authorit
 
 | Aspect | AWS serverless | Docker Compose | Kubernetes |
 |---|---|---|---|
-| Entry point | `cmd/lambda`, zip artifact with the binary named `bootstrap` on `provided.al2023`, arm64, 256 MB | `cmd/jobradar serve`, or `cmd/jobradar tick` for a single run | `cmd/jobradar tick` in a CronJob when `mode` is `cron`, `cmd/jobradar serve` in a Deployment when `mode` is `server` |
+| Entry point | `cmd/lambda`, zip artifact with the binary named `bootstrap` on `provided.al2023`, arm64, 256 MB | `cmd/jobradar serve`, or `cmd/jobradar tick` for a single run | `cmd/jobradar tick` in a CronJob when `mode` is `cronjob`, `cmd/jobradar serve` in a Deployment when `mode` is `server` |
 | Scheduler | EventBridge Scheduler `rate(1 minute)`, retry policy 0 attempts, event age 60 s; 60 x 24 x 31 = 44,640 invocations per 31-day month against 14,000,000 free invocations ([EventBridge pricing](https://aws.amazon.com/eventbridge/pricing/)) | Internal ticker inside `serve`; one process owns the schedule | CronJob `* * * * *` with `concurrencyPolicy: Forbid`, or the internal ticker in server mode; never both |
-| Persistence | DynamoDB single table `jobradar`, provisioned 10 RCU and 15 WCU, no autoscaling, no streams, no PITR, no secondary index; headroom 25 - 10 = 15 RCU and 25 - 15 = 10 WCU of the regional allowance ([DynamoDB provisioned pricing](https://aws.amazon.com/dynamodb/pricing/provisioned/)) | SQLite file on a named volume, mirroring the same single-table layout; DynamoDB Local under the `aws-emulation` profile | SQLite on a PersistentVolumeClaim, single writer, one replica |
+| Persistence | DynamoDB single table `jobradar`, provisioned 10 RCU and 15 WCU, no autoscaling, no streams, no PITR, no secondary index; headroom 25 - 10 = 15 RCU and 25 - 15 = 10 WCU of the regional allowance ([DynamoDB provisioned pricing](https://aws.amazon.com/dynamodb/pricing/provisioned/)) | SQLite file on a named volume, mirroring the same single-table layout; DynamoDB Local under the `aws-emulation` profile; PostgreSQL under the `extended` profile | SQLite on a PersistentVolumeClaim, single writer, one replica |
 | Secrets | SSM Parameter Store SecureString, created outside Terraform; standard parameters and standard-throughput calls carry no additional charge ([SSM pricing](https://aws.amazon.com/systems-manager/pricing/)) | Local environment file that is never committed; no AWS account and no cloud secret store | Secret references consumed by the pod; the Secret objects are created outside the chart |
 | Resource limits | 256 MB memory, 15 s timeout, tick deadline 15 s - 3 s = 12 s; worst case 15 s x 0.25 GB = 3.75 GB-s per tick and 44,640 x 3.75 = 167,400 GB-s per month against 400,000 GB-s ([Lambda pricing](https://aws.amazon.com/lambda/pricing/)); reserved concurrency 1 when the account quota allows ([reserved concurrency](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html)) | Requests 50m CPU and 64Mi, limits 500m CPU and 256Mi, one replica | The same requests and limits, plus a ResourceQuota and a LimitRange; one replica, no autoscaling |
 | What is not required | Kubernetes, n8n, a container registry, a load balancer, a NAT gateway, an Elastic IP, RDS | An AWS account, Kubernetes, a public network interface | AWS, EKS, any paid managed cluster, a public LoadBalancer, paid ingress, paid storage classes |
@@ -17,23 +17,27 @@ The AWS column targets the always-free allowances, not a guarantee of zero charg
 
 Compose starts only the profiles that are explicitly selected, and every published port binds to `127.0.0.1` unless the operator configures another interface.
 
-| Profile | Services | Volumes | Bound interface | Default |
-|---|---|---|---|---|
-| `core` | `jobradar` running `serve` with the SQLite adapter | `jobradar-data` holding the SQLite file and the write-ahead log | `127.0.0.1` only | Started |
-| `aws-emulation` | `dynamodb-local`, plus `jobradar` configured with the DynamoDB adapter and the local endpoint | `dynamodb-data` for the local table files | `127.0.0.1` only | Off |
-| `automation` | `n8n` with the editor reachable only from the host | `n8n-data` for credentials, workflows and the internal database | `127.0.0.1` only | Off |
-| `development` | `mock-providers` and `mock-telegram`, both served by `cmd/jobradar mock` | None | `127.0.0.1` only | Off |
+| Profile | Services | Volumes |
+|---|---|---|
+| `core` | `jobradar` | `jobradar-data` |
+| `development` | `mock`, `jobradar-dev` | `jobradar-dev-data` |
+| `aws-emulation` | `dynamodb-local`, `jobradar-aws-init`, `mock-aws`, `jobradar-aws` | None; DynamoDB Local runs in memory |
+| `automation` | `jobradar-automation`, `mock-automation`, `n8n` | `jobradar-automation-data`, `n8n-data` |
+| `ai` | `ollama`, `jobradar-ai` | `ollama-models`, `jobradar-ai-data` |
+| `ai-test` | `mock-ai`, `jobradar-ai-test` | `jobradar-ai-test-data` |
+| `extended` | `postgres`, `mock-extended`, `jobradar-extended` | `jobradar-postgres-data` |
 
-The `aws-emulation` profile replaces the persistence adapter, it does not add a second scheduler: the backend still runs once and still takes the lease. The `ai` profile (Ollama) and the `extended` profile (PostgreSQL, Redis) are deferred until their adapters exist; they are documented, not shipped, and no service for them is defined.
+No profile starts by default; each is selected explicitly. Commands for each are in the [local runbook](../runbooks/local.md#compose-profiles). Redis is not built.
 
-| Service | CPU request | CPU limit | Memory request | Memory limit |
-|---|---|---|---|---|
-| `jobradar` in every profile | 50m | 500m | 64Mi | 256Mi |
-| `dynamodb-local` | Not fixed by `decisions.md`, see Open assumptions | Not fixed by `decisions.md` | Not fixed by `decisions.md` | Not fixed by `decisions.md` |
-| `n8n` | Not fixed by `decisions.md`, see Open assumptions | Not fixed by `decisions.md` | Not fixed by `decisions.md` | Not fixed by `decisions.md` |
-| `mock-providers`, `mock-telegram` | Not fixed by `decisions.md`, see Open assumptions | Not fixed by `decisions.md` | Not fixed by `decisions.md` | Not fixed by `decisions.md` |
+The `aws-emulation` and `extended` profiles replace the persistence adapter; they do not add a second scheduler.
 
-Every service declares explicit limits before it is enabled; the values that `decisions.md` fixes are the container equivalent of capacity scenarios A and B, one replica.
+| Service | CPU limit | Memory limit | Memory reservation |
+|---|---|---|---|
+| `jobradar` and the services built from it, mocks included | 0.50 | 256 MiB | 64 MiB |
+| `n8n` | 1.00 | 1 GiB | 256 MiB |
+| `ollama` | 2.00 | 4 GiB | 1 GiB |
+| `postgres` | 1.00 | 512 MiB | 128 MiB |
+| `dynamodb-local` | None set | None set | None set |
 
 | Image property | Value |
 |---|---|
@@ -57,12 +61,12 @@ The Helm chart installs one namespace with either a CronJob or a Deployment, sel
 | Namespace | Isolates the release and its quota | One namespace per release |
 | ServiceAccount | Identity for the pods | Minimal RBAC, no cluster-wide permissions, no cloud credentials |
 | ConfigMap | Holds the JSON configuration | Lexicons, tiers, weights, host allowlist; no secret material |
-| Secret references | Bot token, bearer token, optional database parameters | Referenced by name, created outside the chart, never templated from values |
-| CronJob (`mode: cron`) | Runs `cmd/jobradar tick` once per minute | Settings in the table below |
+| Secret references | Telegram bot token, the PostgreSQL DSN with `driver: postgres`, and the n8n key when n8n is enabled | Referenced by name, created outside the chart, never templated from values |
+| CronJob (`mode: cronjob`) | Runs `cmd/jobradar tick` once per minute | Settings in the table below |
 | Deployment (`mode: server`) | Runs `cmd/jobradar serve` with the internal ticker | One replica, strategy `Recreate`, readiness and liveness probes on the local HTTP endpoint |
-| Service | Stable in-cluster address for the API | ClusterIP only, no LoadBalancer and no Ingress |
-| PersistentVolumeClaim | Holds the SQLite file | ReadWriteOnce, default storage class, mounted by the single writer |
-| NetworkPolicy | Restricts traffic | Egress limited to the provider hosts, Telegram and the DNS resolver; ingress limited to the namespace |
+| Service | Stable in-cluster address for the API, and for metrics when enabled | ClusterIP only, no LoadBalancer and no Ingress |
+| PersistentVolumeClaim | Holds the SQLite file | ReadWriteOnce, default storage class, mounted by the single writer; not created with `driver: postgres` |
+| NetworkPolicy | Restricts traffic | Egress to DNS, to any IPv4 address on TCP 443 when `httpsEgress` is on, to the mock, and to the configured PostgreSQL and AI peers when those options are on; ingress to the service port, and to the metrics port when enabled, from pods labelled `jobradar42/access=allowed` |
 | ResourceQuota | Caps namespace totals | Requests and limits for CPU and memory, object counts, one replica |
 | LimitRange | Supplies defaults | Default requests and limits for any container that omits them |
 | n8n component | Optional automation client | `n8n.enabled` is false by default |
@@ -88,7 +92,7 @@ Never deployed automatically:
 - Managed clusters, including EKS, and any paid cluster.
 - Unbounded autoscaling of pods or of database capacity.
 - Paid cloud storage classes.
-- PostgreSQL, Redis and Ollama, which are deferred.
+- PostgreSQL and Ollama. The chart connects to [instances that already run](../runbooks/kubernetes.md#optional-features); only Compose starts them. Redis is not built.
 - n8n, which is an optional component and off by default.
 
 Local access uses `kubectl port-forward` to the pod or the ClusterIP Service, which binds to `127.0.0.1` on the operator workstation. Integration tests run on kind with `kind create cluster` and `kind delete cluster`; kind ships the default CNI kindnetd, and `disableDefaultCNI: true` allows a CNI such as Calico ([kind configuration](https://kind.sigs.k8s.io/docs/user/configuration/)). NetworkPolicy enforcement by the default CNI is an Unverified assumption, so the enforcement test runs on a CNI that documents enforcement. When the optional n8n component is enabled it runs as one replica with persistent storage, explicit resource limits, credentials in a Secret and an editor reachable only through port-forward; distributed queue mode is not enabled.
@@ -101,7 +105,7 @@ Exactly one scheduler owns a source in each deployment, and n8n may only request
 |---|---|---|---|
 | AWS serverless | EventBridge Scheduler `rate(1 minute)` | Reserved concurrency 1 caps the function at one execution; async retries 0 and event age 60 s drop stale invocations; every tick still takes the lease by conditional write on `SYS` / `LEASE#tick` | Reserved concurrency can be refused on accounts with a small quota ([reserved concurrency](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html), [account limits](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html)); the database lease is then the only guard, with no scheduler retries and a timeout shorter than the interval |
 | Docker Compose | The internal ticker in `serve` | One process and one ticker; a manual `tick` container takes the same lease and exits without fetching when the lease is held | The lease holder finishes or its lease expires; the next run settles the expired reservation as fully used |
-| Kubernetes, `mode: cron` | The CronJob | `concurrencyPolicy: Forbid` plus the lease; `activeDeadlineSeconds` stays below the interval | Missed slots are skipped rather than queued |
+| Kubernetes, `mode: cronjob` | The CronJob | `concurrencyPolicy: Forbid` plus the lease; `activeDeadlineSeconds` stays below the interval | Missed slots are skipped rather than queued |
 | Kubernetes, `mode: server` | The internal ticker in the Deployment | One replica with `Recreate` plus the lease | A second replica is not supported with SQLite |
 | n8n in any deployment | None | It pulls events and sends authenticated commands; a `run` command queues work that the lease and the governor still control | A refused reservation degrades the mode instead of bypassing the cutoff |
 
@@ -139,7 +143,7 @@ Every row below is an Unverified assumption. The first ten come from the known l
 | Lambda JSON logging with system log level WARN suppressing platform START, END and REPORT lines | The log estimate of one 400-byte line per tick depends on it ([CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/)) |
 | Whether secondary-index capacity counts against the DynamoDB allowance | No secondary index is created, so the question does not change the design |
 | Lever publication time and Ashby identity are undocumented | Tier recomputation treats them as unknown unless the response carries them |
-| CPU and memory limits for `dynamodb-local`, `n8n` and the mock services | Values must be measured before those profiles are enabled; only the `jobradar` limits are fixed |
+| CPU and memory limits for `dynamodb-local`, and whether the other Compose limits fit a real workload | `dynamodb-local` has no limit; the other values are in the Compose files and unmeasured here |
 | CronJob `activeDeadlineSeconds` 45, `startingDeadlineSeconds` 30 and history limits of 1 | Proposed values; only the one-minute interval, `Forbid` and zero retries are binding |
-| Applying the 3 s deadline margin to the pod deadline as well as the Lambda timeout | Gives a 42 s tick deadline in cron mode; to be confirmed against measured tick durations |
+| Applying the 3 s deadline margin to the pod deadline as well as the Lambda timeout | Gives a 42 s tick deadline in cronjob mode; to be confirmed against measured tick durations |
 | Host port numbers for the Compose services | Chosen at implementation time; only the loopback binding is fixed |

@@ -29,8 +29,8 @@ Corrections to the specification applied in this document:
 |---|---|
 | Section 19: "Verify n8n Community Edition licensing" | "Community Edition" names a distribution, not a licence grant. The applicable grant is the Sustainable Use License 1.0 quoted above |
 | Section 18: n8n as an external automation layer | n8n is portfolio scope, built after the MVP, and optional in every deployment |
-| Section 18: `source.discovered` | Automatic source discovery is deferred. The event type is reserved and is emitted only for explicit, human-approved imports |
-| Section 19: `06-optional-ai-enrichment.json` | The AI matching stage is deferred to a port with a no-op adapter. The workflow ships disabled and is not enabled in the MVP |
+| Section 18: `source.discovered` | Emitted when a source candidate is validated or activated, by automatic source discovery (off by default, see [source discovery](source-discovery.md)) or by an explicit import |
+| Section 19: `06-optional-ai-enrichment.json` | The workflow ships inactive. It is separate from the optional in-tick [AI stage](ai-stage.md) |
 | Section 19: "Extract permitted job information" | Full descriptions are never stored. At most a 1 KB excerpt, a content hash and extracted fields |
 | Section 18: "Do not assume an AWS Lambda has a persistent HTTP endpoint" | Confirmed as a design constraint: AWS mode uses IAM-authenticated invocation, not a public URL |
 
@@ -150,6 +150,18 @@ Payloads carry extracted fields, a content hash and at most a 1 KB excerpt. A fu
 | `system.paused` | `reason`, `actor`, `changed_at`, `mode`, `resume_command` | null | all |
 | `system.resumed` | `reason`, `actor`, `changed_at`, `mode` | null | all |
 
+When `job.matched` and `quota.*` are appended:
+
+| Event type | Trigger | `idempotency_key` | Bound per tick |
+|---|---|---|---|
+| `job.matched` | A match that is not rejected is stored for the first time or its result changes, in discovery or in the optional AI step. Never for a job first seen during a silent baseline | `job.matched/<user>/<job>/<content hash>/<result digest>` | One per user and new or changed posting; in the AI step at most one per scanned match |
+| `quota.warning` | The usage of one resource reaches the OPTIMIZED threshold | `quota.warning/<resource>/<period key>` | One per configured limit, shared with `quota.critical` |
+| `quota.critical` | The usage of one resource reaches the RESTRICTED threshold, the first mode that stops non-essential work, or a worse one | `quota.critical/<resource>/<period key>` | See `quota.warning` |
+
+The result digest covers the payload without `notified`, so the deterministic result and the AI result of the same content version are two events and a replay of either is one. `notified` is true when the match has a notification intent that has not failed or been withdrawn.
+
+The quota level uses the governor thresholds on the same quantity, projected use plus open reservations, for that resource alone. `mode` in a quota payload is the mode that resource calls for; the operating mode can be worse because of another resource, stale provider data or a manual pause, and none of those is a quota event. The control step decides from the usage report it already reads. `utilization` is above 100 when `used` exceeds `limit`. `threshold` in a `job.matched` payload is the user's own threshold when they have one, otherwise `discovery.notify_threshold`. `correlation_id` is the source identifier for `job.matched` and the idempotency key for `quota.*`.
+
 Field rules that come from verified provider limits:
 
 | Field | Rule | Basis |
@@ -210,8 +222,8 @@ Seven workflow definitions live in `automation/n8n/workflows/`. All are exported
 | `02-email-job-ingestion.json` | Poll of one authorized mailbox; inactive by default | `ingestJobs` (`POST /v1/jobs`) for postings that map to an already registered `(provider, token)` source; otherwise `proposeSourceCandidates` (`POST /v1/sources/candidates`) | Backend job ID is deterministic, so re-submitting the same posting is a no-op; the mail `Message-ID` is sent as the idempotency key | 2 for transport errors, 0 for validation errors | Rejected mail is left for human review; a posting that maps to no registered source becomes a candidate, never an arbitrary URL source; nothing is ever applied to automatically |
 | `03-application-tracker.json` | Poll of `application.created` and `application.status_changed` | `listEvents` and `acknowledgeEvents`; optional `recordApplicationStatus` (`POST /v1/applications/status`) when the candidate acts in the external tool | External row is upserted on `(user_id, job_id)`; the event `idempotency_key` prevents double application of a transition | 2 | Cursor unchanged; the upsert makes a repeated batch harmless; the backend remains the only authority on state |
 | `04-source-discovery.json` | Manual run, or schedule over an explicitly permitted company list | `proposeSourceCandidates` (`POST /v1/sources/candidates`) for validation; registration is a separate human-approved step | `source_id` is `<provider>:<token>` lowercased, so re-importing a list is a no-op | 2 | Rejected rows are reported with their validation reason; accepted candidates stay `disabled` until approved; no automatic discovery is performed |
-| `05-budget-alert.json` | Poll of `quota.warning`, `quota.critical`, `system.paused`, `system.resumed` | `listEvents` and `acknowledgeEvents` only | Alert key is `(name, period, mode)` for quota events and the state change for system events; one alert per state change | 2 | Alerts are dropped after the retry limit and the cursor still advances, because a stale alert is worse than none; the workflow never calls `/resume` and never changes a limit |
-| `06-optional-ai-enrichment.json` | Poll of `job.matched` above an explicit opt-in score; shipped inactive and deferred | `listEvents`; results returned through `submitEnrichment` (`POST /v1/enrichment`) as enrichment fields on an existing job | Enrichment key is `(job_id, model, schema_version)`; a job already enriched is skipped | 0 | Any refusal, cancellation or mode at RESTRICTED or worse ends the run immediately; deterministic matching is never blocked; no CV data leaves the backend without explicit authorization |
+| `05-budget-alert.json` | Poll of `quota.warning`, `quota.critical`, `system.paused`, `system.resumed` | `listEvents` and `acknowledgeEvents` only | Alert key is the event `idempotency_key`: resource, period key and level for quota events, the state change for system events; one alert per key | 2 | Alerts are dropped after the retry limit and the cursor still advances, because a stale alert is worse than none; the workflow never calls `/resume` and never changes a limit |
+| `06-optional-ai-enrichment.json` | Poll of `job.matched` above an explicit opt-in score; shipped inactive | `listEvents`; results returned through `submitEnrichment` (`POST /v1/enrichment`) as enrichment fields on an existing job | Enrichment key is `(job_id, model, schema_version)`; a job already enriched is skipped | 0 | Any refusal, cancellation or mode at RESTRICTED or worse ends the run immediately; deterministic matching is never blocked; no CV data leaves the backend without explicit authorization |
 | `07-follow-up-reminders.json` | n8n schedule, daily | `listApplications` (`GET /v1/applications`), the authenticated read of the candidate's application list; the backend computes which applications need attention | Reminder key is `(user_id, job_id, state, day)`; at most one reminder per application per day | 2 | The day is skipped and retried on the next schedule; the workflow never contacts a recruiter and never sends mail to an employer |
 
 Resource cost per run, expressed in the units the governor counts:

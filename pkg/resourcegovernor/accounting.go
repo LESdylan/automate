@@ -20,6 +20,14 @@ func (l Limit) key(now time.Time) string {
 	return now.Format("M#2006-01")
 }
 
+func (g *Governor) Limits() []Limit { return slices.Clone(g.policy.Limits) }
+
+func (l Limit) PeriodKey(at time.Time) string { return l.key(at.UTC()) }
+
+func (l Limit) Cutoff() int64 { return l.ceiling(false) }
+
+func (l Limit) EmergencyCutoff() int64 { return l.ceiling(true) }
+
 func (l Limit) ceiling(emergency bool) int64 {
 	b := l.CutoffBasisPoints
 	if emergency {
@@ -90,6 +98,13 @@ func utilization(n, limit int64) OperatingMode {
 		}
 	}
 	return Normal
+}
+
+func (u UsageReport) ResourceMode(name string) OperatingMode {
+	if u.Limits[name] <= 0 {
+		return Normal
+	}
+	return utilization(u.Projected[name]+u.Claimed[name]-u.Used[name], u.Limits[name])
 }
 
 func rank(m OperatingMode) int {

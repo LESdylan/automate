@@ -12,6 +12,7 @@ import (
 	"time"
 
 	app "github.com/univers42/jobRadar42/internal/application"
+	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
 	"github.com/univers42/jobRadar42/internal/application/tick"
 	"github.com/univers42/jobRadar42/internal/domain/applications"
 	"github.com/univers42/jobRadar42/internal/domain/candidates"
@@ -28,77 +29,61 @@ const helpText = `JobRadar42 commands
 /applied - applied jobs
 /preferences - current preferences, read-only
 /companies - tracked companies
-/addcompany <provider> <token> [name] - track a board
-/removecompany <provider> <token> - stop tracking a board
+/addcompany <provider> <token> [name] - track a board (admin)
+/removecompany <provider> <token> - stop tracking a board (admin)
+/suggest <url or provider:token> - submit a source candidate
+/approve <source id> - activate a validated candidate (admin)
+/reject <source id> [reason] - reject a candidate (admin)
 /sources - per-source state, last success, next attempt, failures
 /stats - job, match, notification and application counts
-/health - last tick, mode and open breakers
-/budget - per-resource usage
-/pause [reason] - stop collection
-/resume - resume collection`
+/health - last tick, mode and open breakers (admin)
+/budget - per-resource usage (admin)
+/pause [reason] - stop collection (admin)
+/resume - resume collection (admin)`
 
 const (
-	addUsage    = "Usage: /addcompany <provider> <token> [name]"
-	removeUsage = "Usage: /removecompany <provider> <token>"
-	rejected    = "Rejected: "
-	ruleText    = ". Providers: greenhouse, lever, ashby. Token: 1-64 characters from A-Z, a-z, 0-9, _ or -."
+	addUsage     = "Usage: /addcompany <provider> <token> [name]"
+	removeUsage  = "Usage: /removecompany <provider> <token>"
+	suggestUsage = "Usage: /suggest <url or provider:token>"
+	approveUsage = "Usage: /approve <source id>"
+	rejectUsage  = "Usage: /reject <source id> [reason]"
+	rejected     = "Rejected: "
+	noDiscovery  = "Source discovery is not configured."
+	ruleText     = ". Providers: greenhouse, lever, ashby. Token: 1-64 characters from A-Z, a-z, 0-9, _ or -."
 )
 
-func (s *Step) command(ctx context.Context, run *tick.Run, update app.Update) error {
+func (s *Step) command(ctx context.Context, run *tick.Run, user string, update app.Update) error {
 	fields := strings.Fields(update.Text)
 	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
 	if at := strings.IndexByte(name, '@'); at >= 0 {
 		name = name[:at]
 	}
-	text, err := s.dispatch(ctx, update, name, fields[1:])
+	text, err := s.dispatch(ctx, name, request{update: update, user: user, args: fields[1:]})
 	if err != nil {
 		return err
 	}
 	return s.reply(ctx, run, update.ChatID, text)
 }
 
-func (s *Step) dispatch(ctx context.Context, update app.Update, name string, args []string) (string, error) {
-	switch name {
-	case "start", "help":
+func (s *Step) dispatch(ctx context.Context, name string, r request) (string, error) {
+	spec, known := commandTable()[name]
+	switch {
+	case !known:
 		return helpText, nil
-	case "latest":
-		return s.matchList(ctx, update, "Latest matches", false)
-	case "top":
-		return s.matchList(ctx, update, "Top matches", true)
-	case "saved":
-		return s.applicationList(ctx, update, "Saved jobs", applications.Saved)
-	case "applied":
-		return s.applicationList(ctx, update, "Applied jobs", applications.Applied)
-	case "preferences":
-		return s.preferences(ctx, update)
-	case "companies":
-		return s.companies(ctx)
-	case "addcompany":
-		return s.addCompany(ctx, args)
-	case "removecompany":
-		return s.removeCompany(ctx, args)
-	case "sources":
-		return s.sourceList(ctx)
-	case "stats":
-		return s.stats(ctx, update)
-	case "health":
-		return s.health(ctx)
-	case "budget":
-		return s.budget(ctx)
-	case "pause":
-		return s.pause(ctx, update, args)
-	case "resume":
-		return s.resume(ctx, update)
+	case spec.discovery && s.deps.Discovery == nil:
+		return noDiscovery, nil
+	case !s.permits(spec.role, r.update):
+		return adminOnly, nil
+	case spec.profile && r.user == "":
+		return noProfile, nil
 	default:
-		return helpText, nil
+		return spec.run(s, ctx, r)
 	}
 }
 
-func (s *Step) matchList(ctx context.Context, update app.Update, title string, byScore bool) (string, error) {
-	user, err := s.user(ctx, update)
-	if err != nil || user == "" {
-		return noProfile, err
-	}
+func (s *Step) help(context.Context, request) (string, error) { return helpText, nil }
+
+func (s *Step) matchList(ctx context.Context, user, title string, byScore bool) (string, error) {
 	limit := s.cfg.ListLimit
 	if byScore {
 		limit = s.cfg.ScanLimit
@@ -130,11 +115,7 @@ func (s *Step) matchList(ctx context.Context, update app.Update, title string, b
 	return b.String(), nil
 }
 
-func (s *Step) applicationList(ctx context.Context, update app.Update, title string, state applications.State) (string, error) {
-	user, err := s.user(ctx, update)
-	if err != nil || user == "" {
-		return noProfile, err
-	}
+func (s *Step) applicationList(ctx context.Context, user, title string, state applications.State) (string, error) {
 	list, _, err := collect(ctx, s.cfg.ScanLimit, func(ctx context.Context, size int, cursor string) (app.Page[applications.Application], error) {
 		return s.deps.Applications.ListApplications(ctx, user, size, cursor)
 	})
@@ -176,12 +157,8 @@ func (s *Step) jobLine(ctx context.Context, jobID, prefix string) (string, error
 	return prefix + escape(clip(title, 80)) + " - " + escape(clip(job.CompanyName, 60)) + " (" + escape(jobID) + ")", nil
 }
 
-func (s *Step) preferences(ctx context.Context, update app.Update) (string, error) {
-	user, err := s.user(ctx, update)
-	if err != nil || user == "" {
-		return noProfile, err
-	}
-	prefs, err := s.deps.Matches.GetPreferences(ctx, user)
+func (s *Step) preferences(ctx context.Context, r request) (string, error) {
+	prefs, err := s.deps.Matches.GetPreferences(ctx, r.user)
 	if errors.Is(err, app.ErrNotFound) {
 		return "No preferences are stored.", nil
 	}
@@ -217,7 +194,7 @@ func (s *Step) preferences(ctx context.Context, update app.Update) (string, erro
 		"\nWeights: " + strings.Join(weights, ", "), nil
 }
 
-func (s *Step) companies(ctx context.Context) (string, error) {
+func (s *Step) companies(ctx context.Context, _ request) (string, error) {
 	list, _, err := collect(ctx, s.cfg.ScanLimit, s.deps.Sources.ListSources)
 	if err != nil {
 		return "", fmt.Errorf("list sources: %w", err)
@@ -238,17 +215,25 @@ func (s *Step) companies(ctx context.Context) (string, error) {
 	return b.String(), nil
 }
 
-func (s *Step) sourceList(ctx context.Context) (string, error) {
+func (s *Step) sourceList(ctx context.Context, r request) (string, error) {
 	list, _, err := collect(ctx, s.cfg.ScanLimit, s.deps.Sources.ListSources)
 	if err != nil {
 		return "", fmt.Errorf("list sources: %w", err)
 	}
-	if len(list) == 0 {
-		return "No sources.", nil
-	}
+	admin := s.isAdmin(r.update)
 	var b strings.Builder
 	b.WriteString("Sources")
+	shown := 0
 	for _, source := range list {
+		if source.State.IsCandidate() {
+			if !admin || source.State == sources.Rejected {
+				continue
+			}
+			shown++
+			fmt.Fprintf(&b, "\n%s\n  candidate: %s", escape(source.SourceID), escape(string(source.State)))
+			continue
+		}
+		shown++
 		baseline := "pending"
 		if source.BaselineComplete {
 			baseline = "complete"
@@ -257,20 +242,78 @@ func (s *Step) sourceList(ctx context.Context) (string, error) {
 			escape(source.SourceID), escape(string(source.State)), baseline,
 			instant(source.LastSuccessfulAt), instant(source.NextScheduledAt), source.FailureCount)
 	}
+	if shown == 0 {
+		return "No sources.", nil
+	}
 	return b.String(), nil
 }
 
-func (s *Step) stats(ctx context.Context, update app.Update) (string, error) {
-	user, err := s.user(ctx, update)
-	if err != nil || user == "" {
-		return noProfile, err
+func (s *Step) suggest(ctx context.Context, r request) (string, error) {
+	if len(r.args) < 1 {
+		return suggestUsage, nil
 	}
+	proposal, err := s.deps.Discovery.Propose(ctx, r.args[0])
+	if err != nil {
+		return "", fmt.Errorf("suggest candidate: %w", err)
+	}
+	switch proposal.Outcome {
+	case sourcediscovery.OutcomePending:
+		return "Submitted " + escape(proposal.SourceID) + ". It is pending validation.", nil
+	case sourcediscovery.OutcomeDuplicate:
+		return escape(proposal.SourceID) + " is already known (" + escape(string(proposal.State)) + ").", nil
+	case sourcediscovery.OutcomeRefused:
+		return "Refused: " + escape(proposal.Reason), nil
+	default:
+		return rejected + escape(proposal.Reason), nil
+	}
+}
+
+func (s *Step) approve(ctx context.Context, r request) (string, error) {
+	if len(r.args) < 1 {
+		return approveUsage, nil
+	}
+	proposal, err := s.deps.Discovery.Approve(ctx, r.args[0], actorOf(r.update))
+	if err != nil {
+		return "", fmt.Errorf("approve candidate: %w", err)
+	}
+	switch proposal.Outcome {
+	case sourcediscovery.OutcomeActivated:
+		return "Activated " + escape(proposal.SourceID) + ". The first sync is a silent baseline.", nil
+	case sourcediscovery.OutcomeDuplicate:
+		return escape(proposal.SourceID) + " is already active.", nil
+	case sourcediscovery.OutcomeRefused:
+		return "Refused: " + escape(proposal.Reason), nil
+	default:
+		return "Cannot approve: " + escape(proposal.Reason), nil
+	}
+}
+
+func (s *Step) rejectCandidate(ctx context.Context, r request) (string, error) {
+	if len(r.args) < 1 {
+		return rejectUsage, nil
+	}
+	reason := clip(strings.Join(r.args[1:], " "), s.cfg.ArgumentLimit)
+	proposal, err := s.deps.Discovery.Reject(ctx, r.args[0], actorOf(r.update), reason)
+	if err != nil {
+		return "", fmt.Errorf("reject candidate: %w", err)
+	}
+	switch proposal.Outcome {
+	case sourcediscovery.OutcomeRejected:
+		return "Rejected " + escape(proposal.SourceID) + ".", nil
+	case sourcediscovery.OutcomeDuplicate:
+		return escape(proposal.SourceID) + " is already rejected.", nil
+	default:
+		return "Cannot reject: " + escape(proposal.Reason), nil
+	}
+}
+
+func (s *Step) stats(ctx context.Context, r request) (string, error) {
 	jobCount, jobsTruncated, err := s.countJobs(ctx)
 	if err != nil {
 		return "", err
 	}
 	matches, matchesTruncated, err := collect(ctx, s.cfg.ScanLimit, func(ctx context.Context, size int, cursor string) (app.Page[candidates.JobMatch], error) {
-		return s.deps.Matches.ListMatches(ctx, user, size, cursor)
+		return s.deps.Matches.ListMatches(ctx, r.user, size, cursor)
 	})
 	if err != nil {
 		return "", fmt.Errorf("list matches: %w", err)
@@ -282,7 +325,7 @@ func (s *Step) stats(ctx context.Context, update app.Update) (string, error) {
 		}
 	}
 	apps, appsTruncated, err := collect(ctx, s.cfg.ScanLimit, func(ctx context.Context, size int, cursor string) (app.Page[applications.Application], error) {
-		return s.deps.Applications.ListApplications(ctx, user, size, cursor)
+		return s.deps.Applications.ListApplications(ctx, r.user, size, cursor)
 	})
 	if err != nil {
 		return "", fmt.Errorf("list applications: %w", err)
@@ -322,7 +365,7 @@ func (s *Step) countJobs(ctx context.Context) (int64, bool, error) {
 	return int64(len(seen)), truncated, nil
 }
 
-func (s *Step) health(ctx context.Context) (string, error) {
+func (s *Step) health(ctx context.Context, _ request) (string, error) {
 	mode, err := s.deps.Governor.GetOperatingMode(ctx)
 	if err != nil {
 		return "", fmt.Errorf("read mode: %w", err)
@@ -363,7 +406,7 @@ func (s *Step) health(ctx context.Context) (string, error) {
 		"\nlast tick: " + last + "\nbreaker open: " + joined(open), nil
 }
 
-func (s *Step) budget(ctx context.Context) (string, error) {
+func (s *Step) budget(ctx context.Context, _ request) (string, error) {
 	usage, err := s.deps.Usage.GetUsage(ctx)
 	if err != nil {
 		return "", fmt.Errorf("read usage: %w", err)
@@ -381,38 +424,38 @@ func (s *Step) budget(ctx context.Context) (string, error) {
 	return b.String(), nil
 }
 
-func (s *Step) pause(ctx context.Context, update app.Update, args []string) (string, error) {
-	reason := clip(strings.Join(args, " "), s.cfg.ArgumentLimit)
+func (s *Step) pause(ctx context.Context, r request) (string, error) {
+	reason := clip(strings.Join(r.args, " "), s.cfg.ArgumentLimit)
 	if strings.TrimSpace(reason) == "" {
 		reason = "paused from Telegram"
 	}
-	if err := s.deps.Control.Pause(ctx, reason, actorOf(update)); err != nil {
+	if err := s.deps.Control.Pause(ctx, reason, actorOf(r.update)); err != nil {
 		return "Pause failed: " + escape(clip(err.Error(), 200)), nil
 	}
 	return "Paused: " + escape(reason), nil
 }
 
-func (s *Step) resume(ctx context.Context, update app.Update) (string, error) {
-	if err := s.deps.Control.Resume(ctx, actorOf(update)); err != nil {
+func (s *Step) resume(ctx context.Context, r request) (string, error) {
+	if err := s.deps.Control.Resume(ctx, actorOf(r.update)); err != nil {
 		return "Resume failed: " + escape(clip(err.Error(), 200)), nil
 	}
 	return "Resumed.", nil
 }
 
-func (s *Step) addCompany(ctx context.Context, args []string) (string, error) {
-	if len(args) < 2 {
+func (s *Step) addCompany(ctx context.Context, r request) (string, error) {
+	if len(r.args) < 2 {
 		return addUsage, nil
 	}
-	id, err := sources.NewID(sources.Provider(args[0]), args[1])
+	id, err := sources.NewID(sources.Provider(r.args[0]), r.args[1])
 	if err != nil {
 		return rejected + escape(err.Error()) + ruleText, nil
 	}
-	name := args[1]
-	if len(args) > 2 {
-		name = strings.Join(args[2:], " ")
+	name := r.args[1]
+	if len(r.args) > 2 {
+		name = strings.Join(r.args[2:], " ")
 	}
 	name = clip(name, s.cfg.ArgumentLimit)
-	companyID := "co-" + strings.ToLower(args[1])
+	companyID := "co-" + strings.ToLower(r.args[1])
 	if _, err := s.deps.Sources.GetCompany(ctx, companyID); errors.Is(err, app.ErrNotFound) {
 		if err := s.deps.Sources.PutCompany(ctx, sources.Company{CompanyID: companyID, Name: name}, 0); err != nil {
 			return "", fmt.Errorf("create company %s: %w", companyID, err)
@@ -425,9 +468,9 @@ func (s *Step) addCompany(ctx context.Context, args []string) (string, error) {
 	} else if !errors.Is(err, app.ErrNotFound) {
 		return "", fmt.Errorf("load source %s: %w", id, err)
 	}
-	provider := sources.Provider(strings.ToLower(args[0]))
+	provider := sources.Provider(strings.ToLower(r.args[0]))
 	source := sources.Source{
-		SourceID: id, CompanyID: companyID, CompanyName: name, Provider: provider, Token: args[1],
+		SourceID: id, CompanyID: companyID, CompanyName: name, Provider: provider, Token: r.args[1],
 		Host: s.cfg.Hosts[provider], Enabled: true, Priority: sources.Normal, State: sources.Active,
 	}
 	if err := s.deps.Sources.PutSource(ctx, source, 0); err != nil {
@@ -436,11 +479,11 @@ func (s *Step) addCompany(ctx context.Context, args []string) (string, error) {
 	return "Tracking " + escape(id) + " (" + escape(name) + "). The first sync is a silent baseline.", nil
 }
 
-func (s *Step) removeCompany(ctx context.Context, args []string) (string, error) {
-	if len(args) < 2 {
+func (s *Step) removeCompany(ctx context.Context, r request) (string, error) {
+	if len(r.args) < 2 {
 		return removeUsage, nil
 	}
-	id, err := sources.NewID(sources.Provider(args[0]), args[1])
+	id, err := sources.NewID(sources.Provider(r.args[0]), r.args[1])
 	if err != nil {
 		return rejected + escape(err.Error()) + ruleText, nil
 	}

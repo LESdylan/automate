@@ -1194,7 +1194,7 @@ components:
         - withdrawn
     SourceState:
       type: string
-      enum: [active, backoff, open, half_open, disabled]
+      enum: [active, backoff, open, half_open, disabled, pending, validated, rejected]
     Provider:
       type: string
       enum: [greenhouse, lever, ashby]
@@ -1701,8 +1701,7 @@ components:
         utilization:
           type: number
           minimum: 0
-          maximum: 100
-          description: 100 * used / limit, in percent.
+          description: 100 * used / limit, in percent. Above 100 when use exceeds the limit.
         forecast:
           type: integer
           minimum: 0

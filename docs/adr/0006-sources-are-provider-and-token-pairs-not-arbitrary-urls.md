@@ -4,6 +4,8 @@
 
 Accepted
 
+Status update 2026-12-29: [RSS and Atom feeds](../providers/rss.md) are supported through an operator-configured feed registry, and [source discovery](../architecture/source-discovery.md) with approval exists; SmartRecruiters and Workday are not built.
+
 ## Context
 
 Every documented provider exposes a fixed base URL with a single variable segment. Greenhouse: `https://boards-api.greenhouse.io/v1/boards/{board_token}`, with `GET /jobs` and `GET /jobs/{job_id}`, no auth for GET and `content=true` adding descriptions (https://docs.greenhouse.io/job-board.html). Lever: `https://api.lever.co/v0/postings/` and `https://api.eu.lever.co/v0/postings/`, with `GET /v0/postings/{site}?mode=json&skip=X&limit=Y` (https://github.com/lever/postings-api/blob/master/README.md). Ashby: `GET https://api.ashbyhq.com/posting-api/job-board/{JOB_BOARD_NAME}?includeCompensation=true` (https://developers.ashbyhq.com/docs/public-job-posting-api). Accepting an arbitrary URL would turn the fetcher into a general-purpose HTTP client pointed at attacker-chosen hosts, and scraping arbitrary career pages would eventually require bypassing authentication or CAPTCHAs, which is forbidden.

@@ -101,3 +101,22 @@ func TestTelegram(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestTelegramWebhook(t *testing.T) {
+	h := New()
+	request(t, h, "POST", "/botabc/setWebhook", `{"url":"https://bot.example.org/hook","secret_token":"s"}`, "", 200)
+	request(t, h, "POST", "/botabc/setWebhook", `{}`, "", 400)
+	if s := request(t, h, "POST", "/botabc/getWebhookInfo", "{}", "", 200).Body.String(); !strings.Contains(s, "https://bot.example.org/hook") {
+		t.Fatal(s)
+	}
+	request(t, h, "POST", "/botabc/deleteWebhook", "{}", "", 200)
+	if s := request(t, h, "POST", "/botabc/getWebhookInfo", "{}", "", 200).Body.String(); !strings.Contains(s, `"url":""`) {
+		t.Fatal(s)
+	}
+	if s := request(t, h, "GET", "/_mock/sent", "", "", 200).Body.String(); !strings.Contains(s, "setWebhook") || !strings.Contains(s, "deleteWebhook") {
+		t.Fatal(s)
+	}
+	if s := request(t, h, "GET", "/_mock/calls", "", "", 200).Body.String(); strings.TrimSpace(s) != `{"deleteWebhook":1,"getWebhookInfo":2,"setWebhook":2}` {
+		t.Fatal(s)
+	}
+}

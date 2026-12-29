@@ -89,6 +89,7 @@ func (s *Service) ingestOne(ctx context.Context, users []matchContext, source so
 		return item, false, nil
 	}
 	created := outcome.Kind == dedup.New
+	var previous *jobs.Job
 	if !created {
 		old, err := s.deps.Jobs.GetJob(ctx, outcome.Of)
 		if err != nil {
@@ -98,6 +99,7 @@ func (s *Service) ingestOne(ctx context.Context, users []matchContext, source so
 		job.Version = old.Version
 		job.FirstObservedAt = old.FirstObservedAt
 		job.RepostOf, job.PossibleDuplicateOf = old.RepostOf, old.PossibleDuplicateOf
+		previous = &old
 	}
 	job.LastObservedAt, job.LastUpdatedAt = now, now
 	add, remove := dedupKeys(job), []jobs.DedupKey(nil)
@@ -121,7 +123,7 @@ func (s *Service) ingestOne(ctx context.Context, users []matchContext, source so
 	if !created {
 		kind = events.JobUpdated
 	}
-	if err := s.appendJobEvent(ctx, kind, job, key, now); err != nil {
+	if err := s.appendJobEvent(ctx, kind, job, previous, key, now); err != nil {
 		return item, false, err
 	}
 	item.JobID = new(job.JobID)
@@ -253,11 +255,15 @@ func verdictsMap(result matching.Result) map[string]candidates.Verdict {
 	return out
 }
 
-func (s *Service) appendJobEvent(ctx context.Context, kind events.Type, job jobs.Job, key string, now time.Time) error {
-	if job.CanonicalURL == nil || *job.CanonicalURL == "" {
+func (s *Service) appendJobEvent(ctx context.Context, kind events.Type, job jobs.Job, previous *jobs.Job, key string, now time.Time) error {
+	body, ok := events.JobDiscoveredPayload(job, job.SourceID)
+	if previous != nil {
+		body, ok = events.JobUpdatedPayload(*previous, job, job.SourceID)
+	}
+	if !ok {
 		return nil
 	}
-	payload, err := json.Marshal(jobDiscoveredPayload(job))
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("encode job event: %w", err)
 	}
@@ -273,41 +279,6 @@ func (s *Service) appendJobEvent(ctx context.Context, kind events.Type, job jobs
 		return fmt.Errorf("append %s event: %w", kind, err)
 	}
 	return nil
-}
-
-func jobDiscoveredPayload(job jobs.Job) map[string]any {
-	var location any
-	if job.Location != nil {
-		location = *job.Location
-	}
-	var remote, employment any
-	if job.RemotePolicy != nil {
-		remote = string(*job.RemotePolicy)
-	}
-	if job.EmploymentType != nil {
-		employment = string(*job.EmploymentType)
-	}
-	var published any
-	verified := false
-	if job.PublishedAt != nil {
-		published = job.PublishedAt.UTC().Format(time.RFC3339Nano)
-		verified = true
-	}
-	excerpt := ""
-	if job.Excerpt != nil {
-		excerpt = *job.Excerpt
-	}
-	title := ""
-	if job.Title != nil {
-		title = *job.Title
-	}
-	return map[string]any{
-		"job_id": job.JobID, "source_id": job.SourceID, "company_id": job.CompanyID, "title": title,
-		"location": location, "remote_policy": remote, "employment_type": employment,
-		"canonical_url": *job.CanonicalURL, "content_hash": job.ContentHash, "excerpt": excerpt,
-		"published_at": published, "published_at_verified": verified,
-		"first_observed_at": job.FirstObservedAt.UTC().Format(time.RFC3339Nano),
-	}
 }
 
 func knownOf(j jobs.Job) dedup.Known {

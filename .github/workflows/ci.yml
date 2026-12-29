@@ -63,6 +63,8 @@ jobs:
       - run: make e2e
       - run: make emulation-smoke
       - run: make automation-smoke
+      - run: make extended-smoke
+      - run: make ai-smoke
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: jobradar42:dev

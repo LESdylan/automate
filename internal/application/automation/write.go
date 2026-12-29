@@ -2,8 +2,6 @@ package automation
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,25 +10,13 @@ import (
 	"time"
 
 	app "github.com/univers42/jobRadar42/internal/application"
+	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
 	"github.com/univers42/jobRadar42/internal/domain/applications"
 	"github.com/univers42/jobRadar42/internal/domain/events"
 	"github.com/univers42/jobRadar42/internal/domain/jobs"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
-
-func hostOf(provider sources.Provider) string {
-	switch provider {
-	case sources.Greenhouse:
-		return "boards-api.greenhouse.io"
-	case sources.Lever:
-		return "api.lever.co"
-	case sources.Ashby:
-		return "api.ashbyhq.com"
-	default:
-		return ""
-	}
-}
 
 func (s *Service) ProposeSourceCandidates(ctx context.Context, key string, req SourceCandidatesRequest) (SourceCandidatesResult, error) {
 	if err := validateCandidates(req); err != nil {
@@ -43,42 +29,31 @@ func (s *Service) ProposeSourceCandidates(ctx context.Context, key string, req S
 		now := s.now()
 		for _, candidate := range req.Candidates {
 			actual[ResourceReads]++
-			sourceID, err := sources.NewID(sources.Provider(candidate.Provider), candidate.Token)
+			proposal, err := sourcediscovery.StoreCandidate(ctx, s.deps.Sources, sources.Provider(candidate.Provider), candidate.Token, candidate.CompanyName, s.cfg.MaxPending)
 			if err != nil {
-				return SourceCandidatesResult{}, actual, invalid(err.Error())
+				return SourceCandidatesResult{}, actual, fmt.Errorf("propose candidate: %w", err)
 			}
-			token := strings.ToLower(candidate.Token)
-			existing, err := s.deps.Sources.GetSource(ctx, sourceID)
-			if err == nil {
+			switch proposal.Outcome {
+			case sourcediscovery.OutcomeInvalid:
+				return SourceCandidatesResult{}, actual, invalid(proposal.Reason)
+			case sourcediscovery.OutcomeRefused:
+				return SourceCandidatesResult{}, actual, &Error{Code: CodeQuotaExceeded, Message: proposal.Reason}
+			case sourcediscovery.OutcomeDuplicate:
 				result.Candidates = append(result.Candidates, SourceCandidateResult{
-					SourceID: sourceID, Provider: candidate.Provider, Token: token,
-					ValidationResult: "pending", State: string(existing.State),
+					SourceID: proposal.SourceID, Provider: candidate.Provider, Token: proposal.Token,
+					ValidationResult: "pending", State: string(proposal.State),
 				})
-				continue
+			default:
+				actual[ResourceWrites]++
+				source := sources.Source{SourceID: proposal.SourceID, Provider: proposal.Provider, Token: proposal.Token, State: sources.Pending}
+				if err := s.appendSourceEvent(ctx, source, key, now); err != nil {
+					return SourceCandidatesResult{}, actual, err
+				}
+				result.Candidates = append(result.Candidates, SourceCandidateResult{
+					SourceID: proposal.SourceID, Provider: candidate.Provider, Token: proposal.Token,
+					ValidationResult: "pending", State: string(sources.Pending),
+				})
 			}
-			if !errors.Is(err, app.ErrNotFound) {
-				return SourceCandidatesResult{}, actual, fmt.Errorf("load source: %w", err)
-			}
-			companyName := candidate.CompanyName
-			if companyName == "" {
-				companyName = token
-			}
-			sum := sha256.Sum256([]byte(sourceID))
-			source := sources.Source{
-				SourceID: sourceID, Provider: sources.Provider(candidate.Provider), Token: token,
-				CompanyID: "co_" + hex.EncodeToString(sum[:8]), CompanyName: companyName,
-				Host: hostOf(sources.Provider(candidate.Provider)), Enabled: false, State: sources.Disabled, Priority: sources.Normal,
-			}
-			if err := s.deps.Sources.PutSource(ctx, source, 0); err != nil && !errors.Is(err, app.ErrConflict) {
-				return SourceCandidatesResult{}, actual, fmt.Errorf("store candidate: %w", err)
-			}
-			actual[ResourceWrites]++
-			if err := s.appendSourceEvent(ctx, source, key, now); err != nil {
-				return SourceCandidatesResult{}, actual, err
-			}
-			result.Candidates = append(result.Candidates, SourceCandidateResult{
-				SourceID: sourceID, Provider: candidate.Provider, Token: token, ValidationResult: "pending", State: string(sources.Disabled),
-			})
 		}
 		return result, actual, nil
 	})

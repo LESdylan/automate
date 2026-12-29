@@ -93,7 +93,6 @@
         "utilization": {
           "type": "number",
           "minimum": 0,
-          "maximum": 100,
           "description": "100 * used / limit, in percent."
         },
         "forecast": {

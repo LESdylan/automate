@@ -4,6 +4,8 @@
 
 Accepted
 
+Status update 2026-12-29: the code now runs control, usage and Telegram before the lease, then discovery, [AI](../architecture/ai-stage.md) (optional), [source discovery](../architecture/source-discovery.md) (optional), notify and heartbeat, and [webhook mode](../runbooks/telegram.md#webhook-mode) exists as an option.
+
 ## Context
 
 Three scheduling authorities exist: EventBridge Scheduler on AWS, an internal ticker in `serve`, and a Kubernetes CronJob. Specification section 7 forbids maintaining three copies of the business logic. A Lambda invocation is bounded by a 15 s timeout, and a crash at any point must not return reserved capacity or duplicate a notification. Telegram commands must be answered without a public HTTP endpoint.

@@ -11,3 +11,4 @@
 *.tmproj
 .vscode
 OWNERS
+ci/

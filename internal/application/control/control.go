@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"sync"
+	"time"
 
 	app "github.com/univers42/jobRadar42/internal/application"
 	"github.com/univers42/jobRadar42/internal/domain"
@@ -20,6 +21,9 @@ type Deps struct {
 	Notifier   app.Notifier
 	ChatID     int64
 	NoticeCost rg.ResourceCost
+	Usage      UsageReader
+	Events     app.EventStore
+	Clock      app.Clock
 }
 
 type Control struct {
@@ -27,6 +31,8 @@ type Control struct {
 	changes sync.Mutex
 	mu      sync.Mutex
 	active  map[context.Context]context.CancelCauseFunc
+	quotas  sync.Mutex
+	levels  map[string]reported
 }
 
 type Status struct {
@@ -36,7 +42,7 @@ type Status struct {
 
 func New(deps Deps) *Control {
 	deps.NoticeCost = maps.Clone(deps.NoticeCost)
-	return &Control{deps: deps, active: make(map[context.Context]context.CancelCauseFunc)}
+	return &Control{deps: deps, active: make(map[context.Context]context.CancelCauseFunc), levels: make(map[string]reported)}
 }
 
 func (c *Control) WorkContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -62,6 +68,10 @@ func (c *Control) stop() {
 
 func (c *Control) Status(ctx context.Context) (Status, error) {
 	mode, err := c.deps.Governor.GetOperatingMode(ctx)
+	return c.status(ctx, mode, err)
+}
+
+func (c *Control) status(ctx context.Context, mode rg.OperatingMode, err error) (Status, error) {
 	if err != nil {
 		return Status{PauseState: rg.PauseState{Paused: true}, Mode: rg.Paused}, fmt.Errorf("read mode: %w", err)
 	}
@@ -154,6 +164,12 @@ func (c *Control) apply(ctx context.Context, paused bool, reason, actor string) 
 	}
 }
 
+const (
+	maxActor      = 128
+	maxReason     = 512
+	resumeCommand = "/resume"
+)
+
 func transition(state domain.SystemState) (events.Envelope, error) {
 	kind := events.SystemResumed
 	if state.Paused {
@@ -161,7 +177,14 @@ func transition(state domain.SystemState) (events.Envelope, error) {
 	}
 	at := state.ChangedAt.UTC()
 	key := fmt.Sprintf("system/%020d", *state.NoticeVersion)
-	data, err := json.Marshal(map[string]string{"actor": *state.Actor, "reason": *state.Reason})
+	payload := map[string]string{
+		"actor": events.Clip(*state.Actor, maxActor), "reason": events.Clip(*state.Reason, maxReason),
+		"changed_at": at.Format(time.RFC3339Nano), "mode": state.Mode,
+	}
+	if state.Paused {
+		payload["resume_command"] = resumeCommand
+	}
+	data, err := json.Marshal(payload)
 	if err != nil {
 		return events.Envelope{}, fmt.Errorf("encode transition: %w", err)
 	}

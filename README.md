@@ -7,18 +7,31 @@ governor that reduces work, then pauses, before any quota is exhausted.
 
 ## Status
 
-Phase 0 is complete: the architecture and feasibility study. Code lands phase by phase.
-
 | Phase | Scope | State |
 |---|---|---|
 | 0 | Architecture and feasibility study | Done |
-| 1 | Domain, resource governor, kill switch | In progress |
-| 2 | Local environment with Docker Compose and mocks | Planned |
-| 3 | Greenhouse, Lever and Ashby discovery, deduplication, matching | Planned |
-| 4 | Telegram interface and application tracking | Planned |
-| 5 | AWS serverless deployment with Terraform | Planned |
-| 6 | Optional n8n integration | Planned |
-| 7 | Optional Kubernetes deployment | Planned |
+| 1 | Domain, resource governor, kill switch | Built |
+| 2 | Local environment with Docker Compose and mocks | [Built](docs/runbooks/local.md) |
+| 3 | Greenhouse, Lever and Ashby discovery, deduplication, matching | [Built](docs/providers/README.md) |
+| 4 | Telegram interface and application tracking | [Built](docs/runbooks/telegram.md) |
+| 5 | AWS serverless deployment with Terraform | Code built and validated offline only. Nothing is deployed to AWS |
+| 6 | Optional n8n integration | [Built](docs/architecture/n8n.md) |
+| 7 | Optional Kubernetes deployment | [Built for kind](docs/runbooks/kubernetes.md). Not run on a cloud provider |
+| 8 | Extensions, listed below | Built, except the items listed as not built |
+
+Built in phase 8, each optional:
+
+- [PostgreSQL storage](docs/runbooks/local.md)
+- [RSS and Atom feeds](docs/providers/rss.md)
+- [AI matching stage with Ollama](docs/architecture/ai-stage.md)
+- [Prometheus metrics](docs/architecture/metrics.md)
+- [Telegram webhook mode](docs/runbooks/telegram.md#webhook-mode)
+- [Source discovery with human approval](docs/architecture/source-discovery.md)
+- [Multiple users with roles and limits](docs/architecture/multi-user.md)
+
+Not built: Redis, SmartRecruiters, Workday and Fly.io deployment.
+
+The [Helm chart](docs/runbooks/kubernetes.md#optional-features) configures these options, except Telegram webhook mode. PostgreSQL and Ollama must already run; the chart does not deploy them.
 
 ## Where to start
 

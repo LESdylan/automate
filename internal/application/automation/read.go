@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/univers42/jobRadar42/internal/domain"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
 
@@ -28,23 +29,6 @@ func classOf(class string) string {
 		return "external_api_limit"
 	default:
 		return "application_limit"
-	}
-}
-
-func unitOf(name string) string {
-	switch name {
-	case "scheduler_invocations":
-		return "invocations"
-	case "http_requests", "lambda_requests":
-		return "requests"
-	case "dynamodb_read_units":
-		return "read_units"
-	case "dynamodb_write_units":
-		return "write_units"
-	case "lambda_gb_seconds":
-		return "gb_seconds"
-	default:
-		return "units"
 	}
 }
 
@@ -93,7 +77,7 @@ func (s *Service) Status(ctx context.Context) (StatusReport, error) {
 				utilization = 100 * float64(used) / float64(l.Limit)
 			}
 			report.Resources = append(report.Resources, ResourceStatus{
-				Name: l.Resource, Unit: unitOf(l.Resource), Period: l.Period, Class: classOf(l.Class),
+				Name: l.Resource, Unit: domain.ResourceUnit(l.Resource), Period: l.Period, Class: classOf(l.Class),
 				Limit: l.Limit, Cutoff: ceiling(l.Limit, cutoffBP), EmergencyCutoff: ceiling(l.Limit, emergencyBP),
 				Used: used, Claimed: claimed, Utilization: utilization, Forecast: forecast,
 			})

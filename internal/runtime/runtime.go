@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"math"
 	mrand "math/rand/v2"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +23,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/application/control"
 	"github.com/univers42/jobRadar42/internal/application/discovery"
 	"github.com/univers42/jobRadar42/internal/application/notify"
+	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
 	"github.com/univers42/jobRadar42/internal/application/tick"
 	"github.com/univers42/jobRadar42/internal/config"
 	"github.com/univers42/jobRadar42/internal/domain"
@@ -34,9 +38,11 @@ import (
 	"github.com/univers42/jobRadar42/internal/infrastructure/dynamodb"
 	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
 	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
+	"github.com/univers42/jobRadar42/internal/infrastructure/postgres"
 	"github.com/univers42/jobRadar42/internal/infrastructure/providers/ashby"
 	"github.com/univers42/jobRadar42/internal/infrastructure/providers/greenhouse"
 	"github.com/univers42/jobRadar42/internal/infrastructure/providers/lever"
+	"github.com/univers42/jobRadar42/internal/infrastructure/providers/rss"
 	"github.com/univers42/jobRadar42/internal/infrastructure/sqlite"
 	"github.com/univers42/jobRadar42/internal/infrastructure/telegram"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
@@ -57,6 +63,17 @@ type clock struct{}
 
 func (clock) Now() time.Time { return time.Now().UTC() }
 
+type settings struct {
+	version string
+	webhook bool
+}
+
+type Option func(*settings)
+
+func WithVersion(version string) Option {
+	return func(s *settings) { s.version = version }
+}
+
 type Runtime struct {
 	Control      *control.Control
 	Governor     *rg.Governor
@@ -74,6 +91,9 @@ type Runtime struct {
 	close        func() error
 	log          *slog.Logger
 	execute      func(context.Context, string, time.Time) (tick.Report, error)
+	metrics      *recorder
+	notify       *notify.Step
+	ai           *aiStep
 	meter        *dynamodb.Meter
 	memoryMB     int
 	cost         rg.ResourceCost
@@ -81,6 +101,7 @@ type Runtime struct {
 	measured     atomic.Pointer[rg.ResourceCost]
 	lifecycle    context.Context
 	runs         sync.WaitGroup
+	webhook      *telegram.Webhook
 }
 
 type storage struct {
@@ -116,6 +137,15 @@ func openStorage(ctx context.Context, c config.Config) (storage, error) {
 			state: db.State(), sources: db.Sources(), jobs: db.Jobs(), matches: db.Matches(), applications: db.Applications(),
 			outbox: db.Outbox(), events: db.Events(), ledger: db.Governor(), purge: db.Purge, close: db.Close,
 		}, nil
+	case "postgres":
+		db, err := postgres.Open(ctx, c.Storage.DSN, postgres.Options{})
+		if err != nil {
+			return storage{}, fmt.Errorf("open postgres storage from %s: connection or schema initialization failed", c.Storage.DSNEnv)
+		}
+		return storage{
+			state: db.State(), sources: db.Sources(), jobs: db.Jobs(), matches: db.Matches(), applications: db.Applications(),
+			outbox: db.Outbox(), events: db.Events(), ledger: db.Governor(), purge: db.Purge, close: db.Close,
+		}, nil
 	case "dynamodb":
 		client, err := awsclient.DynamoDB(ctx, awsclient.Options{Region: c.Storage.Region, Endpoint: c.Storage.Endpoint, Emulation: c.AWS.Emulation})
 		if err != nil {
@@ -131,14 +161,42 @@ func openStorage(ctx context.Context, c config.Config) (storage, error) {
 	return storage{state: store, sources: store, jobs: store, matches: store, applications: store, outbox: store, events: store, ledger: memstore.New()}, nil
 }
 
-func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, error) {
+var ErrWebhookMode = errors.New("telegram webhook mode")
+
+func AllowWebhook() Option { return func(s *settings) { s.webhook = true } }
+
+func checkWebhookMode(c config.Config, allowed bool) error {
+	switch {
+	case c.Telegram.Mode != config.TelegramWebhook:
+		return nil
+	case !allowed:
+		return fmt.Errorf("%w needs a listener: run serve, or set telegram.mode to polling", ErrWebhookMode)
+	case c.Telegram.Token == "":
+		return fmt.Errorf("%w needs a bot token in %s", ErrWebhookMode, c.Telegram.TokenEnv)
+	}
+	return nil
+}
+
+func New(ctx context.Context, c config.Config, logger *slog.Logger, opts ...Option) (*Runtime, error) {
+	var options settings
+	for _, opt := range opts {
+		opt(&options)
+	}
+	c.Derive()
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("runtime config: %w", err)
+	}
+	if err := checkWebhookMode(c, options.webhook); err != nil {
+		return nil, err
 	}
 	s, err := openStorage(ctx, c)
 	if err != nil {
 		return nil, err
 	}
+	return newWithStorage(ctx, c, logger, s, options)
+}
+
+func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s storage, options settings) (*Runtime, error) {
 	g, err := rg.New(s.ledger, time.Now, c.Policy())
 	if err != nil {
 		if s.close != nil {
@@ -173,15 +231,13 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 			cost[l.Resource] = c.Storage.WriteUnits * capacitySeconds
 		case "http_requests":
 			cost[l.Resource] = worstCaseFetchRequests(c)
+		case "inference_operations":
+			if c.AI.Enabled {
+				cost[l.Resource] = int64(c.AI.MaxPerTick)
+			}
 		}
 	}
-	var chatID int64
-	if c.Telegram.ChatID != 0 {
-		chatID = c.Telegram.ChatID
-	} else if len(c.Telegram.AllowedUserIDs) > 0 {
-		chatID = c.Telegram.AllowedUserIDs[0]
-	}
-	messenger, err := buildMessenger(c)
+	messenger, webhook, err := buildMessenger(c, logger)
 	if err != nil {
 		if s.close != nil {
 			_ = s.close()
@@ -200,15 +256,55 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 	if messenger != nil {
 		notices = messenger
 	}
-	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notices, ChatID: chatID, NoticeCost: free})
-	disc, err := buildDiscovery(ctx, c, s)
+	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notices, ChatID: noticeChat(c), NoticeCost: free, Usage: g, Events: s.events, Clock: clock{}})
+	var rec *recorder
+	if c.Metrics.Enabled {
+		rec, err = newRecorder(ctx, c, g, s.outbox, logger, options.version)
+		if err != nil {
+			if s.close != nil {
+				_ = s.close()
+			}
+			return nil, err
+		}
+	}
+	providers, err := buildProviders(c, rec)
 	if err != nil {
 		if s.close != nil {
 			_ = s.close()
 		}
 		return nil, err
 	}
-	if err := seedCandidate(ctx, s, c); err != nil {
+	var srcDisc *sourcediscovery.Service
+	if c.SourceDiscovery.Enabled {
+		srcDisc, err = buildSourceDiscovery(c, s, g, providers)
+		if err != nil {
+			if s.close != nil {
+				_ = s.close()
+			}
+			return nil, err
+		}
+	}
+	disc, err := buildDiscovery(ctx, c, s, providers, srcDisc)
+	if err != nil {
+		if s.close != nil {
+			_ = s.close()
+		}
+		return nil, err
+	}
+	ai, err := buildAI(c, s, logger)
+	if err != nil {
+		if s.close != nil {
+			_ = s.close()
+		}
+		return nil, err
+	}
+	if err := seedUsers(ctx, s.matches, c); err != nil {
+		if s.close != nil {
+			_ = s.close()
+		}
+		return nil, err
+	}
+	if err := queueCandidateFiles(c, srcDisc); err != nil {
 		if s.close != nil {
 			_ = s.close()
 		}
@@ -221,17 +317,24 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 		}
 		return nil, err
 	}
-	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, lifecycle: ctx}
-	steps := []tick.Step{controlStep{ctl}}
+	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, lifecycle: ctx, webhook: webhook}
+	steps := []tick.Step{controlStep{ctl: ctl, clock: clock{}, log: logger}}
 	if usage != nil {
 		steps = append(steps, usageStep{provider: usage, governor: g, log: logger})
 	}
 	if messenger != nil {
-		steps = append(steps, buildBot(c, s, g, ctl, messenger, logger))
+		steps = append(steps, buildBot(c, s, g, ctl, messenger, logger, srcDisc))
 	}
 	steps = append(steps, disc)
+	if ai != nil {
+		steps = append(steps, ai)
+	}
+	if c.SourceDiscovery.Enabled {
+		steps = append(steps, srcDisc)
+	}
 	if messenger != nil {
-		steps = append(steps, buildNotify(c, s, messenger, logger, budget))
+		r.notify = buildNotify(c, s, messenger, logger, budget)
+		steps = append(steps, r.notify)
 	}
 	steps = append(steps, heartbeat{store})
 	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: r.measure},
@@ -270,18 +373,31 @@ func buildUsageProvider(ctx context.Context, c config.Config, ledger rg.Store) (
 	return provider, nil
 }
 
-func buildMessenger(c config.Config) (app.Messenger, error) {
+func buildMessenger(c config.Config, logger *slog.Logger) (app.Messenger, *telegram.Webhook, error) {
 	if c.Telegram.Token == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	client, err := telegram.New(telegram.Config{BaseURL: c.Telegram.APIBaseURL, Token: c.Telegram.Token})
 	if err != nil {
-		return nil, fmt.Errorf("telegram client: %w", err)
+		return nil, nil, fmt.Errorf("telegram client: %w", err)
 	}
-	return client, nil
+	if c.Telegram.Mode != config.TelegramWebhook {
+		return client, nil, nil
+	}
+	inbox := &telegram.Inbox{}
+	webhook, err := telegram.NewWebhook(telegram.WebhookConfig{
+		Path:           c.Telegram.Webhook.Path,
+		Secret:         c.Telegram.Webhook.Secret,
+		AllowedUserIDs: c.Telegram.AllowedUserIDs,
+		Log:            logger,
+	}, inbox)
+	if err != nil {
+		return nil, nil, err
+	}
+	return inbox.Messenger(client), webhook, nil
 }
 
-func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, messenger app.Messenger, logger *slog.Logger) *bot.Step {
+func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, messenger app.Messenger, logger *slog.Logger, srcDisc *sourcediscovery.Service) *bot.Step {
 	hosts := make(map[sources.Provider]string, 3)
 	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby} {
 		hosts[provider] = hostFor(c, provider)
@@ -296,11 +412,13 @@ func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, 
 		Governor:     g,
 		Usage:        g,
 		Control:      ctl,
+		Discovery:    srcDisc,
 		Clock:        clock{},
 		Log:          logger,
 	}, bot.Config{
 		AllowedUserIDs: c.Telegram.AllowedUserIDs,
-		UserIDs:        c.Discovery.UserIDs,
+		AdminUserIDs:   c.Telegram.AdminUserIDs,
+		UserIDs:        configuredUsers(c),
 		Hosts:          hosts,
 	})
 }
@@ -310,20 +428,17 @@ func buildNotify(c config.Config, s storage, messenger app.Messenger, logger *sl
 		Outbox:   s.outbox,
 		Jobs:     s.jobs,
 		Matches:  s.matches,
+		State:    s.state,
 		Notifier: messenger,
 		Clock:    clock{},
 		Log:      logger,
-	}, notify.Config{MaxMessages: c.Telegram.MaxMessagesPerTick, MessageBudget: budget})
+	}, notify.Config{MaxMessages: c.Telegram.MaxMessagesPerTick, MessageBudget: budget, DailyLimit: c.Telegram.MaxNotificationsPerUserPerDay, UserIDs: configuredUsers(c)})
 }
 
-func buildDiscovery(ctx context.Context, c config.Config, s storage) (*discovery.Step, error) {
+func buildDiscovery(ctx context.Context, c config.Config, s storage, providers map[sources.Provider]app.Provider, srcDisc *sourcediscovery.Service) (*discovery.Step, error) {
 	budget, err := time.ParseDuration(c.Discovery.SourceBudget)
 	if err != nil {
 		return nil, fmt.Errorf("source budget: %w", err)
-	}
-	providers, err := buildProviders(c)
-	if err != nil {
-		return nil, err
 	}
 	if err := seedSources(ctx, s, c); err != nil {
 		return nil, err
@@ -336,6 +451,9 @@ func buildDiscovery(ctx context.Context, c config.Config, s storage) (*discovery
 		UserIDs:         c.Discovery.UserIDs,
 		SourceBudget:    budget,
 		MaxSources:      c.Discovery.MaxSources,
+
+		MaxMatchesPerUser: c.Discovery.MaxMatchesPerUserPerTick,
+		Prefilter:         len(c.Users) > 0,
 	}
 	deps := discovery.Deps{
 		Sources:   s.sources,
@@ -347,10 +465,13 @@ func buildDiscovery(ctx context.Context, c config.Config, s storage) (*discovery
 		Clock:     clock{},
 		Jitter:    mrand.Float64,
 	}
+	if srcDisc != nil {
+		deps.ReportJobURLs = srcDisc.RecordJobURLs
+	}
 	return discovery.New(deps, cfg), nil
 }
 
-func buildProviders(c config.Config) (map[sources.Provider]app.Provider, error) {
+func buildProviders(c config.Config, rec *recorder) (map[sources.Provider]app.Provider, error) {
 	client, err := httpfetch.New(httpfetch.Config{
 		AllowedHosts:         providerHosts(c),
 		AllowPrivateNetworks: c.Providers.AllowPrivateNetworks,
@@ -360,11 +481,82 @@ func buildProviders(c config.Config) (map[sources.Provider]app.Provider, error) 
 	if err != nil {
 		return nil, fmt.Errorf("fetch client: %w", err)
 	}
-	return map[sources.Provider]app.Provider{
+	providers := map[sources.Provider]app.Provider{
 		sources.Greenhouse: greenhouse.New(client, c.Providers.Greenhouse),
 		sources.Lever:      lever.New(client, c.Providers.Lever),
 		sources.Ashby:      ashby.New(client, c.Providers.Ashby),
-	}, nil
+	}
+	if len(c.Providers.Feeds) > 0 {
+		adapter, err := rss.New(client, c.Providers.Feeds)
+		if err != nil {
+			return nil, fmt.Errorf("rss provider: %w", err)
+		}
+		providers[sources.RSS] = adapter
+	}
+	if rec != nil {
+		for name, provider := range providers {
+			providers[name] = instrumentedProvider{provider: name, inner: provider, rec: rec}
+		}
+	}
+	return providers, nil
+}
+
+func buildSourceDiscovery(c config.Config, s storage, g *rg.Governor, providers map[sources.Provider]app.Provider) (*sourcediscovery.Service, error) {
+	return sourcediscovery.New(sourcediscovery.Deps{
+		Sources: s.sources, Events: s.events, Providers: providers, Governor: g, Clock: clock{},
+	}, sourcediscovery.Config{
+		AutoActivate:          c.SourceDiscovery.AutoActivate,
+		MaxValidationsPerTick: c.SourceDiscovery.MaxValidationsPerTick,
+		MaxIntakePerTick:      c.SourceDiscovery.MaxIntakePerTick,
+		MaxPending:            c.SourceDiscovery.MaxPending,
+		MaxSources:            c.Discovery.MaxSources,
+	})
+}
+
+func queueCandidateFiles(c config.Config, svc *sourcediscovery.Service) error {
+	if svc == nil {
+		return nil
+	}
+	var lines []string
+	for _, path := range c.SourceDiscovery.CandidateFiles {
+		fileLines, err := readCandidateFile(path)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, fileLines...)
+	}
+	svc.QueueFileLines(lines)
+	return nil
+}
+
+func readCandidateFile(path string) ([]string, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("open candidate directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return nil, fmt.Errorf("open candidate file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	var lines []string
+	for count := 0; scanner.Scan(); count++ {
+		if count >= 1000 {
+			break
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read candidate file: %w", err)
+	}
+	return lines, nil
 }
 
 func hostFor(c config.Config, provider sources.Provider) string {
@@ -399,6 +591,17 @@ func providerHosts(c config.Config) []string {
 	}
 	if c.Providers.Lever == "" && !seen["api.eu.lever.co"] {
 		hosts = append(hosts, "api.eu.lever.co")
+	}
+	for _, feed := range c.Providers.Feeds {
+		u, err := url.Parse(feed)
+		if err != nil {
+			continue
+		}
+		host := strings.ToLower(u.Hostname())
+		if host != "" && !seen[host] {
+			seen[host] = true
+			hosts = append(hosts, host)
+		}
 	}
 	return hosts
 }
@@ -439,37 +642,6 @@ func seedSources(ctx context.Context, s storage, c config.Config) error {
 		} else if err != nil {
 			return fmt.Errorf("seed source: %w", err)
 		}
-	}
-	return nil
-}
-
-func seedCandidate(ctx context.Context, s storage, c config.Config) error {
-	if c.Candidate.UserID == "" {
-		return nil
-	}
-	user := c.CandidateUser()
-	if _, err := s.matches.GetUser(ctx, user.UserID); errors.Is(err, app.ErrNotFound) {
-		if err := s.matches.PutUser(ctx, user, 0); err != nil {
-			return fmt.Errorf("seed candidate user: %w", err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("seed candidate user: %w", err)
-	}
-	profile := c.CandidateProfile()
-	if _, err := s.matches.GetProfile(ctx, profile.UserID); errors.Is(err, app.ErrNotFound) {
-		if err := s.matches.PutProfile(ctx, profile, 0); err != nil {
-			return fmt.Errorf("seed candidate profile: %w", err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("seed candidate profile: %w", err)
-	}
-	prefs := c.CandidatePreferences()
-	if _, err := s.matches.GetPreferences(ctx, prefs.UserID); errors.Is(err, app.ErrNotFound) {
-		if err := s.matches.PutPreferences(ctx, prefs, 0); err != nil {
-			return fmt.Errorf("seed candidate preferences: %w", err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("seed candidate preferences: %w", err)
 	}
 	return nil
 }
@@ -517,6 +689,10 @@ func (r *Runtime) measure(elapsed time.Duration, counters tick.Counters) rg.Reso
 			actual[resource] = counters.Items
 		case "notifications":
 			actual[resource] = counters.Messages
+		case "inference_operations":
+			if r.ai != nil {
+				actual[resource] = r.ai.dispatched.Load()
+			}
 		default:
 			actual[resource] = r.cost[resource]
 		}
@@ -526,6 +702,8 @@ func (r *Runtime) measure(elapsed time.Duration, counters tick.Counters) rg.Reso
 	return actual
 }
 
+func (r *Runtime) Webhook() *telegram.Webhook { return r.webhook }
+
 func (r *Runtime) Close() error {
 	r.runs.Wait()
 	if r.close == nil {
@@ -534,15 +712,24 @@ func (r *Runtime) Close() error {
 	return r.close()
 }
 
-type controlStep struct{ ctl *control.Control }
+type controlStep struct {
+	ctl   *control.Control
+	clock app.Clock
+	log   *slog.Logger
+}
 
 func (controlStep) Name() string { return "control" }
 
 func (controlStep) Control() bool { return true }
 
 func (s controlStep) Run(ctx context.Context, _ *tick.Run) error {
-	if _, err := s.ctl.Status(ctx); err != nil {
+	at := s.clock.Now()
+	_, usage, err := s.ctl.Observe(ctx)
+	if err != nil {
 		return fmt.Errorf("control status: %w", err)
+	}
+	if err := s.ctl.ReportQuota(ctx, usage, at); err != nil {
+		s.log.WarnContext(ctx, "quota events", "error", err)
 	}
 	return nil
 }
@@ -583,9 +770,21 @@ func (r *Runtime) Run(ctx context.Context) (tick.Report, error) {
 func (r *Runtime) RunMeasured(ctx context.Context, started time.Time) (tick.Report, rg.ResourceCost, error) {
 	r.started.Store(&started)
 	r.measured.Store(nil)
+	if r.ai != nil {
+		r.ai.dispatched.Store(0)
+	}
 	id := rand.Text()
+	begin := time.Now()
 	report, err := r.execute(ctx, id, time.Now().UTC())
+	elapsed := time.Since(begin)
 	r.lastTick.Store(new(time.Now()))
+	if r.metrics != nil {
+		r.metrics.tick(report.Outcome, elapsed, report.Steps, report.Mode)
+		if r.notify != nil {
+			notices := r.notify.Result()
+			r.metrics.notifications(notices.Sent, notices.Failed)
+		}
+	}
 	level := slog.LevelInfo
 	if err != nil {
 		level = slog.LevelError
@@ -597,6 +796,9 @@ func (r *Runtime) RunMeasured(ctx context.Context, started time.Time) (tick.Repo
 	attrs := []any{"correlation_id", id, "outcome", report.Outcome, "mode", report.Mode}
 	if r.meter != nil {
 		attrs = append(attrs, "dynamodb_read_units", measured["dynamodb_read_units"], "dynamodb_write_units", measured["dynamodb_write_units"])
+	}
+	if errors.Is(err, rg.ErrClock) {
+		attrs = append(attrs, "clock", "refused", "remedy", "admin reset-clock")
 	}
 	r.log.Log(ctx, level, "tick", attrs...)
 	if err != nil {
@@ -657,6 +859,9 @@ func (s usageStep) Run(ctx context.Context, _ *tick.Run) error {
 }
 
 func (r *Runtime) Serve(ctx context.Context) error {
+	if r.metrics != nil {
+		r.metrics.begin()
+	}
 	timer := time.NewTicker(r.interval)
 	defer timer.Stop()
 	var purged time.Time

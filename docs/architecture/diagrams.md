@@ -11,6 +11,7 @@ flowchart TB
     GH["Greenhouse job board API"]
     LV["Lever postings API"]
     AB["Ashby posting API"]
+    RSS["Optional RSS and Atom feeds"]
     N8N["Optional n8n instance"]
     OPER["Operator admin CLI"]
     HOST["AWS account or local container host"]
@@ -25,6 +26,7 @@ flowchart TB
     TICK -->|"https GET with a host allowlist"| GH
     TICK -->|"https GET paginated with skip and limit"| LV
     TICK -->|"https GET one request per board"| AB
+    TICK -->|"https GET configured feeds"| RSS
     TICK --> GOV
     TICK --> STORE
     GOV --> STORE
@@ -56,10 +58,11 @@ flowchart TB
         GOV["resourcegovernor with its Store port"]
     end
     subgraph INFRA["internal/infrastructure"]
-        FETCH["Fetch engine with Greenhouse Lever and Ashby adapters"]
+        FETCH["Fetch engine with Greenhouse Lever Ashby and RSS adapters"]
         DDB["DynamoDB single table adapter"]
         SQL["SQLite adapter mirroring the same table"]
-        TG["Telegram polling adapter"]
+        PG["PostgreSQL adapter"]
+        TG["Telegram polling and webhook adapter"]
         API["Private HTTP API for events and commands"]
         FT["AWS free tier usage adapter"]
     end
@@ -73,10 +76,12 @@ flowchart TB
     FETCH -.->|"implements"| PORTS
     DDB -.->|"implements"| PORTS
     SQL -.->|"implements"| PORTS
+    PG -.->|"implements"| PORTS
     TG -.->|"implements"| PORTS2
     FT -.->|"implements"| PORTS2
     DDB -.->|"implements"| GOV
     SQL -.->|"implements"| GOV
+    PG -.->|"implements"| GOV
 ```
 
 ### AWS deployment architecture
@@ -126,37 +131,50 @@ Compose starts only the selected profiles, binds published ports to the loopback
 flowchart TB
     HOST["Host loopback 127.0.0.1"]
     subgraph CORE["Profile core"]
-        APP["jobradar serve non root with a read only root filesystem"]
-        DATA["Named volume for the SQLite database"]
-    end
-    subgraph EMU["Profile aws-emulation"]
-        DDB["DynamoDB Local"]
-        APPAWS["jobradar with the DynamoDB adapter"]
-        EMUVOL["Named volume for DynamoDB Local data"]
-    end
-    subgraph AUTO["Profile automation"]
-        N8N["n8n with restricted editor access"]
-        N8NVOL["Named volume for n8n credentials and workflows"]
+        APP["jobradar serve with SQLite"]
     end
     subgraph DEV["Profile development"]
-        MOCK["Mock job providers"]
-        MTG["Mock Telegram API"]
+        APPDEV["jobradar-dev"]
+        MOCK["mock"]
     end
-    LIM["Requests 50m CPU and 64Mi, limits 500m CPU and 256Mi, one replica"]
-    DEF["Profiles ai and extended are deferred until their adapters exist"]
-    HOST -->|"published ports bound to loopback"| APP
+    subgraph EMU["Profile aws-emulation"]
+        APPAWS["jobradar-aws"]
+        DDB["dynamodb-local in memory"]
+        MOCKAWS["mock-aws"]
+    end
+    subgraph AUTO["Profile automation"]
+        APPAUTO["jobradar-automation"]
+        N8N["n8n"]
+        MOCKAUTO["mock-automation"]
+    end
+    subgraph AI["Profile ai"]
+        APPAI["jobradar-ai"]
+        OLL["ollama, no published port"]
+    end
+    subgraph AIT["Profile ai-test"]
+        APPAIT["jobradar-ai-test"]
+        MOCKAI["mock-ai"]
+    end
+    subgraph EXT["Profile extended"]
+        APPEXT["jobradar-extended"]
+        PG["postgres, no published port"]
+        MOCKEXT["mock-extended"]
+    end
+    HOST -->|"published ports"| APP
+    HOST --> APPDEV
+    HOST --> APPAWS
     HOST --> N8N
-    HOST --> DDB
-    HOST --> MOCK
-    HOST --> MTG
-    APP --> DATA
-    APP --> LIM
-    APP -->|"fetches the mock boards"| MOCK
-    APP -->|"polls the mock bot API"| MTG
+    HOST --> APPAI
+    HOST --> APPAIT
+    HOST --> APPEXT
+    APPDEV --> MOCK
     APPAWS --> DDB
-    DDB --> EMUVOL
-    N8N --> N8NVOL
-    N8N -->|"pull events and authenticated commands"| APP
+    APPAWS --> MOCKAWS
+    N8N -->|"pull events and authenticated commands"| APPAUTO
+    APPAI --> OLL
+    APPAIT --> MOCKAI
+    APPEXT --> PG
+    APPEXT --> MOCKEXT
 ```
 
 ### Kubernetes deployment architecture
@@ -167,15 +185,15 @@ The Helm chart installs either a CronJob or a single replica Deployment accordin
 flowchart TB
     OP["Operator workstation"]
     KIND["kind cluster used for integration tests"]
-    MODE["Helm value mode selects cron or server"]
+    MODE["Helm value mode selects cronjob or server"]
     subgraph NS["Namespace jobradar"]
         SA["ServiceAccount with minimal RBAC"]
         CM["ConfigMap holding the JSON config"]
-        SEC["Secret references for the bot token and the bearer token"]
+        SEC["Secret references for the bot token and the n8n key"]
         CJ["CronJob tick with concurrencyPolicy Forbid"]
         DEP["Deployment serve one replica with strategy Recreate"]
         PVC["PersistentVolumeClaim for the SQLite file"]
-        NP["NetworkPolicy limiting egress to provider hosts"]
+        NP["NetworkPolicy allowing egress to DNS, TCP 443 and the mock"]
         RQ["ResourceQuota capping namespace totals"]
         LR["LimitRange supplying default requests and limits"]
         N8N["Optional n8n component disabled by default"]
@@ -235,7 +253,7 @@ flowchart TB
 
 ### Job discovery sequence
 
-One tick executes the eleven ordered steps inside its deadline and defers whatever does not fit to the next invocation.
+One tick handles control and Telegram under an emergency reservation, then takes the lease, reserves and runs the ordinary steps inside its deadline.
 
 ```mermaid
 sequenceDiagram
@@ -248,24 +266,26 @@ sequenceDiagram
     participant Telegram
     participant Outbox
     Scheduler->>Tick: invoke with a deadline of timeout minus 3 s
-    Tick->>State: step 1 read system state and stop if paused
-    Tick->>State: step 2 take the scheduler lease by conditional write
-    State-->>Tick: lease held or already owned by another run
-    Tick->>Governor: step 3 settle expired reservations as fully used
-    Tick->>Governor: step 4 reserve the worst case tick cost
+    Tick->>Governor: reserve control capacity from the emergency pool
+    Tick->>State: control step
+    Note over Tick,Governor: the usage step runs here when an AWS usage provider is configured
+    Tick->>Telegram: telegram step, getUpdates or queued webhook updates
+    Tick->>State: take the scheduler lease by conditional write
+    Tick->>Governor: settle expired reservations as fully used
+    Tick->>State: stop if paused
+    Tick->>Governor: reserve the worst case tick cost
     Governor-->>Tick: reservation granted or refused
-    Tick->>Telegram: step 5 getUpdates and handle allowlisted commands
-    Telegram-->>Tick: updates and the new persisted offset
-    Tick->>Store: step 6 load the source partition and keep due sources
-    Store-->>Tick: sources ordered by tier then overdue time
-    Tick->>Provider: step 6 fetch while tokens budget and deadline allow
+    Tick->>Store: discovery step, load sources and keep due ones
+    Tick->>Provider: fetch while tokens budget and deadline allow
     Provider-->>Tick: postings new cache state notModified and stats
-    Tick->>Store: step 7 normalize dedup and persist deltas
-    Tick->>Store: step 8 match new or changed jobs
-    Tick->>Outbox: step 9 drain the notification outbox
-    Tick->>Outbox: step 10 append integration events
-    Tick->>Governor: step 11 commit actual usage
-    Tick->>State: step 11 recompute mode and release the lease
+    Tick->>Store: normalize dedup persist and match
+    Tick->>Outbox: queue matches and append integration events
+    Note over Tick,Store: optional AI step then optional source discovery step
+    Tick->>Outbox: notify step drains the outbox
+    Tick->>Telegram: sendMessage
+    Tick->>Store: heartbeat step
+    Tick->>Governor: commit actual usage
+    Tick->>State: release the lease
 ```
 
 ### Job matching sequence
@@ -280,7 +300,7 @@ sequenceDiagram
     participant Profile
     participant MatchStore
     participant Outbox
-    Tick->>JobStore: read jobs created or changed in step 7
+    Tick->>JobStore: read jobs created or changed during discovery
     JobStore-->>Tick: canonical job with a 1 KB excerpt and extracted fields
     Tick->>Profile: load profile preferences and hard dimension settings
     Profile-->>Tick: weights skills 30 seniority 25 geography 20 experience 15 languages 10
@@ -310,7 +330,7 @@ sequenceDiagram
     participant State
     participant Telegram
     participant Candidate
-    Tick->>Outbox: step 9 read entries ordered by time
+    Tick->>Outbox: notify step reads entries ordered by time
     Outbox-->>Tick: pending notifications for the allowlisted chat
     Note over Tick,Outbox: the first sync of a source is a silent baseline
     loop at most 1 message per second per chat and capped per tick
@@ -321,7 +341,7 @@ sequenceDiagram
     end
     Tick->>State: keep the remaining entries for the next tick
     Candidate->>Telegram: tap a button or send a command
-    Tick->>Telegram: step 5 of the next tick calls getUpdates with the stored offset
+    Tick->>Telegram: telegram step of the next tick reads updates
     Telegram-->>Tick: callback queries and commands from allowlisted user ids only
     Tick->>State: persist the new offset and the application state change
     Note over Tick,Telegram: a paused tick still polls Telegram so resume works
@@ -337,18 +357,18 @@ sequenceDiagram
     participant Governor
     participant Period
     participant Usage
-    Tick->>Governor: step 3 settle expired open reservations
+    Tick->>Governor: settle expired open reservations
     Governor->>Period: mark them fully used and keep claimed unchanged
     Tick->>Usage: read account wide usage
     Usage-->>Governor: provider actual and local used in the last 24 h
     Governor->>Governor: effective equals max of local used and provider actual plus the last 24 h
-    Tick->>Governor: step 4 Reserve with the tick id and the worst case cost
+    Tick->>Governor: Reserve with the tick id and the worst case cost
     Governor->>Period: one transaction creating the reservation and adding cost to claimed
     Period-->>Governor: condition claimed less than or equal to cutoff minus cost holds
     Governor-->>Tick: reservation granted
     Note over Governor,Period: the same id returns the existing reservation, so retries are idempotent
     Tick->>Tick: run the fetch match and notify work
-    Tick->>Governor: step 11 Commit with the actual cost
+    Tick->>Governor: Commit with the actual cost
     Governor->>Period: claimed plus actual minus reserved and used plus actual
     Governor-->>Tick: mode recomputed from utilization and forecast
     Tick->>Governor: Release only when the work provably never started
@@ -497,6 +517,8 @@ erDiagram
 ```
 
 ### CI/CD pipeline
+
+This is the design. The current workflow has no plan, deployment or apply job; [engineering](engineering.md#cicd-pipeline) lists the jobs that exist.
 
 Pull requests run the repository gate and the validation stages that extend it without touching a cloud account, while packaging and deployment planning lead to an apply that only a human can approve.
 

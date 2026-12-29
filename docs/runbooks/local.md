@@ -171,11 +171,11 @@ an empty database and applies the migrations again.
 
 ## Governor clock reset
 
-Use this procedure when a confirmed bad clock reading put `LastActedAt` more than one minute ahead of the correct UTC time and admissions return `ErrUnreliable`. The reset is a governor API operation.
+Use this procedure when the verified UTC time is more than one minute behind `LastActedAt` or exceeds `LastActedAt + MaxClockAdvance` with a positive bound. A long idle interval can exceed the bound because unchanged reads leave the action time unchanged. The reset is a governor API operation.
 
 1. Stop workers and scheduled ticks. Correct the clocks on every writer and verify the current UTC time independently.
-2. On the affected store, call `governor.ResetClock(ctx, now, actor, reason)` with the verified time, the operator identity and the reason for the correction. Both strings must be nonempty. If the conditional write conflicts, check for another writer and verify the time again.
-3. Check `governor.PauseState(ctx)` for a manual pause with the supplied actor and reason. Review open holds, usage and the provider snapshot before resuming. **Usage recorded during the bad reading stays in the future period.** The reset leaves counters, holds and the ledger unchanged. Keep work paused if current charges cannot be verified.
+2. On the affected store, call `governor.ResetClock(ctx, now, actor, reason)` with the verified time, the operator identity and the reason for the correction. The time must be nonzero and both strings must be nonempty. If the conditional write conflicts, check for another writer and verify the time again.
+3. Check `governor.PauseState(ctx)` for a manual pause with the supplied actor and reason. Review open holds, usage and the provider snapshot before resuming. The reset preserves counters, holds, ledger entries and the provider snapshot. Future ledger buckets count at the corrected time for overlap and forecast. If the stored snapshot is dated after the corrected time, call `governor.Reconcile(ctx, snapshot)` with a verified current snapshot. Keep work paused if current charges cannot be verified.
 4. Call `governor.Resume(ctx, actor)` through the existing resume control. If the governor refuses, resolve the accounting or mode restriction first. Verify the operating mode and current period before restarting workers and ticks.
 
 ## Open assumptions

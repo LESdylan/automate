@@ -1,0 +1,24 @@
+[
+  {
+    "id": "createdat-numeric",
+    "hostedUrl": "https://jobs.lever.example/aurora-widgets/createdat-numeric",
+    "applyUrl": "https://jobs.lever.example/aurora-widgets/createdat-numeric/apply",
+    "workplaceType": "onsite",
+    "createdAt": 1767225600000
+  },
+  {
+    "id": "createdat-string",
+    "createdAt": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": "createdat-absent"
+  },
+  {
+    "id": "createdat-fractional",
+    "createdAt": 1767225600000.5
+  },
+  {
+    "id": "createdat-null",
+    "createdAt": null
+  }
+]

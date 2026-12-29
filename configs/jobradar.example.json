@@ -9,6 +9,19 @@
     "max_clock_advance": ""
   },
   "http": {"listen": "127.0.0.1:8080"},
+  "metrics": {"enabled": false, "listen": "127.0.0.1:9090"},
+  "ai": {
+    "enabled": false,
+    "base_url": "",
+    "model": "",
+    "timeout": "10s",
+    "max_per_tick": 5,
+    "max_per_day": 60,
+    "min_unknown": 2,
+    "high_value_score": 75,
+    "min_confidence": 0.8,
+    "allow_remote": false
+  },
   "providers": {
     "greenhouse": "https://boards-api.greenhouse.io",
     "lever": "https://api.lever.co",

@@ -1,0 +1,322 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	app "github.com/univers42/jobRadar42/internal/application"
+	"github.com/univers42/jobRadar42/internal/application/discovery"
+	"github.com/univers42/jobRadar42/internal/application/enrichment"
+	"github.com/univers42/jobRadar42/internal/application/tick"
+	"github.com/univers42/jobRadar42/internal/config"
+	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	"github.com/univers42/jobRadar42/internal/domain/jobs"
+	"github.com/univers42/jobRadar42/internal/domain/matching"
+	"github.com/univers42/jobRadar42/internal/infrastructure/ollama"
+	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+)
+
+const (
+	aiMargin    = time.Second
+	aiPageSize  = 100
+	aiScanLimit = 200
+	aiMaxPages  = 100
+)
+
+type aiStep struct {
+	matches    app.MatchStore
+	jobs       app.JobStore
+	outbox     app.OutboxStore
+	cache      *enrichment.Cache
+	store      enrichment.Store
+	budget     *enrichment.Budget
+	cfg        enrichment.Config
+	model      string
+	users      []string
+	threshold  int
+	timeout    time.Duration
+	clock      app.Clock
+	log        *slog.Logger
+	dispatched atomic.Int64
+}
+
+func aiEnrichmentConfig(c config.Config) enrichment.Config {
+	cfg := enrichment.DefaultConfig()
+	cfg.Enabled = c.AI.Enabled
+	cfg.MinUnknown = c.AI.MinUnknown
+	cfg.HighValueScore = c.AI.HighValueScore
+	cfg.MinConfidence = c.AI.MinConfidence
+	cfg.MaxPerTick = c.AI.MaxPerTick
+	cfg.MaxPerDay = c.AI.MaxPerDay
+	cfg.Matching.NotifyThreshold = c.Discovery.NotifyThreshold
+	return cfg
+}
+
+func buildAI(c config.Config, s storage, log *slog.Logger) (*aiStep, error) {
+	if !c.AI.Enabled {
+		return nil, nil
+	}
+	timeout, err := c.AI.Every()
+	if err != nil {
+		return nil, err
+	}
+	client, err := ollama.New(ollama.Config{BaseURL: c.AI.BaseURL, Model: c.AI.Model, Timeout: timeout, AllowRemote: c.AI.AllowRemote})
+	if err != nil {
+		return nil, fmt.Errorf("ai analyzer: %w", err)
+	}
+	cfg := aiEnrichmentConfig(c)
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("ai config: %w", err)
+	}
+	store := enrichment.NewMemoryStore()
+	return &aiStep{
+		matches:   s.matches,
+		jobs:      s.jobs,
+		outbox:    s.outbox,
+		cache:     enrichment.NewCache(client, store, c.AI.Model),
+		store:     store,
+		budget:    enrichment.NewBudget(cfg),
+		cfg:       cfg,
+		model:     c.AI.Model,
+		users:     slices.Clone(c.Discovery.UserIDs),
+		threshold: c.Discovery.NotifyThreshold,
+		timeout:   timeout,
+		clock:     clock{},
+		log:       log,
+	}, nil
+}
+
+func (s *aiStep) Name() string { return "ai" }
+
+func (s *aiStep) Control() bool { return false }
+
+func (s *aiStep) Run(ctx context.Context, run *tick.Run) error {
+	s.budget.BeginTick()
+	if run.Mode != rg.Normal && run.Mode != rg.Optimized {
+		return nil
+	}
+	now := s.clock.Now()
+	for _, id := range s.users {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		user, profile, prefs, ok := s.load(ctx, id)
+		if !ok {
+			continue
+		}
+		if err := s.scan(ctx, run, user, profile, prefs, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *aiStep) load(ctx context.Context, id string) (candidates.User, candidates.CandidateProfile, candidates.UserPreferences, bool) {
+	user, err := s.matches.GetUser(ctx, id)
+	if err != nil {
+		s.warn(ctx, "ai load user", err)
+		return candidates.User{}, candidates.CandidateProfile{}, candidates.UserPreferences{}, false
+	}
+	profile, err := s.matches.GetProfile(ctx, id)
+	if err != nil {
+		s.warn(ctx, "ai load profile", err)
+		return candidates.User{}, candidates.CandidateProfile{}, candidates.UserPreferences{}, false
+	}
+	prefs, err := s.matches.GetPreferences(ctx, id)
+	if err != nil {
+		s.warn(ctx, "ai load preferences", err)
+		return candidates.User{}, candidates.CandidateProfile{}, candidates.UserPreferences{}, false
+	}
+	return user, profile, prefs, true
+}
+
+func (s *aiStep) warn(ctx context.Context, message string, err error) {
+	if errors.Is(err, app.ErrNotFound) {
+		return
+	}
+	s.log.WarnContext(ctx, message, "error", err)
+}
+
+func (s *aiStep) scan(ctx context.Context, run *tick.Run, user candidates.User, profile candidates.CandidateProfile, prefs candidates.UserPreferences, now time.Time) error {
+	cursor := ""
+	for scanned := 0; scanned < aiScanLimit; {
+		page, err := s.matches.ListMatches(ctx, user.UserID, aiPageSize, cursor)
+		if err != nil {
+			s.warn(ctx, "ai list matches", err)
+			return nil
+		}
+		for _, match := range page.Items {
+			if scanned >= aiScanLimit {
+				return nil
+			}
+			scanned++
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			s.consider(ctx, run, user, profile, prefs, match, now)
+		}
+		if page.Cursor == "" {
+			return nil
+		}
+		cursor = page.Cursor
+	}
+	return nil
+}
+
+func (s *aiStep) consider(ctx context.Context, run *tick.Run, user candidates.User, profile candidates.CandidateProfile, prefs candidates.UserPreferences, match candidates.JobMatch, now time.Time) {
+	result := matchResult(match, s.threshold)
+	if !enrichment.Select(s.cfg, result, run.Mode) {
+		return
+	}
+	job, err := s.jobs.GetJob(ctx, match.JobID)
+	if err != nil || job.Status != jobs.Active || job.ContentHash != match.JobHash {
+		return
+	}
+	request := enrichment.NewRequest(s.cfg, profile, prefs, job, result)
+	key := enrichment.KeyFor(request, s.model)
+	analyzed, hit, err := s.store.Get(ctx, key)
+	if err != nil {
+		s.warn(ctx, "ai cache read", err)
+		return
+	}
+	if hit {
+		s.log.DebugContext(ctx, "ai analysis", "outcome", "cache", "job_id", match.JobID)
+	} else {
+		if run.Remaining() <= s.timeout+aiMargin {
+			return
+		}
+		if !s.budget.Admit(result, run.Mode, now) {
+			return
+		}
+		call, cancel := context.WithTimeout(ctx, s.timeout)
+		analyzed, err = s.cache.Analyze(call, request)
+		cancel()
+		s.dispatched.Add(1)
+		if err != nil {
+			s.log.WarnContext(ctx, "ai analysis", "outcome", "error", "kind", aiKind(err), "job_id", match.JobID, "error", err)
+			return
+		}
+		s.log.InfoContext(ctx, "ai analysis", "outcome", "ok", "job_id", match.JobID)
+	}
+	updated := enrichment.Apply(s.cfg, result, analyzed)
+	if updated.Score == result.Score && slices.Equal(updated.Dimensions, result.Dimensions) {
+		return
+	}
+	stored := match
+	stored.Verdicts = verdictMap(updated)
+	stored.Score = float64(updated.Score)
+	stored.Explanation = strings.Join(updated.Explanation, "\n")
+	stored.MatchedSkills = updated.MatchedSkills
+	stored.MissingSkills = updated.MissingSkills
+	if err := s.matches.PutMatch(ctx, stored, match.Version); err != nil {
+		s.warn(ctx, "ai store match", err)
+		return
+	}
+	switch {
+	case updated.Notify && !result.Notify && match.IntentID == nil && user.Enabled && prefs.AlertsEnabled:
+		s.enqueue(ctx, user, job, stored, match.Version+1, now)
+	case !updated.Notify && result.Notify && match.IntentID != nil:
+		s.withdraw(ctx, *match.IntentID, now)
+	}
+}
+
+func (s *aiStep) enqueue(ctx context.Context, user candidates.User, job jobs.Job, match candidates.JobMatch, version int64, now time.Time) {
+	chatID := user.TelegramUserID
+	if user.ChatID != nil {
+		chatID = *user.ChatID
+	}
+	item, notice, err := discovery.Intent(user.UserID, chatID, job, match, now)
+	if err != nil {
+		s.warn(ctx, "ai encode notification", err)
+		return
+	}
+	if err := s.outbox.Enqueue(ctx, item, notice, version); err != nil && !errors.Is(err, app.ErrConflict) {
+		s.warn(ctx, "ai enqueue notification", err)
+	}
+}
+
+func (s *aiStep) withdraw(ctx context.Context, id string, now time.Time) {
+	cursor := ""
+	for range aiMaxPages {
+		page, err := s.outbox.ListDue(ctx, now, aiPageSize, cursor)
+		if err != nil {
+			s.warn(ctx, "ai list outbox", err)
+			return
+		}
+		for _, item := range page.Items {
+			if item.ID != id {
+				continue
+			}
+			claimed, err := s.outbox.Claim(ctx, item.DueAt, item.ID, item.Version)
+			if err != nil {
+				return
+			}
+			if err := s.outbox.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, now); err != nil {
+				s.warn(ctx, "ai withdraw notification", err)
+			}
+			return
+		}
+		if page.Cursor == "" {
+			return
+		}
+		cursor = page.Cursor
+	}
+}
+
+func aiKind(err error) string {
+	var failure ollama.Error
+	if errors.As(err, &failure) {
+		return string(failure.Kind)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return "error"
+}
+
+func matchResult(match candidates.JobMatch, threshold int) matching.Result {
+	dimensions := make([]matching.DimensionResult, 0, len(match.Verdicts))
+	for _, name := range []matching.Dimension{matching.Category, matching.Seniority, matching.EmploymentType, matching.Geography, matching.Skills, matching.Experience, matching.Languages} {
+		verdict, ok := match.Verdicts[string(name)]
+		if !ok {
+			continue
+		}
+		dimensions = append(dimensions, matching.DimensionResult{
+			Dimension: name,
+			Verdict:   verdict.Result,
+			Score:     verdict.Score,
+			Reason:    textOf(verdict.Evidence),
+		})
+	}
+	score := int(math.Round(match.Score))
+	return matching.Result{
+		Score:         score,
+		Notify:        !match.Rejected && score >= threshold,
+		Rejected:      match.Rejected,
+		Dimensions:    dimensions,
+		MatchedSkills: match.MatchedSkills,
+		MissingSkills: match.MissingSkills,
+	}
+}
+
+func verdictMap(result matching.Result) map[string]candidates.Verdict {
+	out := make(map[string]candidates.Verdict, len(result.Dimensions))
+	for _, d := range result.Dimensions {
+		out[string(d.Dimension)] = candidates.Verdict{Result: d.Verdict, Score: d.Score, Evidence: new(d.Reason)}
+	}
+	return out
+}
+
+func textOf(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}

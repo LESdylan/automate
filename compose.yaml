@@ -163,6 +163,96 @@ services:
     ports:
       - "127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}:8081"
 
+  ollama:
+    image: ollama/ollama:0.40.26@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
+    profiles:
+      - ai
+    command:
+      - serve
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_KEEP_ALIVE: 5m
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    volumes:
+      - ollama-models:/root/.ollama
+    networks:
+      ai:
+        ipv4_address: 10.250.0.10
+    cpus: "2.00"
+    mem_limit: 4g
+    mem_reservation: 1g
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        - CMD
+        - ollama
+        - list
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  jobradar-ai:
+    <<: *jobradar
+    profiles:
+      - ai
+    command:
+      - serve
+    environment:
+      JOBRADAR_CONFIG: /etc/jobradar/jobradar.ai.json
+      JOBRADAR_AI_MODEL: ${JOBRADAR_AI_MODEL:-}
+      JOBRADAR_TELEGRAM_TOKEN: ${JOBRADAR_TELEGRAM_TOKEN:-}
+      JOBRADAR_API_TOKEN: ${JOBRADAR_API_TOKEN:-}
+    volumes:
+      - jobradar-ai-data:/data
+      - ./configs:/etc/jobradar:ro
+    networks:
+      - ai
+    ports:
+      - "127.0.0.1:${JOBRADAR_AI_HTTP_PORT:-8090}:8080"
+      - "127.0.0.1:${JOBRADAR_AI_METRICS_PORT:-9090}:9090"
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+  mock-ai:
+    <<: *jobradar
+    profiles:
+      - ai-test
+    command:
+      - mock
+    environment:
+      JOBRADAR_STORAGE_DRIVER: memory
+      JOBRADAR_HTTP_LISTEN: 0.0.0.0:8081
+    networks:
+      ai-test:
+        ipv4_address: "${JOBRADAR_AI_TEST_ANALYZER_IP:-10.251.0.10}"
+    ports:
+      - "127.0.0.1:${JOBRADAR_AI_MOCK_PORT:-8091}:8081"
+
+  jobradar-ai-test:
+    <<: *jobradar
+    profiles:
+      - ai-test
+    command:
+      - serve
+    environment:
+      JOBRADAR_CONFIG: /etc/jobradar/jobradar.ai-test.json
+      JOBRADAR_TELEGRAM_TOKEN: ${JOBRADAR_TELEGRAM_TOKEN:-dev-token}
+      JOBRADAR_API_TOKEN: ${JOBRADAR_API_TOKEN:-}
+    volumes:
+      - jobradar-ai-test-data:/data
+      - ./configs:/etc/jobradar:ro
+    networks:
+      - ai-test
+    ports:
+      - "127.0.0.1:${JOBRADAR_AI_HTTP_PORT:-8090}:8080"
+      - "127.0.0.1:${JOBRADAR_AI_METRICS_PORT:-9090}:9090"
+    depends_on:
+      mock-ai:
+        condition: service_healthy
+
   n8n:
     image: n8nio/n8n:3.7.6@sha256:159f0a34add1ebc16dfc788997f2c2d7efafc505527ce735564245520df7d7b4
     profiles:
@@ -248,9 +338,24 @@ services:
       mock-extended:
         condition: service_healthy
 
+networks:
+  ai:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.250.0.0/24
+  ai-test:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: "${JOBRADAR_AI_TEST_SUBNET:-10.251.0.0/24}"
+
 volumes:
   jobradar-data:
   jobradar-dev-data:
   jobradar-automation-data:
+  jobradar-ai-data:
+  jobradar-ai-test-data:
+  ollama-models:
   jobradar-postgres-data:
   n8n-data:

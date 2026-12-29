@@ -51,8 +51,8 @@ func MatchedEvent(match candidates.JobMatch, sourceID string, threshold int, not
 	return envelope, true, nil
 }
 
-func (s *Step) appendMatched(ctx context.Context, match candidates.JobMatch, sourceID string, notified bool, now time.Time) error {
-	event, ok, err := MatchedEvent(match, sourceID, s.cfg.NotifyThreshold, notified, now)
+func (s *Step) appendMatched(ctx context.Context, match candidates.JobMatch, sourceID string, threshold int, notified bool, now time.Time) error {
+	event, ok, err := MatchedEvent(match, sourceID, threshold, notified, now)
 	if err != nil || !ok {
 		return err
 	}

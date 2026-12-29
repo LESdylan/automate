@@ -15,24 +15,27 @@ steps are not registered and the binary still runs.
 |---|---|---|
 | `telegram.token_env` | `JOBRADAR_TELEGRAM_TOKEN` | Name of the environment variable holding the bot token |
 | `telegram.api_base_url` | `https://api.telegram.org` | Bot API base URL; `http` is accepted only with `providers.allow_private_networks` |
-| `telegram.allowed_user_ids` | `[]` | Telegram user IDs allowed to act; an empty list authorises nobody |
-| `telegram.chat_id` | `0` | Chat for the emergency notice; `0` falls back to the first allowed user ID |
+| `telegram.allowed_user_ids` | `[]` | Telegram user IDs allowed to act; when empty, derived from the configured users; without any user it authorises nobody |
+| `telegram.admin_user_ids` | `[]` | Telegram user IDs with the admin role; when empty, derived from the configured users |
+| `telegram.chat_id` | `0` | Chat for the emergency notice; `0` falls back to the first admin when `users` is set, otherwise to the first allowed user ID |
 | `telegram.max_messages_per_tick` | `10` | Upper bound on outbox sends in one tick |
+| `telegram.max_notifications_per_user_per_day` | 20 with `users`, otherwise unlimited | Notifications per user and UTC day |
 | `telegram.mode` | `polling` | `polling` or `webhook`; see [Webhook mode](#webhook-mode) |
 | `telegram.webhook.listen` | `127.0.0.1:8443` | Address of the webhook listener; opened only by `serve` in `webhook` mode |
 | `telegram.webhook.path` | `/telegram/webhook` | The only path the listener answers |
 | `telegram.webhook.secret_env` | `JOBRADAR_TELEGRAM_WEBHOOK_SECRET` | Name of the environment variable holding the webhook secret |
-| `discovery.user_ids` | `[]` | Domain user IDs the bot resolves against the Telegram identity |
-| `discovery.notify_threshold` | `60` | Minimum match score that enqueues a notification |
-| `candidate.*` | empty | Candidate identity, profile and preferences seeded at start-up |
+| `discovery.user_ids` | `[]` | Users that are matched; when empty, derived from the configured users |
+| `discovery.notify_threshold` | `60` | Minimum match score that enqueues a notification, for a user whose own `threshold` is `0` or absent |
+| `candidate.*` | empty | One user, with the admin role: identity, profile and preferences seeded at start-up |
+| `users` | `[]` | Several users with the same fields plus `role`; cannot be combined with `candidate`. See [Several users in one deployment](../architecture/multi-user.md) |
 
 `candidate.user_id` empty disables seeding. When it is set, `candidate.telegram_user_id` must be a
 positive integer string and the profile and preferences must pass the domain validators. Seeding is
-idempotent: an existing user, profile or preference item is left untouched. Null list fields stay
+idempotent: a record is written only when it is missing or differs from the configuration. Null list fields stay
 unknown; an explicit `[]` is a known empty list and is treated as an explicit restriction by the
 matching engine.
 
-The candidate section exists because matching, enqueueing and the bot all need a stored user,
+The `candidate` and `users` sections exist because matching, enqueueing and the bot all need a stored user,
 profile and preferences, and no other provisioning path is built into this binary.
 
 | Environment variable | Effect |
@@ -52,23 +55,26 @@ Each command answers with exactly one message. Arguments are data: they are vali
 `ArgumentLimit` runes and escaped, never used as a format string. An unknown command, a plain text
 message or a command with a `@botname` suffix resolves to the help text.
 
-| Command | Answer | Writes |
-|---|---|---|
-| `/start`, `/help` | Command list | None |
-| `/latest` | 5 most recent matches, newest first | None |
-| `/top` | 5 highest scores among the scanned matches | None |
-| `/saved` | Up to 5 applications in state `saved` | None |
-| `/applied` | Up to 5 applications in state `applied` | None |
-| `/preferences` | Read-only preference summary; unset lists read `not stated` | None |
-| `/companies` | Enabled sources with company name and source ID | None |
-| `/addcompany <provider> <token> [name]` | Confirmation, or the validation rule that failed | Company if absent, source with a pending baseline |
-| `/removecompany <provider> <token>` | Confirmation | Source disabled, history kept |
-| `/sources` | Per source: state, baseline, last success, next attempt, failures | None |
-| `/stats` | Counts of jobs, matches, notifications, applications | None |
-| `/health` | Mode, pause flag, last heartbeat, breaker-open sources | None |
-| `/budget` | Per resource: used, claimed, limit, percentage; mode | None |
-| `/pause [reason]` | `Paused: <reason>` or the failure | Manual pause through the control port |
-| `/resume` | `Resumed.` or the failure | Manual release through the control port |
+| Command | Role | Answer | Writes |
+|---|---|---|---|
+| `/start`, `/help` | member | Command list | None |
+| `/latest` | member | 5 most recent matches, newest first | None |
+| `/top` | member | 5 highest scores among the scanned matches | None |
+| `/saved` | member | Up to 5 applications in state `saved` | None |
+| `/applied` | member | Up to 5 applications in state `applied` | None |
+| `/preferences` | member | Read-only preference summary; unset lists read `not stated` | None |
+| `/companies` | member | Enabled sources with company name and source ID | None |
+| `/addcompany <provider> <token> [name]` | admin | Confirmation, or the validation rule that failed | Company if absent, source with a pending baseline |
+| `/removecompany <provider> <token>` | admin | Confirmation | Source disabled, history kept |
+| `/suggest <url or provider:token>` | member | Submitted, already known, or the reason of a refusal | Source candidate pending validation |
+| `/approve <source id>` | admin | Activated, or the reason it cannot be | Source activated with a pending baseline |
+| `/reject <source id> [reason]` | admin | Rejected, or the reason it cannot be | Source candidate rejected |
+| `/sources` | member | Per source: state, baseline, last success, next attempt, failures | None |
+| `/stats` | member | Counts of jobs, matches, notifications, applications | None |
+| `/health` | admin | Mode, pause flag, last heartbeat, breaker-open sources | None |
+| `/budget` | admin | Per resource: used, claimed, limit, percentage; mode | None |
+| `/pause [reason]` | admin | `Paused: <reason>` or the failure | Manual pause through the control port |
+| `/resume` | admin | `Resumed.` or the failure | Manual release through the control port |
 
 `/addcompany` and `/removecompany` accept only `greenhouse`, `lever` and `ashby` and a token matching
 `^[A-Za-z0-9_-]{1,64}$`; the source ID is the lowercased `provider:token` pair. `/addcompany` never
@@ -164,6 +170,8 @@ Backoff: `delay = min(max(base × 2^(attempts − 1), retry_after), cap)` with `
 | Bound | Value | Behaviour |
 |---|---|---|
 | Per-tick messages | `telegram.max_messages_per_tick` | The step stops after that many sends |
+| Per-user daily limit | `telegram.max_notifications_per_user_per_day` | The remaining notices of that user wait for the next UTC day |
+| Rotation | One message per user per round | The step starts after the user it served last |
 | Per-chat spacing | 1 second | An injected sleep waits out the remainder before the next send to the same chat |
 | Per-message budget | `discovery.source_budget` | The step stops when `run.Remaining()` is below it |
 | Operating mode | `CRITICAL` or `PAUSED` | No ordinary notification is sent; only the emergency notice from the control port goes out |
@@ -249,9 +257,18 @@ Limits of this mode:
 
 An update whose user ID is not in `telegram.allowed_user_ids` is skipped without any reply and
 without an acknowledgement; the offset still advances and the update is counted in
-`Result.Unauthorized`. An empty allowlist authorises nobody. The domain user for a command is
-resolved by matching the Telegram user ID against `discovery.user_ids`; when none matches, the
-commands that need a candidate answer `No candidate profile is linked to this Telegram user.`
+`Result.Unauthorized`. The domain user for a command is resolved by matching the Telegram user ID
+against the configured users; when none matches, the commands that need a candidate answer
+`No candidate profile is linked to this Telegram user.`
+
+| Sender | Answer |
+|---|---|
+| Admin | Every command |
+| Member | `Only admins can use this command.` for the admin commands above; every other command uses the member's own data |
+| Disabled user, admin or member | `This account is disabled.` for every command and button |
+
+A deployment with an allowlist but no `candidate`, no `users` and no `telegram.admin_user_ids` has no
+admin, so nobody can use the admin commands there.
 
 ## Tick order
 
@@ -304,7 +321,9 @@ system on the first tick that does any work.
 |---|---|---|
 | No `telegram` or `notify` step in the tick report | The token variable is empty | Export the variable named by `telegram.token_env` |
 | Every update is ignored | `allowed_user_ids` is empty or does not contain the sender | Set the allowlist to the real Telegram user IDs |
-| Commands answer `No candidate profile is linked` | No `candidate` section, or `discovery.user_ids` does not include the seeded user | Set `candidate.user_id` and list it in `discovery.user_ids` |
+| Commands answer `No candidate profile is linked` | No `candidate` section, or `discovery.user_ids` does not include the seeded user | Set `candidate.user_id` or add the user to `users`; leave `discovery.user_ids` empty or list the user in it |
+| Commands answer `Only admins can use this command.` | The sender is a member, or no admin is configured | Set `role` to `admin` in `users`, or add the ID to `telegram.admin_user_ids` |
+| Start-up fails after changing a `user_id` | The Telegram ID is already stored for the former `user_id` | Keep the former `user_id` |
 | A new board never notifies | Its first sync is a silent baseline | Wait for the baseline, then publish or change a job |
 | Nothing arrives for several minutes | The source is not due until its next attempt | `/sources` shows the next attempt; the high tier base is 5 minutes |
 | `429` in the logs | Per-chat pacing exceeded | The retry path honours `Retry-After`; lower `max_messages_per_tick` |

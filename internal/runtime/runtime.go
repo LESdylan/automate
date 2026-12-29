@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -183,6 +182,7 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger, opts ...Opti
 	for _, opt := range opts {
 		opt(&options)
 	}
+	c.Derive()
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("runtime config: %w", err)
 	}
@@ -237,12 +237,6 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 			}
 		}
 	}
-	var chatID int64
-	if c.Telegram.ChatID != 0 {
-		chatID = c.Telegram.ChatID
-	} else if len(c.Telegram.AllowedUserIDs) > 0 {
-		chatID = c.Telegram.AllowedUserIDs[0]
-	}
 	messenger, webhook, err := buildMessenger(c, logger)
 	if err != nil {
 		if s.close != nil {
@@ -262,7 +256,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 	if messenger != nil {
 		notices = messenger
 	}
-	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notices, ChatID: chatID, NoticeCost: free, Usage: g, Events: s.events, Clock: clock{}})
+	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notices, ChatID: noticeChat(c), NoticeCost: free, Usage: g, Events: s.events, Clock: clock{}})
 	var rec *recorder
 	if c.Metrics.Enabled {
 		rec, err = newRecorder(ctx, c, g, s.outbox, logger, options.version)
@@ -304,7 +298,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 		}
 		return nil, err
 	}
-	if err := seedCandidate(ctx, s, c); err != nil {
+	if err := seedUsers(ctx, s.matches, c); err != nil {
 		if s.close != nil {
 			_ = s.close()
 		}
@@ -424,7 +418,7 @@ func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, 
 	}, bot.Config{
 		AllowedUserIDs: c.Telegram.AllowedUserIDs,
 		AdminUserIDs:   c.Telegram.AdminUserIDs,
-		UserIDs:        c.Discovery.UserIDs,
+		UserIDs:        configuredUsers(c),
 		Hosts:          hosts,
 	})
 }
@@ -434,10 +428,11 @@ func buildNotify(c config.Config, s storage, messenger app.Messenger, logger *sl
 		Outbox:   s.outbox,
 		Jobs:     s.jobs,
 		Matches:  s.matches,
+		State:    s.state,
 		Notifier: messenger,
 		Clock:    clock{},
 		Log:      logger,
-	}, notify.Config{MaxMessages: c.Telegram.MaxMessagesPerTick, MessageBudget: budget})
+	}, notify.Config{MaxMessages: c.Telegram.MaxMessagesPerTick, MessageBudget: budget, DailyLimit: c.Telegram.MaxNotificationsPerUserPerDay, UserIDs: configuredUsers(c)})
 }
 
 func buildDiscovery(ctx context.Context, c config.Config, s storage, providers map[sources.Provider]app.Provider, srcDisc *sourcediscovery.Service) (*discovery.Step, error) {
@@ -456,6 +451,9 @@ func buildDiscovery(ctx context.Context, c config.Config, s storage, providers m
 		UserIDs:         c.Discovery.UserIDs,
 		SourceBudget:    budget,
 		MaxSources:      c.Discovery.MaxSources,
+
+		MaxMatchesPerUser: c.Discovery.MaxMatchesPerUserPerTick,
+		Prefilter:         len(c.Users) > 0,
 	}
 	deps := discovery.Deps{
 		Sources:   s.sources,
@@ -643,53 +641,6 @@ func seedSources(ctx context.Context, s storage, c config.Config) error {
 			}
 		} else if err != nil {
 			return fmt.Errorf("seed source: %w", err)
-		}
-	}
-	return nil
-}
-
-func seedCandidate(ctx context.Context, s storage, c config.Config) error {
-	if c.Candidate.UserID == "" {
-		return nil
-	}
-	user := c.CandidateUser()
-	if _, err := s.matches.GetUser(ctx, user.UserID); errors.Is(err, app.ErrNotFound) {
-		if err := s.matches.PutUser(ctx, user, 0); err != nil {
-			return fmt.Errorf("seed candidate user: %w", err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("seed candidate user: %w", err)
-	}
-	profile := c.CandidateProfile()
-	storedProfile, err := s.matches.GetProfile(ctx, profile.UserID)
-	if errors.Is(err, app.ErrNotFound) {
-		if err := s.matches.PutProfile(ctx, profile, 0); err != nil {
-			return fmt.Errorf("seed candidate profile: %w", err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("seed candidate profile: %w", err)
-	} else {
-		profile.Version = storedProfile.Version
-		if !reflect.DeepEqual(profile, storedProfile) {
-			if err := s.matches.PutProfile(ctx, profile, storedProfile.Version); err != nil {
-				return fmt.Errorf("update candidate profile: %w", err)
-			}
-		}
-	}
-	prefs := c.CandidatePreferences()
-	storedPrefs, err := s.matches.GetPreferences(ctx, prefs.UserID)
-	if errors.Is(err, app.ErrNotFound) {
-		if err := s.matches.PutPreferences(ctx, prefs, 0); err != nil {
-			return fmt.Errorf("seed candidate preferences: %w", err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("seed candidate preferences: %w", err)
-	} else {
-		prefs.Version = storedPrefs.Version
-		if !reflect.DeepEqual(prefs, storedPrefs) {
-			if err := s.matches.PutPreferences(ctx, prefs, storedPrefs.Version); err != nil {
-				return fmt.Errorf("update candidate preferences: %w", err)
-			}
 		}
 	}
 	return nil

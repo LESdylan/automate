@@ -1,0 +1,42 @@
+{
+  "telegram": {
+    "max_messages_per_tick": 10,
+    "max_notifications_per_user_per_day": 20
+  },
+  "discovery": {
+    "max_matches_per_user_per_tick": 200,
+    "seeds": []
+  },
+  "users": [
+    {
+      "user_id": "alice-example",
+      "telegram_user_id": "1001",
+      "role": "admin",
+      "enabled": true,
+      "accepted_seniority_levels": ["junior", "mid"],
+      "categories": ["software engineering"],
+      "titles": ["backend engineer"],
+      "skills": ["go"],
+      "countries": ["FR"],
+      "remote_eligibility": ["FR"]
+    },
+    {
+      "user_id": "bob-example",
+      "telegram_user_id": "1002",
+      "role": "member",
+      "enabled": true,
+      "accepted_seniority_levels": ["senior"],
+      "titles": ["data engineer"],
+      "skills": ["python", "sql"],
+      "countries": ["DE"]
+    },
+    {
+      "user_id": "carol-example",
+      "telegram_user_id": "1003",
+      "role": "member",
+      "enabled": false,
+      "accepted_seniority_levels": ["intern"],
+      "titles": ["frontend engineer"]
+    }
+  ]
+}

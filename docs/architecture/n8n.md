@@ -137,18 +137,18 @@ Payloads carry extracted fields, a content hash and at most a 1 KB excerpt. A fu
 
 | Event type | Payload fields | `user_id` | Emitted in modes |
 |---|---|---|---|
-| `job.discovered` | `job_id`, `source_id`, `company_id`, `title`, `location`, `remote_policy`, `employment_type`, `apply_url`, `content_hash`, `excerpt`, `published_at`, `published_at_verified`, `discovered_at` | null | NORMAL, OPTIMIZED |
-| `job.updated` | `job_id`, `source_id`, `changed_fields`, `content_hash`, `previous_content_hash`, `excerpt`, `observed_at` | null | NORMAL, OPTIMIZED |
-| `job.matched` | `job_id`, `score`, `threshold`, `dimension_verdicts`, `matched_skills`, `missing_skills`, `explanation`, `notified` | required | NORMAL, OPTIMIZED |
-| `job.expired` | `job_id`, `source_id`, `last_seen_at`, `reason`, `expired_at` | null | NORMAL, OPTIMIZED |
-| `application.created` | `job_id`, `state`, `origin`, `created_at`, `external_ref` | required | all except PAUSED |
-| `application.status_changed` | `job_id`, `from_state`, `to_state`, `actor`, `changed_at`, `note` | required | all except PAUSED |
-| `source.discovered` | `source_id`, `provider`, `board_token`, `origin`, `validation_result`, `state`, `proposed_by` | null | NORMAL, OPTIMIZED |
-| `source.failed` | `source_id`, `provider`, `failure_kind`, `http_status`, `consecutive_failures`, `breaker_state`, `next_interval_seconds` | null | NORMAL, OPTIMIZED |
-| `quota.warning` | `resource`, `unit`, `period`, `used`, `claimed`, `limit`, `cutoff`, `utilization`, `forecast`, `mode` | null | all |
-| `quota.critical` | `resource`, `unit`, `period`, `used`, `claimed`, `limit`, `cutoff`, `utilization`, `forecast`, `mode`, `emergency_pool_remaining` | null | all |
-| `system.paused` | `reason`, `actor`, `paused_at`, `mode`, `resume_command` | null | all |
-| `system.resumed` | `reason`, `actor`, `resumed_at`, `mode` | null | all |
+| `job.discovered` | `job_id`, `source_id`, `company_id`, `title`, `location`, `remote_policy`, `employment_type`, `canonical_url`, `content_hash`, `excerpt`, `published_at`, `published_at_verified`, `first_observed_at` | null | NORMAL, OPTIMIZED |
+| `job.updated` | `job_id`, `source_id`, `changed_fields`, `content_hash`, `previous_content_hash`, `excerpt`, `last_observed_at` | null | NORMAL, OPTIMIZED |
+| `job.matched` | `job_id`, `score`, `threshold`, `verdicts`, `matched_skills`, `missing_skills`, `explanation`, `notified` | required | NORMAL, OPTIMIZED |
+| `job.expired` | `job_id`, `source_id`, `last_observed_at`, `reason`, `expired_at` | null | NORMAL, OPTIMIZED |
+| `application.created` | `job_id`, `state`, `origin`, `changed_at`, `external_ref` | required | all except PAUSED |
+| `application.status_changed` | `job_id`, `from`, `to`, `actor`, `changed_at`, `note` | required | all except PAUSED |
+| `source.discovered` | `source_id`, `provider`, `token`, `origin`, `validation_result`, `state`, `proposed_by` | null | NORMAL, OPTIMIZED |
+| `source.failed` | `source_id`, `provider`, `failure_kind`, `http_status`, `failure_count`, `state`, `polling_interval_seconds` | null | NORMAL, OPTIMIZED |
+| `quota.warning` | `name`, `unit`, `period`, `used`, `claimed`, `limit`, `cutoff`, `utilization`, `forecast`, `mode` | null | all |
+| `quota.critical` | `name`, `unit`, `period`, `used`, `claimed`, `limit`, `cutoff`, `utilization`, `forecast`, `mode`, `emergency_pool_remaining` | null | all |
+| `system.paused` | `reason`, `actor`, `changed_at`, `mode`, `resume_command` | null | all |
+| `system.resumed` | `reason`, `actor`, `changed_at`, `mode` | null | all |
 
 Field rules that come from verified provider limits:
 
@@ -159,30 +159,32 @@ Field rules that come from verified provider limits:
 | `job_id` | First 16 bytes, hex encoded, of `SHA-256(sourceID NUL externalID)`; 32 characters | Binding data model |
 | `source_id` | `<provider>:<token>`, lowercased; token matches `^[A-Za-z0-9_-]{1,64}$` | Binding source model |
 | Ashby `externalID` | `id` when present, otherwise derived from `jobUrl`; no `id` field is documented | https://developers.ashbyhq.com/docs/public-job-posting-api |
-| `dimension_verdicts` | One entry per dimension with `compatible`, `incompatible` or `unknown` and a score in [0,1]; `unknown` scores 0.5 and is reported | Binding matching rules |
+| `verdicts` | One entry per dimension with `result` of `compatible`, `incompatible` or `unknown` and a score in [0,1]; `unknown` scores 0.5 and is reported | Binding matching rules |
 | `score`, `threshold` | Weighted sum x 100 with weights skills 30, seniority 25, geography 20, experience 15, languages 10; notification threshold 60 | Binding matching rules |
 
 Example, `job.matched`. Every value below is synthetic test data, not an observed job or an observed time.
 
 ```json
 {
-  "id": "01JQ0000000000000000000001",
+  "id": "20260101000000.000000000#match/00000000000000000001",
   "type": "job.matched",
   "schema_version": 1,
   "occurred_at": "2026-01-01T00:00:00Z",
-  "correlation_id": "tick-01JQ0000000000000000000000",
+  "correlation_id": "tick-20260101000000",
   "user_id": "u_0001",
   "idempotency_key": "job.matched:u_0001:3f9a1c04b7e25d8a6c10f4b9e27d3a58:1",
   "payload": {
     "job_id": "3f9a1c04b7e25d8a6c10f4b9e27d3a58",
     "score": 77,
     "threshold": 60,
-    "dimension_verdicts": {
-      "skills": { "verdict": "compatible", "score": 0.8 },
-      "seniority": { "verdict": "compatible", "score": 0.9 },
-      "geography": { "verdict": "unknown", "score": 0.5 },
-      "experience": { "verdict": "compatible", "score": 0.7 },
-      "languages": { "verdict": "compatible", "score": 1.0 }
+    "verdicts": {
+      "category": { "result": "compatible", "score": 1, "evidence": "category backend is accepted" },
+      "seniority": { "result": "compatible", "score": 0.9, "evidence": "job level senior is at or below accepted level senior" },
+      "employment_type": { "result": "compatible", "score": 1, "evidence": "employment type full_time is accepted" },
+      "geography": { "result": "unknown", "score": 0.5, "evidence": "no job location" },
+      "skills": { "result": "compatible", "score": 0.8, "evidence": "matched 3 of 4 required and 0 of 0 preferred skills" },
+      "experience": { "result": "compatible", "score": 0.7, "evidence": "required 5 years exceeds candidate 4 years by 1 within tolerance 2" },
+      "languages": { "result": "compatible", "score": 1, "evidence": "required languages matched: english" }
     },
     "matched_skills": ["go", "sql", "linux"],
     "missing_skills": ["kubernetes"],
@@ -200,17 +202,17 @@ Score check for that example, using the binding weights:
 
 ## Workflow deliverables
 
-Seven workflow definitions live in `automation/n8n/workflows/`. All are exported inactive. Each is accompanied by an entry in `automation/n8n/README.md` covering purpose, input and output schema, credential setup by credential name, retry limit, idempotency strategy, example payload, failure behaviour and resource cost.
+Seven workflow definitions live in `automation/n8n/workflows/`. All are exported inactive. Each is accompanied by an entry in `docs/automation/README.md` covering purpose, input and output schema, credential setup by credential name, retry limit, idempotency strategy, example payload, failure behaviour and resource cost.
 
 | Workflow | Trigger | Backend calls | Idempotency strategy | Retry limit | Failure behaviour |
 |---|---|---|---|---|---|
-| `01-job-digest.json` | n8n schedule, daily; the weekly variant is a separate inactive definition | Pull `job.matched` from `GET /v1/events?after=<cursor>` with consumer name `digest`; acknowledge after the digest is sent | Cursor per period plus `idempotency_key`; the digest key is `(user_id, period)` and is remembered in n8n static data, so a re-run of the same period sends nothing new | 2, exponential backoff with full jitter | Cursor unchanged, events stay in the outbox, no partial digest is marked sent; essential Telegram notifications are unaffected |
-| `02-email-job-ingestion.json` | Poll of one authorized mailbox; inactive by default | `ingest` for postings that map to an already registered `(provider, board token)` source; otherwise `source candidates` | Backend job ID is deterministic, so re-submitting the same posting is a no-op; the mail `Message-ID` is sent as the idempotency key | 2 for transport errors, 0 for validation errors | Rejected mail is left for human review; a posting that maps to no registered source becomes a candidate, never an arbitrary URL source; nothing is ever applied to automatically |
-| `03-application-tracker.json` | Poll of `application.created` and `application.status_changed` | Events pull and acknowledge; optional `application status` when the candidate acts in the external tool | External row is upserted on `(user_id, job_id)`; the event `idempotency_key` prevents double application of a transition | 2 | Cursor unchanged; the upsert makes a repeated batch harmless; the backend remains the only authority on state |
-| `04-source-discovery.json` | Manual run, or schedule over an explicitly permitted company list | `source candidates` for validation; registration is a separate human-approved step | `source_id` is `<provider>:<token>` lowercased, so re-importing a list is a no-op | 2 | Rejected rows are reported with their validation reason; accepted candidates stay `disabled` until approved; no automatic discovery is performed |
-| `05-budget-alert.json` | Poll of `quota.warning`, `quota.critical`, `system.paused`, `system.resumed` | Events pull and acknowledge only | Alert key is `(resource, period, mode)` for quota events and the state change for system events; one alert per state change | 2 | Alerts are dropped after the retry limit and the cursor still advances, because a stale alert is worse than none; the workflow never calls `/resume` and never changes a limit |
-| `06-optional-ai-enrichment.json` | Poll of `job.matched` above an explicit opt-in score; shipped inactive and deferred | Events pull; results returned through `ingest` as enrichment fields on an existing job | Enrichment key is `(job_id, model, schema_version)`; a job already enriched is skipped | 0 | Any refusal, cancellation or mode at RESTRICTED or worse ends the run immediately; deterministic matching is never blocked; no CV data leaves the backend without explicit authorization |
-| `07-follow-up-reminders.json` | n8n schedule, daily | Authenticated read of the candidate's application list, declared in `api/openapi.yaml`; the backend computes which applications need attention | Reminder key is `(user_id, job_id, to_state, day)`; at most one reminder per application per day | 2 | The day is skipped and retried on the next schedule; the workflow never contacts a recruiter and never sends mail to an employer |
+| `01-job-digest.json` | n8n schedule, daily; the weekly variant is a separate inactive definition | Pull `job.matched` with `listEvents` (`GET /v1/events?after=<cursor>`) and consumer name `digest`; `acknowledgeEvents` (`POST /v1/events/ack`) after the digest is sent | Cursor per period plus `idempotency_key`; the digest key is `(user_id, period)` and is remembered in n8n static data, so a re-run of the same period sends nothing new | 2, exponential backoff with full jitter | Cursor unchanged, events stay in the outbox, no partial digest is marked sent; essential Telegram notifications are unaffected |
+| `02-email-job-ingestion.json` | Poll of one authorized mailbox; inactive by default | `ingestJobs` (`POST /v1/jobs`) for postings that map to an already registered `(provider, token)` source; otherwise `proposeSourceCandidates` (`POST /v1/sources/candidates`) | Backend job ID is deterministic, so re-submitting the same posting is a no-op; the mail `Message-ID` is sent as the idempotency key | 2 for transport errors, 0 for validation errors | Rejected mail is left for human review; a posting that maps to no registered source becomes a candidate, never an arbitrary URL source; nothing is ever applied to automatically |
+| `03-application-tracker.json` | Poll of `application.created` and `application.status_changed` | `listEvents` and `acknowledgeEvents`; optional `recordApplicationStatus` (`POST /v1/applications/status`) when the candidate acts in the external tool | External row is upserted on `(user_id, job_id)`; the event `idempotency_key` prevents double application of a transition | 2 | Cursor unchanged; the upsert makes a repeated batch harmless; the backend remains the only authority on state |
+| `04-source-discovery.json` | Manual run, or schedule over an explicitly permitted company list | `proposeSourceCandidates` (`POST /v1/sources/candidates`) for validation; registration is a separate human-approved step | `source_id` is `<provider>:<token>` lowercased, so re-importing a list is a no-op | 2 | Rejected rows are reported with their validation reason; accepted candidates stay `disabled` until approved; no automatic discovery is performed |
+| `05-budget-alert.json` | Poll of `quota.warning`, `quota.critical`, `system.paused`, `system.resumed` | `listEvents` and `acknowledgeEvents` only | Alert key is `(name, period, mode)` for quota events and the state change for system events; one alert per state change | 2 | Alerts are dropped after the retry limit and the cursor still advances, because a stale alert is worse than none; the workflow never calls `/resume` and never changes a limit |
+| `06-optional-ai-enrichment.json` | Poll of `job.matched` above an explicit opt-in score; shipped inactive and deferred | `listEvents`; results returned through `submitEnrichment` (`POST /v1/enrichment`) as enrichment fields on an existing job | Enrichment key is `(job_id, model, schema_version)`; a job already enriched is skipped | 0 | Any refusal, cancellation or mode at RESTRICTED or worse ends the run immediately; deterministic matching is never blocked; no CV data leaves the backend without explicit authorization |
+| `07-follow-up-reminders.json` | n8n schedule, daily | `listApplications` (`GET /v1/applications`), the authenticated read of the candidate's application list; the backend computes which applications need attention | Reminder key is `(user_id, job_id, state, day)`; at most one reminder per application per day | 2 | The day is skipped and retried on the next schedule; the workflow never contacts a recruiter and never sends mail to an employer |
 
 Resource cost per run, expressed in the units the governor counts:
 

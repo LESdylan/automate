@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_dynamodb_table","change":{"actions":["create"],"after":{"billing_mode":"PROVISIONED","read_capacity":10,"write_capacity":15,"stream_enabled":false,"hash_key":"PK","range_key":"sk","ttl":[{"attribute_name":"ttl","enabled":true}]}}}]}

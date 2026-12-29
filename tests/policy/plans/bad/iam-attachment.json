@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_iam_role_policy_attachment","change":{"actions":["create"],"after":{"role":"jobradar-test-runtime","policy_arn":"arn:aws:iam::aws:policy/AdministratorAccess"}}}]}

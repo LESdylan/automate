@@ -106,7 +106,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 		}
 		return 0
 	}
-	r, err := runtime.New(ctx, c, logger)
+	r, err := runtime.New(ctx, c, logger, runtime.WithVersion(version))
 	if err != nil {
 		logger.ErrorContext(ctx, "runtime initialization failed")
 		return 1
@@ -136,7 +136,13 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 					h.Handle("/", api.Handler())
 					opts = append(opts, api.Apply)
 				}
+				stopMetrics, metricsErr := startMetrics(ctx, c, r, logger)
+				if metricsErr != nil {
+					logger.ErrorContext(ctx, "metrics listener failed", "error", metricsErr)
+					return 1
+				}
 				err = serve(ctx, l, h, r.Serve, logger, opts...)
+				stopMetrics()
 			}
 		}
 	default:

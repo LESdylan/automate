@@ -44,7 +44,7 @@ func TestProviderRegistration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := config.Default()
 			c.Providers.Feeds = tc.feeds
-			providers, err := buildProviders(c)
+			providers, err := buildProviders(c, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

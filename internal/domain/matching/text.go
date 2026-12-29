@@ -1,6 +1,7 @@
 package matching
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -189,8 +190,28 @@ func textSet(values []string) []string {
 	return normalizedSet(values, normalize)
 }
 
-func skillSet(values []string) []string {
-	return normalizedSet(values, canonicalSkill)
+func skillResolver(aliases map[string][]string) func(string) string {
+	if len(aliases) == 0 {
+		return canonicalSkill
+	}
+	overrides := make(map[string]string)
+	for _, name := range slices.Sorted(maps.Keys(aliases)) {
+		target := canonicalSkill(name)
+		if target == "" {
+			continue
+		}
+		for _, alias := range aliases[name] {
+			if key := normalize(alias); key != "" {
+				overrides[key] = target
+			}
+		}
+	}
+	return func(raw string) string {
+		if name, ok := overrides[normalize(raw)]; ok {
+			return name
+		}
+		return canonicalSkill(raw)
+	}
 }
 
 func languageSet(values []string) []string {

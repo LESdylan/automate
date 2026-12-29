@@ -96,6 +96,10 @@ func seedPages(t *testing.T, db *DB) {
 			t.Fatal(err)
 		}
 	}
+	alias := sources.Membership{SourceID: "other", ExternalID: "z", JobID: "a", ContentHash: "hash", State: "active", AliasOf: new("a")}
+	if err := db.Jobs().PutMembership(ctx, alias, 0); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCursorTampering(t *testing.T) {
@@ -113,6 +117,10 @@ func TestCursorTampering(t *testing.T) {
 		}},
 		{"memberships", func(n int, c string) (string, error) {
 			p, err := db.Jobs().ListMemberships(ctx, "board", n, c)
+			return p.Cursor, err
+		}},
+		{"job memberships", func(n int, c string) (string, error) {
+			p, err := db.Jobs().ListJobMemberships(ctx, "a", n, c)
 			return p.Cursor, err
 		}},
 		{"dedup", func(n int, c string) (string, error) {
@@ -330,6 +338,14 @@ func TestWriteConflicts(t *testing.T) {
 		{"uncertain", app.ErrConflict, func(t *testing.T, db *DB) error {
 			claimed := claimReady(t, db)
 			return db.Outbox().MarkUncertain(t.Context(), now, "a", claimed.Version+1)
+		}},
+		{"fail", app.ErrConflict, func(t *testing.T, db *DB) error {
+			claimed := claimReady(t, db)
+			return db.Outbox().Fail(t.Context(), now, "a", claimed.Version+1, now)
+		}},
+		{"fail without time", app.ErrConflict, func(t *testing.T, db *DB) error {
+			claimed := claimReady(t, db)
+			return db.Outbox().Fail(t.Context(), now, "a", claimed.Version, time.Time{})
 		}},
 		{"event", app.ErrConflict, func(t *testing.T, db *DB) error {
 			e := pageEvent("a")

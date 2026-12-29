@@ -180,6 +180,10 @@ func (s store) MarkUncertain(ctx context.Context, due time.Time, id string, expe
 	return s.finish(ctx, due, id, expected, "uncertain", time.Time{})
 }
 
+func (s store) Fail(ctx context.Context, due time.Time, id string, expected int64, at time.Time) error {
+	return s.finish(ctx, due, id, expected, "failed", at)
+}
+
 func (s store) finish(ctx context.Context, due time.Time, id string, expected int64, status string, at time.Time) error {
 	return s.db.write(ctx, func(tx *sql.Tx) error {
 		if err := s.db.writable(ctx, tx); err != nil {
@@ -208,7 +212,7 @@ func (s store) finish(ctx context.Context, due time.Time, id string, expected in
 		}
 		n := *m.Notification
 		n.Status, n.Version = status, n.Version+1
-		if status == "delivered" {
+		if status == "delivered" || status == "failed" {
 			n.NotifiedAt = &at
 		}
 		m.Notification, m.Version = &n, m.Version+1
@@ -218,7 +222,7 @@ func (s store) finish(ctx context.Context, due time.Time, id string, expected in
 		if err := written(exec(ctx, tx, "DELETE FROM notification_outbox WHERE due_at = $1 AND id = $2", instant(due), id)); err != nil {
 			return err
 		}
-		if status == "delivered" {
+		if status == "delivered" || status == "failed" {
 			return nil
 		}
 		if status == "pending" {

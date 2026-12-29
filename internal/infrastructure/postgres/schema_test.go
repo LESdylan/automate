@@ -113,6 +113,21 @@ func TestMigrationVersion(t *testing.T) {
 	}
 }
 
+func TestKeyLookupIndexes(t *testing.T) {
+	db := fresh(t)
+	for _, tc := range []struct{ index, columns string }{
+		{"job_matches_job", "(user_id, job_id)"},
+		{"source_memberships_job", "(job_id, source_id, external_id)"},
+	} {
+		t.Run(tc.index, func(t *testing.T) {
+			got := queryColumn(t, db, "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = $2", db.schema, tc.index)
+			if len(got) != 1 || !strings.HasSuffix(got[0], tc.columns) {
+				t.Fatalf("%s: %v, want columns %s", tc.index, got, tc.columns)
+			}
+		})
+	}
+}
+
 func schemaSnapshot(t *testing.T, db *DB) []string {
 	t.Helper()
 	var out []string
@@ -225,7 +240,7 @@ func TestUpgradeFromMigrationOne(t *testing.T) {
 	if err != nil || job.ContentHash != "hash" || job.RelocationSupport != nil {
 		t.Fatalf("job %+v: %v", job, err)
 	}
-	if got := queryColumn(t, db, "SELECT version FROM schema_version ORDER BY version"); !slices.Equal(got, []string{"1", "2"}) {
+	if got := queryColumn(t, db, "SELECT version FROM schema_version ORDER BY version"); !slices.Equal(got, []string{"1", "2", "3"}) {
 		t.Fatalf("versions %v", got)
 	}
 }

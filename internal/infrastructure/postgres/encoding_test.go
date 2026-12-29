@@ -9,6 +9,7 @@ import (
 
 	app "github.com/univers42/jobRadar42/internal/application"
 	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	"github.com/univers42/jobRadar42/internal/domain/sources"
 )
 
 func encoded(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
@@ -95,6 +96,24 @@ func TestMatchKeyRoundTrip(t *testing.T) {
 	}
 	for _, key := range []string{"", "MATCH#", "MATCH#short#job", "OTHER#19700101000000.000000000#job"} {
 		if _, _, ok := splitMatchKey(key); ok {
+			t.Fatalf("%q accepted", key)
+		}
+	}
+}
+
+func TestMemberPointerRoundTrip(t *testing.T) {
+	for _, m := range []sources.Membership{
+		{SourceID: "lever:board", ExternalID: "ext"},
+		{SourceID: "other", ExternalID: "a#b"},
+	} {
+		key := memberPointer(m)
+		sourceID, externalID, ok := splitMemberPointer(key)
+		if !ok || sourceID != m.SourceID || externalID != m.ExternalID {
+			t.Fatalf("%q: %q %q %v", key, sourceID, externalID, ok)
+		}
+	}
+	for _, key := range []string{"", "board", "#ext", "board#"} {
+		if _, _, ok := splitMemberPointer(key); ok {
 			t.Fatalf("%q accepted", key)
 		}
 	}

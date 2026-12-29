@@ -7,6 +7,7 @@ import (
 
 	app "github.com/univers42/jobRadar42/internal/application"
 	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	"github.com/univers42/jobRadar42/internal/domain/events"
 	"github.com/univers42/jobRadar42/internal/domain/jobs"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
@@ -236,5 +237,15 @@ func TestEachUserHasTheirOwnThreshold(t *testing.T) {
 	}
 	if got := queuedFor(t, f, "strict"); got != 0 {
 		t.Errorf("strict user queued %d, want 0", got)
+	}
+	for _, e := range emitted(t, f, events.JobMatched) {
+		want := map[string]any{"threshold": float64(60), "notified": true}
+		if e.UserID != nil && *e.UserID == "strict" {
+			want = map[string]any{"threshold": float64(100), "notified": false}
+		}
+		payload := payloadOf(t, e)
+		if payload["threshold"] != want["threshold"] || payload["notified"] != want["notified"] {
+			t.Errorf("event for %v: threshold %v, notified %v", e.UserID, payload["threshold"], payload["notified"])
+		}
 	}
 }

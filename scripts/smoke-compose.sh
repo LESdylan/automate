@@ -60,7 +60,9 @@ step "4/6 restart jobradar-dev, usage before restart $recorded"
 compose restart jobradar-dev
 wait_healthy || fail "jobradar-dev did not become healthy after restart"
 after="$(usage)"
-[ -n "$after" ] && [ "$after" -ge "$recorded" ] || fail "usage $after lost state, expected at least $recorded"
+if [ -z "$after" ] || [ "$after" -lt "$recorded" ]; then
+  fail "usage $after lost state, expected at least $recorded"
+fi
 grown="$(wait_usage "$after")" || fail "usage did not grow past $after after restart"
 
 step "5/6 admin pause and resume, usage after restart $grown"

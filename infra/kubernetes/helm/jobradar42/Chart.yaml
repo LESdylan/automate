@@ -1,0 +1,7 @@
+apiVersion: v2
+name: jobradar42
+description: Optional portable JobRadar42 deployment for kind or any conformant cluster
+type: application
+version: 0.1.0
+appVersion: "dev"
+kubeVersion: ">=1.29.0-0"

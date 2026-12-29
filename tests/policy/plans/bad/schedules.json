@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_scheduler_schedule","change":{"actions":["create"],"after":{"schedule_expression":"rate(1 minute)","target":[{"retry_policy":[{"maximum_retry_attempts":0}]}]}}},{"type":"aws_scheduler_schedule","change":{"actions":["create"],"after":{"schedule_expression":"rate(1 minute)","target":[{"retry_policy":[{"maximum_retry_attempts":0}]}]}}}]}

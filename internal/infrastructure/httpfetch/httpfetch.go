@@ -96,6 +96,20 @@ type Response struct {
 	NotModified  bool
 	Bytes        int64
 	Attempts     int
+	Sent         int64
+}
+
+type usage struct {
+	attempts int
+	bytes    int64
+	sent     int64
+}
+
+func (u usage) report(resp Response) Response {
+	resp.Attempts = u.attempts
+	resp.Bytes = u.bytes
+	resp.Sent = u.sent
+	return resp
 }
 
 type Client struct {
@@ -163,36 +177,37 @@ func (c *Client) Get(ctx context.Context, req Request) (Response, error) {
 		return Response{}, err
 	}
 	host := hostKey(target.Hostname())
+	var spent usage
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return Response{}, Error{Kind: Canceled, Err: err}
+			return spent.report(Response{}), Error{Kind: Canceled, Err: err}
 		}
 		if failure, cooling := c.cooldownError(host); cooling {
-			return Response{}, failure
+			return spent.report(Response{}), failure
 		}
-		resp, err := c.attempt(ctx, target, host, req, attempt)
+		resp, err := c.attempt(ctx, target, host, req, &spent)
 		if err == nil {
-			return resp, nil
+			return spent.report(resp), nil
 		}
 		var failure Error
 		if !errors.As(err, &failure) {
-			return Response{}, err
+			return spent.report(Response{}), err
 		}
 		if failure.Kind != Transient || attempt > c.cfg.MaxRetries {
-			return Response{}, failure
+			return spent.report(Response{}), failure
 		}
 		if blocked, ok := c.cooldownError(host); ok {
-			return Response{}, blocked
+			return spent.report(Response{}), blocked
 		}
 		if delay := c.jitter(backoffDelay(attempt - 1)); delay > 0 {
 			if err := c.sleep(ctx, delay); err != nil {
-				return Response{}, Error{Kind: Canceled, Err: err}
+				return spent.report(Response{}), Error{Kind: Canceled, Err: err}
 			}
 		}
 	}
 }
 
-func (c *Client) attempt(ctx context.Context, target *url.URL, host string, req Request, attempt int) (Response, error) {
+func (c *Client) attempt(ctx context.Context, target *url.URL, host string, req Request, spent *usage) (Response, error) {
 	if err := c.acquire(ctx); err != nil {
 		return Response{}, Error{Kind: Canceled, Err: err}
 	}
@@ -219,6 +234,8 @@ func (c *Client) attempt(ctx context.Context, target *url.URL, host string, req 
 		httpReq.Header.Set("If-Modified-Since", req.LastModified)
 	}
 
+	spent.attempts++
+	spent.sent += requestSize(httpReq)
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		if resp != nil && resp.Body != nil {
@@ -234,17 +251,18 @@ func (c *Client) attempt(ctx context.Context, target *url.URL, host string, req 
 			NotModified:  true,
 			ETag:         firstSet(resp.Header.Get("ETag"), req.ETag),
 			LastModified: firstSet(resp.Header.Get("Last-Modified"), req.LastModified),
-			Attempts:     attempt,
 		}, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, c.cfg.MaxBodyBytes))
+		drained, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, c.cfg.MaxBodyBytes))
+		spent.bytes += drained
 		return Response{}, c.statusError(host, resp.StatusCode, resp.Header)
 	}
 	if resp.ContentLength > c.cfg.MaxBodyBytes {
 		return Response{}, Error{Kind: TooLarge, Status: resp.StatusCode}
 	}
 	body, err := readCapped(resp.Body, c.cfg.MaxBodyBytes)
+	spent.bytes += int64(len(body))
 	if err != nil {
 		if ctx.Err() != nil {
 			return Response{}, Error{Kind: Canceled, Status: resp.StatusCode, Err: err}
@@ -259,9 +277,18 @@ func (c *Client) attempt(ctx context.Context, target *url.URL, host string, req 
 		Body:         body,
 		ETag:         resp.Header.Get("ETag"),
 		LastModified: resp.Header.Get("Last-Modified"),
-		Bytes:        int64(len(body)),
-		Attempts:     attempt,
 	}, nil
+}
+
+func requestSize(req *http.Request) int64 {
+	size := int64(len(req.Method) + len(" ") + len(req.URL.RequestURI()) + len(" HTTP/1.1\r\n"))
+	size += int64(len("Host: ") + len(req.URL.Host) + len("\r\n"))
+	for name, values := range req.Header {
+		for _, value := range values {
+			size += int64(len(name) + len(": ") + len(value) + len("\r\n"))
+		}
+	}
+	return size + int64(len("\r\n"))
 }
 
 func (c *Client) statusError(host string, status int, header http.Header) error {

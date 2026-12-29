@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_lambda_function","change":{"actions":["create"],"after":{"architectures":["arm64"],"memory_size":256,"timeout":15,"ephemeral_storage":[{"size":512}],"vpc_config":[{}]}}}]}

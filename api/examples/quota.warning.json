@@ -1,0 +1,20 @@
+{
+  "id": "20260101000000.000000000#quota/00000000000000000001",
+  "type": "quota.warning",
+  "schema_version": 1,
+  "occurred_at": "2026-01-01T00:00:00Z",
+  "correlation_id": "tick-20260101000000",
+  "idempotency_key": "quota.warning:scheduler_invocations:month:OPTIMIZED",
+  "payload": {
+    "name": "scheduler_invocations",
+    "unit": "invocations",
+    "period": "month",
+    "used": 7000000,
+    "claimed": 7100000,
+    "limit": 14000000,
+    "cutoff": 12600000,
+    "utilization": 50,
+    "forecast": 13000000,
+    "mode": "OPTIMIZED"
+  }
+}

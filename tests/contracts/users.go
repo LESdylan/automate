@@ -16,7 +16,7 @@ func match(id string) candidates.JobMatch {
 }
 
 func RunMatchStore(t *testing.T, newStore func(*testing.T) app.MatchStore) {
-	for _, name := range []string{"order", "version", "profile", "user", "preferences"} {
+	for _, name := range []string{"order", "version", "by job", "profile", "user", "preferences"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, s := t.Context(), newStore(t)
 			switch name {
@@ -49,6 +49,34 @@ func RunMatchStore(t *testing.T, newStore func(*testing.T) app.MatchStore) {
 				equal(t, got, m)
 				m.MatchedAt = Now().Add(time.Second)
 				check(t, s.PutMatch(ctx, m, 0), app.ErrConflict)
+			case "by job":
+				_, err := s.GetMatchByJob(ctx, "u", "a")
+				check(t, err, app.ErrNotFound)
+				m := match("a")
+				check(t, s.PutMatch(ctx, m, 0), nil)
+				m.Version = 1
+				got, err := s.GetMatchByJob(ctx, "u", "a")
+				check(t, err, nil)
+				equal(t, got, m)
+				byKey, err := s.GetMatch(ctx, "u", app.MatchKey(m))
+				check(t, err, nil)
+				equal(t, got, byKey)
+				_, err = s.GetMatchByJob(ctx, "u2", "a")
+				check(t, err, app.ErrNotFound)
+				_, err = s.GetMatchByJob(ctx, "u", "missing")
+				check(t, err, app.ErrNotFound)
+				m.Score = 10
+				check(t, s.PutMatch(ctx, m, 1), nil)
+				m.Version = 2
+				got, err = s.GetMatchByJob(ctx, "u", "a")
+				check(t, err, nil)
+				equal(t, got, m)
+				other := match("b")
+				other.MatchedAt = Now().Add(time.Second)
+				check(t, s.PutMatch(ctx, other, 0), nil)
+				got, err = s.GetMatchByJob(ctx, "u", "a")
+				check(t, err, nil)
+				equal(t, got, m)
 			case "profile":
 				p := candidates.CandidateProfile{UserID: "u", Skills: new([]string{}), ExperienceYears: new(0.0),
 					AcceptedSeniorityLevels: []string{"junior", "mid"}, SkillAliases: map[string][]string{"go": {"golang", "go lang"}}}
@@ -158,7 +186,7 @@ func intent(id string) (candidates.NotificationOutbox, candidates.Notification) 
 }
 
 func RunOutboxStore(t *testing.T, newStore func(*testing.T) app.OutboxStore) {
-	for _, name := range []string{"order", "atomic enqueue", "delivery", "retry", "uncertain", "expired"} {
+	for _, name := range []string{"order", "atomic enqueue", "delivery", "retry", "uncertain", "failure", "expired"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, s := t.Context(), newStore(t)
 			row, n := intent("a")
@@ -240,6 +268,18 @@ func RunOutboxStore(t *testing.T, newStore func(*testing.T) app.OutboxStore) {
 					check(t, s.MarkUncertain(ctx, claimed.DueAt, claimed.ID, claimed.Version), nil)
 					equal(t, get().Notification.Status, "uncertain")
 					order(t, list, id)
+				case "failure":
+					check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, 1, Now()), app.ErrConflict)
+					check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, time.Time{}), app.ErrConflict)
+					check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), nil)
+					m := get()
+					equal(t, m.Notification.Status, "failed")
+					equal(t, *m.Notification.NotifiedAt, Now())
+					equal(t, m.IntentID, new(row.ID))
+					order(t, list, id)
+					check(t, s.Enqueue(ctx, row, n, 1), nil)
+					order(t, list, id)
+					check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), app.ErrNotFound)
 				}
 			}
 		})

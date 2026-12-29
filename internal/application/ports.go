@@ -45,6 +45,7 @@ type JobDelta struct {
 
 type JobStore interface {
 	ListMemberships(ctx context.Context, sourceID string, limit int, cursor string) (Page[sources.Membership], error)
+	ListJobMemberships(ctx context.Context, jobID string, limit int, cursor string) (Page[sources.Membership], error)
 	PutMembership(ctx context.Context, member sources.Membership, expected int64) error
 	GetJob(ctx context.Context, id string) (jobs.Job, error)
 	PutJob(ctx context.Context, job jobs.Job, expected int64) error
@@ -66,6 +67,7 @@ func MatchKey(m candidates.JobMatch) string {
 
 type MatchRecords interface {
 	GetMatch(ctx context.Context, userID, key string) (candidates.JobMatch, error)
+	GetMatchByJob(ctx context.Context, userID, jobID string) (candidates.JobMatch, error)
 	PutMatch(ctx context.Context, match candidates.JobMatch, expected int64) error
 }
 
@@ -97,6 +99,7 @@ type OutboxStore interface {
 	Deliver(ctx context.Context, due time.Time, id string, expected int64, at time.Time) error
 	Retry(ctx context.Context, due time.Time, id string, expected int64, next time.Time) error
 	MarkUncertain(ctx context.Context, due time.Time, id string, expected int64) error
+	Fail(ctx context.Context, due time.Time, id string, expected int64, at time.Time) error
 }
 
 type EventStore interface {
@@ -138,8 +141,28 @@ type FetchStats struct{ Requests, BytesIn, BytesOut int64 }
 type Provider interface {
 	Fetch(ctx context.Context, source sources.Source, cache sources.CacheState) (postings []jobs.Posting, next sources.CacheState, notModified bool, stats FetchStats, err error)
 }
+type Button struct{ Text, URL, Data string }
+type Message struct {
+	ChatID  int64
+	Text    string
+	Buttons [][]Button
+}
 type Notifier interface {
-	Send(ctx context.Context, message string) error
+	Send(ctx context.Context, m Message) error
+}
+type Update struct {
+	ID         int64
+	UserID     int64
+	ChatID     int64
+	Text       string
+	Callback   string
+	CallbackID string
+	MessageID  int64
+}
+type Messenger interface {
+	Notifier
+	Poll(ctx context.Context, offset int64, limit int) ([]Update, error)
+	Acknowledge(ctx context.Context, callbackID, text string) error
 }
 type Clock interface{ Now() time.Time }
 type UsageProvider interface {

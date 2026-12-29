@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/univers42/jobRadar42/internal/config"
+	"github.com/univers42/jobRadar42/internal/infrastructure/httpapi"
 	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
 	"github.com/univers42/jobRadar42/internal/runtime"
 )
@@ -37,7 +38,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "JSON file")
 	if flags.Parse(args) != nil || flags.NArg() == 0 {
-		logger.ErrorContext(ctx, "expected tick, serve, admin, mock, health or version")
+		logger.ErrorContext(ctx, "expected tick, serve, admin, mock, estimate, health or version")
 		return 2
 	}
 	command := flags.Arg(0)
@@ -47,6 +48,10 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 			return 1
 		}
 		return 0
+	}
+	var allowOver bool
+	if command == "estimate" {
+		flags.BoolVar(&allowOver, "allow-over", false, "report scenarios above the cutoff without failing")
 	}
 	if flags.Parse(rest) != nil {
 		return 2
@@ -87,6 +92,20 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 		}
 		return 0
 	}
+	if command == "estimate" {
+		if err := estimate(ctx, c, out, allowOver); err != nil {
+			logger.ErrorContext(ctx, "estimate failed", "error", err)
+			return 1
+		}
+		return 0
+	}
+	if command == "admin" && action == "create-table" {
+		if err := createTable(ctx, c, out); err != nil {
+			logger.ErrorContext(ctx, "create table failed", "error", err)
+			return 1
+		}
+		return 0
+	}
 	r, err := runtime.New(ctx, c, logger)
 	if err != nil {
 		logger.ErrorContext(ctx, "runtime initialization failed")
@@ -106,7 +125,18 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 			if command == "mock" {
 				err = serve(ctx, l, mockHandler(r), nil, logger)
 			} else {
-				err = serve(ctx, l, health(r), r.Serve, logger)
+				h := health(r)
+				var opts []func(*http.Server)
+				if c.HTTP.Enabled {
+					api, apiErr := buildAPI(r, c)
+					if apiErr != nil {
+						logger.ErrorContext(ctx, "automation API initialization failed", "error", apiErr)
+						return 1
+					}
+					h.Handle("/", api.Handler())
+					opts = append(opts, api.Apply)
+				}
+				err = serve(ctx, l, h, r.Serve, logger, opts...)
 			}
 		}
 	default:
@@ -155,6 +185,26 @@ func mockHandler(r *runtime.Runtime) http.Handler {
 	mux := health(r)
 	mux.Handle("/", mock.New())
 	return mux
+}
+
+func buildAPI(r *runtime.Runtime, c config.Config) (*httpapi.API, error) {
+	svc, err := r.Automation(c)
+	if err != nil {
+		return nil, err
+	}
+	return httpapi.New(httpapi.Config{
+		Token:             c.HTTP.Token,
+		MaxBodyBytes:      c.HTTP.MaxBodyBytes,
+		MaxQueryBytes:     c.HTTP.MaxQueryBytes,
+		MaxHeaderBytes:    c.HTTP.MaxHeaderBytes,
+		MaxInFlight:       c.HTTP.MaxInFlight,
+		AuthRateLimit:     c.HTTP.AuthRateLimit,
+		RetryAfterSeconds: c.HTTP.RetryAfterSeconds,
+		ReadTimeout:       time.Duration(c.HTTP.ReadTimeoutSeconds) * time.Second,
+		WriteTimeout:      time.Duration(c.HTTP.WriteTimeoutSeconds) * time.Second,
+		IdleTimeout:       time.Duration(c.HTTP.IdleTimeoutSeconds) * time.Second,
+		ReadHeaderTimeout: time.Duration(c.HTTP.ReadHeaderTimeoutSeconds) * time.Second,
+	}, svc)
 }
 
 func probe(ctx context.Context, listen string) error {
@@ -206,10 +256,13 @@ func health(r *runtime.Runtime) *http.ServeMux {
 	return mux
 }
 
-func serve(ctx context.Context, l net.Listener, h http.Handler, schedule func(context.Context) error, logger *slog.Logger) error {
+func serve(ctx context.Context, l net.Listener, h http.Handler, schedule func(context.Context) error, logger *slog.Logger, opts ...func(*http.Server)) error {
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return work }}
+	for _, opt := range opts {
+		opt(srv)
+	}
 	httpDone := make(chan error, 1)
 	go func() { httpDone <- srv.Serve(l) }()
 	scheduled := make(chan error, 1)

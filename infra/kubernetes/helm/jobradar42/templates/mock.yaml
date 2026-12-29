@@ -1,0 +1,80 @@
+{{- if .Values.mock.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "jobradar42.fullname" . }}-mock
+  labels:
+    {{- include "jobradar42.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mock
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "jobradar42.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: mock
+  template:
+    metadata:
+      labels:
+        {{- include "jobradar42.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mock
+    spec:
+      serviceAccountName: {{ include "jobradar42.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: mock
+          image: {{ include "jobradar42.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - mock
+          env:
+            - name: JOBRADAR_STORAGE_DRIVER
+              value: memory
+            - name: JOBRADAR_HTTP_LISTEN
+              value: 0.0.0.0:{{ .Values.mock.port }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.mock.port }}
+              protocol: TCP
+          readinessProbe:
+            exec:
+              command:
+                - /jobradar
+                - health
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.mock.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "jobradar42.fullname" . }}-mock
+  labels:
+    {{- include "jobradar42.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mock
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ .Values.mock.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "jobradar42.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: mock
+{{- end }}

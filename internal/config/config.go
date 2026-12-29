@@ -13,10 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	"github.com/univers42/jobRadar42/internal/domain/sources"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
 
@@ -38,11 +41,48 @@ func (l *Limit) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type UsageMapping struct {
+	Resource  string `json:"resource"`
+	Service   string `json:"service"`
+	UsageType string `json:"usage_type"`
+	Unit      string `json:"unit"`
+}
+
+type FreeTier struct {
+	Interval string         `json:"interval"`
+	MaxPages int            `json:"max_pages"`
+	PageSize int            `json:"page_size"`
+	Mappings []UsageMapping `json:"mappings"`
+}
+
+func (f FreeTier) Every() (time.Duration, error) {
+	d, err := time.ParseDuration(f.Interval)
+	if err != nil {
+		return 0, fmt.Errorf("free tier interval: %w", err)
+	}
+	return d, nil
+}
+
 type Config struct {
 	Storage struct {
-		Driver string `json:"driver"`
-		Path   string `json:"path"`
+		Driver     string `json:"driver"`
+		Path       string `json:"path"`
+		Table      string `json:"table"`
+		Endpoint   string `json:"endpoint"`
+		Region     string `json:"region"`
+		ReadUnits  int64  `json:"read_units"`
+		WriteUnits int64  `json:"write_units"`
 	} `json:"storage"`
+	AWS struct {
+		Region             string   `json:"region"`
+		Endpoint           string   `json:"endpoint"`
+		Emulation          bool     `json:"emulation"`
+		ScheduleName       string   `json:"schedule_name"`
+		TelegramTokenParam string   `json:"telegram_token_param"`
+		MemoryMB           int      `json:"memory_mb"`
+		LogLineBytes       int64    `json:"log_line_bytes"`
+		FreeTier           FreeTier `json:"free_tier"`
+	} `json:"aws"`
 	Tick struct {
 		Interval time.Duration
 		Deadline time.Duration
@@ -53,7 +93,20 @@ type Config struct {
 		RequireSnapshot bool    `json:"require_snapshot"`
 	} `json:"governor"`
 	HTTP struct {
-		Listen string `json:"listen"`
+		Listen                   string `json:"listen"`
+		Enabled                  bool   `json:"enabled"`
+		TokenEnv                 string `json:"token_env"`
+		Token                    string `json:"-"`
+		MaxBodyBytes             int64  `json:"max_body_bytes"`
+		MaxQueryBytes            int    `json:"max_query_bytes"`
+		MaxHeaderBytes           int    `json:"max_header_bytes"`
+		MaxInFlight              int    `json:"max_in_flight"`
+		AuthRateLimit            int    `json:"auth_rate_limit"`
+		RetryAfterSeconds        int    `json:"retry_after_seconds"`
+		ReadTimeoutSeconds       int    `json:"read_timeout_seconds"`
+		WriteTimeoutSeconds      int    `json:"write_timeout_seconds"`
+		IdleTimeoutSeconds       int    `json:"idle_timeout_seconds"`
+		ReadHeaderTimeoutSeconds int    `json:"read_header_timeout_seconds"`
 	} `json:"http"`
 	Providers struct {
 		Greenhouse           string `json:"greenhouse"`
@@ -62,26 +115,76 @@ type Config struct {
 		AllowPrivateNetworks bool   `json:"allow_private_networks"`
 	} `json:"providers"`
 	Telegram struct {
-		APIBaseURL     string  `json:"api_base_url"`
-		TokenEnv       string  `json:"token_env"`
-		AllowedUserIDs []int64 `json:"allowed_user_ids"`
+		APIBaseURL         string  `json:"api_base_url"`
+		TokenEnv           string  `json:"token_env"`
+		Token              string  `json:"-"`
+		AllowedUserIDs     []int64 `json:"allowed_user_ids"`
+		ChatID             int64   `json:"chat_id"`
+		MaxMessagesPerTick int     `json:"max_messages_per_tick"`
 	} `json:"telegram"`
+	Discovery struct {
+		NotifyThreshold int          `json:"notify_threshold"`
+		MaxSources      int          `json:"max_sources"`
+		SourceBudget    string       `json:"source_budget"`
+		UserIDs         []string     `json:"user_ids"`
+		Seeds           []SourceSeed `json:"seeds"`
+	} `json:"discovery"`
+	Candidate struct {
+		UserID                  string   `json:"user_id"`
+		TelegramUserID          string   `json:"telegram_user_id"`
+		ChatID                  string   `json:"chat_id"`
+		Enabled                 bool     `json:"enabled"`
+		AlertsEnabled           bool     `json:"alerts_enabled"`
+		Threshold               float64  `json:"threshold"`
+		AcceptedSeniorityLevels []string `json:"accepted_seniority_levels"`
+		Categories              []string `json:"categories"`
+		Titles                  []string `json:"titles"`
+		Skills                  []string `json:"skills"`
+		Languages               []string `json:"languages"`
+		Countries               []string `json:"countries"`
+		ExperienceYears         *float64 `json:"experience_years"`
+		Seniority               string   `json:"seniority"`
+		Locations               []string `json:"locations"`
+		RemotePolicies          []string `json:"remote_policies"`
+		EmploymentTypes         []string `json:"employment_types"`
+	} `json:"candidate"`
 	Log struct {
 		Level string `json:"level"`
 	} `json:"log"`
 }
 
+type SourceSeed struct {
+	Provider    string `json:"provider"`
+	Token       string `json:"token"`
+	CompanyName string `json:"company_name"`
+	Priority    string `json:"priority"`
+}
+
 func Default() Config {
 	var c Config
 	c.Storage.Driver = "memory"
+	c.Storage.ReadUnits, c.Storage.WriteUnits = 10, 15
+	c.AWS.MemoryMB, c.AWS.LogLineBytes = 256, 400
+	c.AWS.FreeTier = FreeTier{Interval: "6h", MaxPages: 10, PageSize: 100}
 	c.Tick.Interval, c.Tick.Deadline, c.Tick.LeaseTTL = time.Minute, 12*time.Second, time.Minute
 	c.Governor.Limits = []Limit{{"scheduler_invocations", "month", "billing", 14_000_000, 9000}}
 	c.HTTP.Listen = "127.0.0.1:8080"
+	c.HTTP.TokenEnv = "JOBRADAR_API_TOKEN"
+	c.HTTP.MaxBodyBytes, c.HTTP.MaxQueryBytes, c.HTTP.MaxHeaderBytes = 256*1024, 8*1024, 8*1024
+	c.HTTP.MaxInFlight, c.HTTP.AuthRateLimit, c.HTTP.RetryAfterSeconds = 8, 5, 30
+	c.HTTP.ReadTimeoutSeconds, c.HTTP.WriteTimeoutSeconds = 10, 15
+	c.HTTP.IdleTimeoutSeconds, c.HTTP.ReadHeaderTimeoutSeconds = 60, 10
 	c.Providers.Greenhouse = "https://boards-api.greenhouse.io"
 	c.Providers.Lever = "https://api.lever.co"
 	c.Providers.Ashby = "https://api.ashbyhq.com"
 	c.Telegram.APIBaseURL = "https://api.telegram.org"
 	c.Telegram.TokenEnv = "JOBRADAR_TELEGRAM_TOKEN"
+	c.Telegram.MaxMessagesPerTick = 10
+	c.Discovery.NotifyThreshold = 60
+	c.Discovery.MaxSources = 20
+	c.Discovery.SourceBudget = "2s"
+	c.Candidate.AlertsEnabled = true
+	c.Candidate.Threshold = 60
 	c.Log.Level = "info"
 	return c
 }
@@ -89,6 +192,9 @@ func Default() Config {
 func (c Config) Redacted() map[string]any {
 	return map[string]any{
 		"driver":                 c.Storage.Driver,
+		"table":                  c.Storage.Table,
+		"region":                 c.Storage.Region,
+		"emulation":              c.AWS.Emulation,
 		"interval":               c.Tick.Interval.String(),
 		"level":                  c.Log.Level,
 		"allow_private_networks": c.Providers.AllowPrivateNetworks,
@@ -112,9 +218,25 @@ func (c Config) Validate() error {
 			return errors.New("sqlite storage path required")
 		}
 	case "dynamodb":
-		return fmt.Errorf("%s not built in this binary", c.Storage.Driver)
+		if strings.TrimSpace(c.Storage.Table) == "" {
+			return errors.New("dynamodb table name required")
+		}
+		if strings.TrimSpace(c.Storage.Region) == "" {
+			return errors.New("dynamodb region required")
+		}
+		if c.Storage.ReadUnits <= 0 || c.Storage.WriteUnits <= 0 {
+			return errors.New("invalid provisioned capacity")
+		}
+		if c.Storage.Endpoint != "" {
+			if err := validateEndpoint(c.Storage.Endpoint); err != nil {
+				return err
+			}
+		}
 	default:
 		return errors.New("invalid storage driver")
+	}
+	if err := c.validateAWS(); err != nil {
+		return err
 	}
 	if c.Tick.Interval <= 0 || c.Tick.Deadline <= 0 || c.Tick.LeaseTTL < c.Tick.Deadline {
 		return errors.New("invalid tick durations")
@@ -124,15 +246,22 @@ func (c Config) Validate() error {
 	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return fmt.Errorf("http port: %w", err)
 	}
-	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby, c.Telegram.APIBaseURL} {
-		u, err := url.Parse(raw)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && (u.Scheme != "http" || !c.Providers.AllowPrivateNetworks) {
-			return errors.New("invalid API base URL")
+	if err := c.validateHTTP(); err != nil {
+		return err
+	}
+	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby} {
+		if raw == "" {
+			continue
 		}
-		ip := net.ParseIP(u.Hostname())
-		if !c.Providers.AllowPrivateNetworks && (strings.EqualFold(u.Hostname(), "localhost") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate())) {
-			return errors.New("private API address disabled")
+		if err := validateAPIBaseURL(raw, c.Providers.AllowPrivateNetworks); err != nil {
+			return err
 		}
+	}
+	if err := validateAPIBaseURL(c.Telegram.APIBaseURL, c.Providers.AllowPrivateNetworks); err != nil {
+		return err
+	}
+	if err := c.validateDiscovery(); err != nil {
+		return err
 	}
 	if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", c.Telegram.TokenEnv); !ok {
 		return errors.New("invalid token environment variable name")
@@ -141,6 +270,12 @@ func (c Config) Validate() error {
 		if id <= 0 {
 			return errors.New("invalid Telegram user ID")
 		}
+	}
+	if c.Telegram.MaxMessagesPerTick <= 0 {
+		return errors.New("invalid per-tick message cap")
+	}
+	if err := c.validateCandidate(); err != nil {
+		return err
 	}
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(c.Log.Level)); err != nil {
@@ -159,6 +294,208 @@ func (c Config) Validate() error {
 	return nil
 }
 
+func validateAPIBaseURL(raw string, allowPrivate bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && (u.Scheme != "http" || !allowPrivate) {
+		return errors.New("invalid API base URL")
+	}
+	ip := net.ParseIP(u.Hostname())
+	if !allowPrivate && (strings.EqualFold(u.Hostname(), "localhost") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate())) {
+		return errors.New("private API address disabled")
+	}
+	return nil
+}
+
+func (c Config) validateHTTP() error {
+	if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", c.HTTP.TokenEnv); !ok {
+		return errors.New("invalid API token environment variable name")
+	}
+	if c.HTTP.MaxBodyBytes <= 0 || c.HTTP.MaxQueryBytes <= 0 || c.HTTP.MaxHeaderBytes <= 0 {
+		return errors.New("invalid HTTP size limits")
+	}
+	if c.HTTP.MaxInFlight <= 0 || c.HTTP.AuthRateLimit <= 0 || c.HTTP.RetryAfterSeconds <= 0 {
+		return errors.New("invalid HTTP concurrency or rate limits")
+	}
+	if c.HTTP.ReadTimeoutSeconds <= 0 || c.HTTP.WriteTimeoutSeconds <= 0 || c.HTTP.IdleTimeoutSeconds <= 0 || c.HTTP.ReadHeaderTimeoutSeconds <= 0 {
+		return errors.New("invalid HTTP timeouts")
+	}
+	if !c.HTTP.Enabled {
+		return nil
+	}
+	if c.HTTP.Token == "" {
+		return errors.New("the automation API requires a token in " + c.HTTP.TokenEnv)
+	}
+	limits := make(map[string]bool, len(c.Governor.Limits))
+	for _, l := range c.Governor.Limits {
+		limits[l.Resource] = true
+	}
+	for _, resource := range []string{"http_requests", "dynamodb_read_units", "dynamodb_write_units"} {
+		if !limits[resource] {
+			return errors.New("the automation API requires a governor limit for " + resource)
+		}
+	}
+	return nil
+}
+
+func validateEndpoint(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" {
+		return errors.New("invalid AWS endpoint")
+	}
+	return nil
+}
+
+func (c Config) validateAWS() error {
+	if c.AWS.Emulation && strings.TrimSpace(c.AWS.Endpoint) == "" {
+		return errors.New("aws emulation requires an explicit endpoint")
+	}
+	if c.AWS.Endpoint != "" {
+		if err := validateEndpoint(c.AWS.Endpoint); err != nil {
+			return err
+		}
+	}
+	if c.AWS.MemoryMB < 128 || c.AWS.MemoryMB > 10240 {
+		return errors.New("invalid lambda memory")
+	}
+	if c.AWS.LogLineBytes <= 0 {
+		return errors.New("invalid log line bound")
+	}
+	interval, err := c.AWS.FreeTier.Every()
+	if err != nil || interval <= 0 {
+		return errors.New("invalid free tier interval")
+	}
+	if c.AWS.FreeTier.MaxPages <= 0 || c.AWS.FreeTier.PageSize <= 0 || c.AWS.FreeTier.PageSize > 1000 {
+		return errors.New("invalid free tier paging")
+	}
+	limits := make(map[string]Limit, len(c.Governor.Limits))
+	for _, l := range c.Governor.Limits {
+		limits[l.Resource] = l
+	}
+	seen := make(map[string]bool, len(c.AWS.FreeTier.Mappings))
+	for _, m := range c.AWS.FreeTier.Mappings {
+		if strings.TrimSpace(m.Resource) == "" || strings.TrimSpace(m.Service) == "" || strings.TrimSpace(m.UsageType) == "" || strings.TrimSpace(m.Unit) == "" {
+			return errors.New("incomplete free tier mapping")
+		}
+		if seen[m.Resource] {
+			return fmt.Errorf("duplicate free tier mapping for %s", m.Resource)
+		}
+		seen[m.Resource] = true
+		if l, ok := limits[m.Resource]; !ok || l.Period != "month" {
+			return fmt.Errorf("free tier mapping for %s needs a monthly governor limit", m.Resource)
+		}
+	}
+	return nil
+}
+
+func (c Config) validateDiscovery() error {
+	if c.Discovery.NotifyThreshold < 0 || c.Discovery.NotifyThreshold > 100 {
+		return errors.New("invalid notify threshold")
+	}
+	if c.Discovery.MaxSources <= 0 {
+		return errors.New("invalid max sources per tick")
+	}
+	budget, err := time.ParseDuration(c.Discovery.SourceBudget)
+	if err != nil || budget <= 0 {
+		return errors.New("invalid per-source budget")
+	}
+	for _, id := range c.Discovery.UserIDs {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("invalid discovery user ID")
+		}
+	}
+	for _, seed := range c.Discovery.Seeds {
+		if _, err := sources.NewID(sources.Provider(seed.Provider), seed.Token); err != nil {
+			return fmt.Errorf("seed source: %w", err)
+		}
+		if seed.Priority == "" {
+			continue
+		}
+		switch sources.Priority(seed.Priority) {
+		case sources.High, sources.Medium, sources.Normal, sources.Low:
+		default:
+			return errors.New("invalid seed priority")
+		}
+	}
+	return nil
+}
+
+func (c Config) validateCandidate() error {
+	k := c.Candidate
+	if k.UserID == "" {
+		if k.TelegramUserID != "" || k.ChatID != "" {
+			return errors.New("candidate user ID required")
+		}
+		return nil
+	}
+	id, err := strconv.ParseInt(k.TelegramUserID, 10, 64)
+	if err != nil || id <= 0 {
+		return errors.New("invalid candidate Telegram user ID")
+	}
+	if err := c.CandidateProfile().Validate(); err != nil {
+		return fmt.Errorf("candidate profile: %w", err)
+	}
+	if err := c.CandidatePreferences().Validate(); err != nil {
+		return fmt.Errorf("candidate preferences: %w", err)
+	}
+	return nil
+}
+
+func (c Config) CandidateUser() candidates.User {
+	user := candidates.User{UserID: c.Candidate.UserID, TelegramUserID: c.Candidate.TelegramUserID, Enabled: c.Candidate.Enabled}
+	if c.Candidate.ChatID != "" {
+		user.ChatID = new(c.Candidate.ChatID)
+	}
+	return user
+}
+
+func (c Config) CandidateProfile() candidates.CandidateProfile {
+	k := c.Candidate
+	profile := candidates.CandidateProfile{UserID: k.UserID, AcceptedSeniorityLevels: slices.Clone(k.AcceptedSeniorityLevels)}
+	for _, field := range []struct {
+		values []string
+		target **[]string
+	}{
+		{k.Categories, &profile.Categories},
+		{k.Titles, &profile.Titles},
+		{k.Skills, &profile.Skills},
+		{k.Languages, &profile.Languages},
+		{k.Countries, &profile.Countries},
+	} {
+		if field.values != nil {
+			*field.target = new(slices.Clone(field.values))
+		}
+	}
+	if k.ExperienceYears != nil {
+		profile.ExperienceYears = new(*k.ExperienceYears)
+	}
+	if k.Seniority != "" {
+		profile.Seniority = new(k.Seniority)
+	}
+	return profile
+}
+
+func (c Config) CandidatePreferences() candidates.UserPreferences {
+	k := c.Candidate
+	threshold := k.Threshold
+	if threshold == 0 {
+		threshold = float64(c.Discovery.NotifyThreshold)
+	}
+	prefs := candidates.UserPreferences{UserID: k.UserID, AlertsEnabled: k.AlertsEnabled, Threshold: threshold}
+	for _, field := range []struct {
+		values []string
+		target **[]string
+	}{
+		{k.Locations, &prefs.Locations},
+		{k.RemotePolicies, &prefs.RemotePolicies},
+		{k.EmploymentTypes, &prefs.EmploymentTypes},
+	} {
+		if field.values != nil {
+			*field.target = new(slices.Clone(field.values))
+		}
+	}
+	return prefs
+}
+
 func decode(input []byte, target any) error {
 	d := json.NewDecoder(bytes.NewReader(input))
 	d.DisallowUnknownFields()
@@ -172,13 +509,58 @@ func decode(input []byte, target any) error {
 }
 
 func Load(ctx context.Context, path string) (Config, error) {
-	c := Default()
 	if err := ctx.Err(); err != nil {
 		return Config{}, err
 	}
 	if path == "" {
 		path = os.Getenv("JOBRADAR_CONFIG")
 	}
+	var data []byte
+	if path != "" {
+		root, err := os.OpenRoot(filepath.Dir(path))
+		if err != nil {
+			return Config{}, fmt.Errorf("open config directory: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+		data, err = root.ReadFile(filepath.Base(path))
+		if err != nil {
+			return Config{}, fmt.Errorf("open config: %w", err)
+		}
+	}
+	return Parse(ctx, data)
+}
+
+func contractName(key string) string {
+	switch key {
+	case "STORAGE_TABLE":
+		return "JOBRADAR_TABLE"
+	case "AWS_SCHEDULE_NAME":
+		return "JOBRADAR_SCHEDULE_NAME"
+	case "AWS_TELEGRAM_TOKEN_PARAM":
+		return "JOBRADAR_TELEGRAM_TOKEN_PARAM"
+	}
+	return ""
+}
+
+func overrideKey(key string) bool {
+	if key == "" || key[0] < 'A' || key[0] > 'Z' {
+		return false
+	}
+	for i := range len(key) {
+		switch ch := key[i]; {
+		case ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func Parse(ctx context.Context, data []byte) (Config, error) {
+	if err := ctx.Err(); err != nil {
+		return Config{}, err
+	}
+	c := Default()
 	raw := &struct {
 		*Config
 		Tick struct {
@@ -188,31 +570,58 @@ func Load(ctx context.Context, path string) (Config, error) {
 		} `json:"tick"`
 	}{Config: &c}
 	raw.Tick.Interval, raw.Tick.Deadline, raw.Tick.LeaseTTL = c.Tick.Interval.String(), c.Tick.Deadline.String(), c.Tick.LeaseTTL.String()
-	if path != "" {
-		root, err := os.OpenRoot(filepath.Dir(path))
-		if err != nil {
-			return Config{}, fmt.Errorf("open config directory: %w", err)
-		}
-		defer func() { _ = root.Close() }()
-		data, err := root.ReadFile(filepath.Base(path))
-		if err != nil {
-			return Config{}, fmt.Errorf("open config: %w", err)
-		}
-
-		if err := decode(data, &raw); err != nil {
+	overrides := make(map[string]string)
+	if len(data) > 0 {
+		var fields map[string]json.RawMessage
+		if err := decode(data, &fields); err != nil {
 			return Config{}, fmt.Errorf("config: %w", err)
 		}
-		if raw == nil {
+		if fields == nil {
 			return Config{}, errors.New("expected configuration object")
 		}
+		flat := len(fields) > 0
+		for key := range fields {
+			flat = flat && overrideKey(key)
+		}
+		if flat {
+			for key, value := range fields {
+				var text string
+				if err := json.Unmarshal(value, &text); err != nil {
+					return Config{}, fmt.Errorf("config %s: %w", key, err)
+				}
+				overrides[key] = text
+			}
+		} else {
+			if err := decode(data, &raw); err != nil {
+				return Config{}, fmt.Errorf("config: %w", err)
+			}
+			if raw == nil {
+				return Config{}, errors.New("expected configuration object")
+			}
+		}
+	}
+	lookup := func(key string) (string, bool) {
+		if alias := contractName(key); alias != "" {
+			if v, ok := os.LookupEnv(alias); ok {
+				return v, true
+			}
+		}
+		if v, ok := overrides[key]; ok {
+			return v, true
+		}
+		return os.LookupEnv("JOBRADAR_" + key)
 	}
 	for key, dest := range map[string]*string{
 		"STORAGE_DRIVER": &c.Storage.Driver, "STORAGE_PATH": &c.Storage.Path, "HTTP_LISTEN": &c.HTTP.Listen,
-		"PROVIDERS_GREENHOUSE": &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby,
+		"STORAGE_TABLE": &c.Storage.Table, "STORAGE_ENDPOINT": &c.Storage.Endpoint, "STORAGE_REGION": &c.Storage.Region,
+		"AWS_REGION": &c.AWS.Region, "AWS_ENDPOINT": &c.AWS.Endpoint, "AWS_SCHEDULE_NAME": &c.AWS.ScheduleName,
+		"AWS_TELEGRAM_TOKEN_PARAM": &c.AWS.TelegramTokenParam,
+		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby,
 		"TELEGRAM_API_BASE_URL": &c.Telegram.APIBaseURL, "TELEGRAM_TOKEN_ENV": &c.Telegram.TokenEnv, "LOG_LEVEL": &c.Log.Level,
-		"TICK_INTERVAL": &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
+		"HTTP_TOKEN_ENV": &c.HTTP.TokenEnv,
+		"TICK_INTERVAL":  &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
 	} {
-		if v, ok := os.LookupEnv("JOBRADAR_" + key); ok {
+		if v, ok := lookup(key); ok {
 			*dest = v
 		}
 	}
@@ -221,8 +630,25 @@ func Load(ctx context.Context, path string) (Config, error) {
 		"GOVERNOR_REQUIRE_SNAPSHOT":        &c.Governor.RequireSnapshot,
 		"PROVIDERS_ALLOW_PRIVATE_NETWORKS": &c.Providers.AllowPrivateNetworks,
 		"TELEGRAM_ALLOWED_USER_IDS":        &c.Telegram.AllowedUserIDs,
+		"STORAGE_READ_UNITS":               &c.Storage.ReadUnits,
+		"STORAGE_WRITE_UNITS":              &c.Storage.WriteUnits,
+		"AWS_EMULATION":                    &c.AWS.Emulation,
+		"AWS_MEMORY_MB":                    &c.AWS.MemoryMB,
+		"AWS_LOG_LINE_BYTES":               &c.AWS.LogLineBytes,
+		"AWS_FREE_TIER":                    &c.AWS.FreeTier,
+		"HTTP_ENABLED":                     &c.HTTP.Enabled,
+		"HTTP_MAX_BODY_BYTES":              &c.HTTP.MaxBodyBytes,
+		"HTTP_MAX_QUERY_BYTES":             &c.HTTP.MaxQueryBytes,
+		"HTTP_MAX_HEADER_BYTES":            &c.HTTP.MaxHeaderBytes,
+		"HTTP_MAX_IN_FLIGHT":               &c.HTTP.MaxInFlight,
+		"HTTP_AUTH_RATE_LIMIT":             &c.HTTP.AuthRateLimit,
+		"HTTP_RETRY_AFTER_SECONDS":         &c.HTTP.RetryAfterSeconds,
+		"HTTP_READ_TIMEOUT_SECONDS":        &c.HTTP.ReadTimeoutSeconds,
+		"HTTP_WRITE_TIMEOUT_SECONDS":       &c.HTTP.WriteTimeoutSeconds,
+		"HTTP_IDLE_TIMEOUT_SECONDS":        &c.HTTP.IdleTimeoutSeconds,
+		"HTTP_READ_HEADER_TIMEOUT_SECONDS": &c.HTTP.ReadHeaderTimeoutSeconds,
 	} {
-		if v, ok := os.LookupEnv("JOBRADAR_" + key); ok {
+		if v, ok := lookup(key); ok {
 			if err := decode([]byte(v), dest); err != nil {
 				return Config{}, fmt.Errorf("%s: %w", key, err)
 			}
@@ -235,6 +661,8 @@ func Load(ctx context.Context, path string) (Config, error) {
 		}
 		*dest = d
 	}
+	c.Telegram.Token = os.Getenv(c.Telegram.TokenEnv)
+	c.HTTP.Token = os.Getenv(c.HTTP.TokenEnv)
 	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}

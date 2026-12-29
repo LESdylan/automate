@@ -1,0 +1,17 @@
+{
+  "id": "20260101000000.000000000#src/00000000000000000002",
+  "type": "source.failed",
+  "schema_version": 1,
+  "occurred_at": "2026-01-01T00:00:00Z",
+  "correlation_id": "tick-20260101000000",
+  "idempotency_key": "source.failed:ashby:northwind:3",
+  "payload": {
+    "source_id": "ashby:northwind",
+    "provider": "ashby",
+    "failure_kind": "http_error",
+    "http_status": 429,
+    "failure_count": 3,
+    "state": "backoff",
+    "polling_interval_seconds": 3600
+  }
+}

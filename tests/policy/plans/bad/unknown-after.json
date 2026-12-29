@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_lambda_function","change":{"actions":["create"],"after":null,"after_unknown":true}}]}

@@ -1,0 +1,27 @@
+{{- if eq .Values.mode "cronjob" }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "jobradar42.fullname" . }}
+  labels:
+    {{- include "jobradar42.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  schedule: {{ .Values.cronjob.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: {{ .Values.cronjob.startingDeadlineSeconds }}
+  successfulJobsHistoryLimit: {{ .Values.cronjob.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.cronjob.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ .Values.cronjob.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "jobradar42.labels" . | nindent 12 }}
+            app.kubernetes.io/component: backend
+        spec:
+          restartPolicy: Never
+          {{- include "jobradar42.backendPodSpec" (dict "root" . "command" "tick") | nindent 10 }}
+{{- end }}

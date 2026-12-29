@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_iam_role_policy","change":{"actions":["create"],"after":{"policy":"{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\",\"logs:DescribeLogGroups\"],\"Resource\":\"arn:aws:logs:us-east-1:000000000000:log-group:/aws/lambda/jobradar-test-discovery:*\"}]}"}}}]}

@@ -1,0 +1,21 @@
+{
+  "id": "20260101000000.000000000#quota/00000000000000000002",
+  "type": "quota.critical",
+  "schema_version": 1,
+  "occurred_at": "2026-01-01T00:00:00Z",
+  "correlation_id": "tick-20260101000000",
+  "idempotency_key": "quota.critical:scheduler_invocations:month:CRITICAL",
+  "payload": {
+    "name": "scheduler_invocations",
+    "unit": "invocations",
+    "period": "month",
+    "used": 11500000,
+    "claimed": 11600000,
+    "limit": 14000000,
+    "cutoff": 12600000,
+    "utilization": 82.14,
+    "forecast": 13900000,
+    "mode": "CRITICAL",
+    "emergency_pool_remaining": 1700000
+  }
+}

@@ -31,16 +31,25 @@ func fixture(provider, board, id, title string) object {
 			"content":         description,
 			"departments":     []object{{"name": "Engineering"}},
 			"offices":         []object{},
-			"first_published": nil,
+			"first_published": "2026-01-05T08:00:00Z",
 		}
 	case "lever":
 		return object{
 			"id":   id,
 			"text": title,
-			"categories": object{"team": "Engineering",
-				"location": "Remote"},
+			"categories": object{
+				"allLocations": []string{"Remote"},
+				"location":     "Remote",
+				"commitment":   "Regular Full Time (Salary)",
+				"department":   "Engineering",
+				"team":         "Platform",
+			},
+			"country":          "US",
+			"salaryRange":      object{"currency": "USD", "interval": "per-year-salary", "min": 90000, "max": 120000},
 			"descriptionPlain": description,
 			"description":      description,
+			"lists":            []object{{"text": "What you will do", "content": "<ul><li>Build navigation tools.</li></ul>"}},
+			"additionalPlain":  "Orbit Workshop welcomes every applicant.",
 			"hostedUrl":        link,
 			"applyUrl":         link + "/apply",
 			"workplaceType":    "remote",
@@ -49,7 +58,7 @@ func fixture(provider, board, id, title string) object {
 		return object{
 			"title":              title,
 			"location":           "Remote",
-			"secondaryLocations": []object{},
+			"secondaryLocations": []object{{"location": "Lyon, France", "address": nil}},
 			"department":         "Engineering",
 			"team":               "Platform",
 			"isListed":           true,
@@ -62,7 +71,12 @@ func fixture(provider, board, id, title string) object {
 			"address":            nil,
 			"jobUrl":             link,
 			"applyUrl":           link + "/apply",
-			"compensation":       nil,
+			"compensation": object{
+				"summaryComponents": []object{
+					{"compensationType": "Salary", "currencyCode": "EUR", "interval": "1 YEAR", "minValue": 70000, "maxValue": 95000},
+					{"compensationType": "Bonus", "currencyCode": "EUR", "interval": "1 YEAR", "minValue": nil, "maxValue": nil},
+				},
+			},
 		}
 	}
 	return nil
@@ -128,7 +142,6 @@ func (s *server) provider(w http.ResponseWriter, r *http.Request, name string) {
 		for _, id := range slices.Sorted(maps.Keys(jobs)) {
 			job := maps.Clone(jobs[id])
 			if name == "greenhouse" {
-				delete(job, "first_published")
 				if q.Get("content") != "true" {
 					delete(job, "content")
 					delete(job, "departments")

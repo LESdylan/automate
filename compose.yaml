@@ -74,6 +74,126 @@ services:
       mock:
         condition: service_healthy
 
+  dynamodb-local:
+    image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+    profiles:
+      - aws-emulation
+    command:
+      - -jar
+      - DynamoDBLocal.jar
+      - -inMemory
+      - -sharedDb
+    ports:
+      - "127.0.0.1:${JOBRADAR_DYNAMODB_PORT:-8000}:8000"
+
+  jobradar-aws-init:
+    <<: *jobradar
+    profiles:
+      - aws-emulation
+    restart: "no"
+    healthcheck:
+      disable: true
+    command:
+      - admin
+      - create-table
+    environment:
+      JOBRADAR_CONFIG: /etc/jobradar/jobradar.emulation.json
+    volumes:
+      - ./configs:/etc/jobradar:ro
+    depends_on:
+      dynamodb-local:
+        condition: service_started
+
+  mock-aws:
+    <<: *jobradar
+    profiles:
+      - aws-emulation
+    command:
+      - mock
+    environment:
+      JOBRADAR_STORAGE_DRIVER: memory
+      JOBRADAR_HTTP_LISTEN: 0.0.0.0:8081
+    ports:
+      - "127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}:8081"
+
+  jobradar-aws:
+    <<: *jobradar
+    profiles:
+      - aws-emulation
+    command:
+      - serve
+    environment:
+      JOBRADAR_CONFIG: /etc/jobradar/jobradar.emulation.json
+      JOBRADAR_TELEGRAM_TOKEN: ${JOBRADAR_TELEGRAM_TOKEN:-dev-token}
+    volumes:
+      - ./configs:/etc/jobradar:ro
+    ports:
+      - "127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}:8080"
+    depends_on:
+      jobradar-aws-init:
+        condition: service_completed_successfully
+      mock-aws:
+        condition: service_healthy
+
+  jobradar-automation:
+    <<: *jobradar
+    profiles:
+      - automation
+    command:
+      - serve
+    environment:
+      JOBRADAR_CONFIG: ${JOBRADAR_CONFIG:-/etc/jobradar/jobradar.automation.json}
+      JOBRADAR_TELEGRAM_TOKEN: ${JOBRADAR_TELEGRAM_TOKEN:-}
+      JOBRADAR_API_TOKEN: ${JOBRADAR_API_TOKEN:-}
+    volumes:
+      - jobradar-automation-data:/data
+      - ./configs:/etc/jobradar:ro
+    ports:
+      - "127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}:8080"
+
+  mock-automation:
+    <<: *jobradar
+    profiles:
+      - automation
+    command:
+      - mock
+    environment:
+      JOBRADAR_STORAGE_DRIVER: memory
+      JOBRADAR_HTTP_LISTEN: 0.0.0.0:8081
+    ports:
+      - "127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}:8081"
+
+  n8n:
+    image: n8nio/n8n:3.7.6@sha256:159f0a34add1ebc16dfc788997f2c2d7efafc505527ce735564245520df7d7b4
+    profiles:
+      - automation
+    environment:
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_RUNNERS_ENABLED: "true"
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-}
+      JOBRADAR_BASE_URL: http://jobradar-automation:8080
+      JOBRADAR_API_TOKEN: ${JOBRADAR_API_TOKEN:-}
+    volumes:
+      - n8n-data:/home/node/.n8n
+      - ./automation/n8n/workflows:/workflows:ro
+    ports:
+      - "127.0.0.1:${JOBRADAR_N8N_PORT:-5678}:5678"
+    cpus: "1.00"
+    mem_limit: 1g
+    mem_reservation: 256m
+    restart: unless-stopped
+    stop_grace_period: 15s
+    depends_on:
+      jobradar-automation:
+        condition: service_healthy
+
 volumes:
   jobradar-data:
   jobradar-dev-data:
+  jobradar-automation-data:
+  n8n-data:

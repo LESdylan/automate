@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_iam_role","change":{"actions":["create"],"after":{"name":"jobradar-test-runtime","managed_policy_arns":["arn:aws:iam::aws:policy/AdministratorAccess"],"assume_role_policy":"{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}"}}}]}

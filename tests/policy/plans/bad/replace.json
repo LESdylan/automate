@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_iam_openid_connect_provider","change":{"actions":["create","delete"],"after":{}}}]}

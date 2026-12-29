@@ -75,7 +75,7 @@ func DefaultConfig() Config {
 		NotifyThreshold:     60,
 		UnknownScore:        0.5,
 		ExperienceTolerance: 2,
-		HardDimensions:      []Dimension{Seniority, Geography, Languages},
+		HardDimensions:      []Dimension{Category, Seniority, Geography, Languages},
 	}
 }
 

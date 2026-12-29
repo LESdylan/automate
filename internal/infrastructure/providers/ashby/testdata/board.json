@@ -1,0 +1,76 @@
+{
+  "jobs": [
+    {
+      "id": "b7f3c1de-2a45-4c89-9f01-3d5e7a9b1c23",
+      "title": "Senior Backend Engineer",
+      "department": "Engineering",
+      "team": "Payments",
+      "location": "Paris, France",
+      "secondaryLocations": [
+        {"location": "Lyon, France", "address": {"postalAddress": {"addressCountry": "FR", "addressLocality": "Lyon", "addressRegion": "Auvergne-Rhone-Alpes"}}}
+      ],
+      "address": null,
+      "isListed": true,
+      "isRemote": false,
+      "workplaceType": "Hybrid",
+      "employmentType": "FullTime",
+      "descriptionPlain": "Build payment services in Go. We ask for five years of backend experience.",
+      "descriptionHtml": "<p>Build payment services in Go.</p>",
+      "publishedAt": "2026-01-15T09:30:00Z",
+      "jobUrl": "https://jobs.lumenforge.example/senior-backend-engineer",
+      "applyUrl": "https://jobs.lumenforge.example/senior-backend-engineer/apply",
+      "compensation": {
+        "compensationTierSummary": "EUR 60K - 80K",
+        "scrapeableCompensationSalarySummary": "EUR 60K - 80K",
+        "summaryComponents": [
+          {"compensationType": "Salary", "currencyCode": "EUR", "interval": "1 YEAR", "minValue": 60000, "maxValue": 80000},
+          {"compensationType": "Bonus", "currencyCode": "EUR", "interval": "1 YEAR", "minValue": null, "maxValue": null},
+          {"compensationType": "EquityPercentage", "currencyCode": "EUR", "interval": "NONE", "minValue": null, "maxValue": null}
+        ],
+        "compensationTiers": [
+          {
+            "id": "tier-1",
+            "title": "Senior",
+            "tierSummary": "EUR 60K - 80K",
+            "additionalInformation": null,
+            "components": [
+              {"id": "component-1", "compensationType": "Salary", "currencyCode": "EUR", "interval": "1 YEAR", "minValue": 60000, "maxValue": 80000, "summary": "EUR 60K - 80K"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "title": "Platform Engineer",
+      "department": "Engineering",
+      "team": "Infrastructure",
+      "location": "Remote",
+      "secondaryLocations": [],
+      "address": null,
+      "isListed": true,
+      "isRemote": true,
+      "workplaceType": "Remote",
+      "employmentType": "Contract",
+      "descriptionPlain": "Operate the delivery platform. Remote within Europe.",
+      "descriptionHtml": "<p>Operate the delivery platform.</p>",
+      "publishedAt": "2026-02-01T11:00:00Z",
+      "jobUrl": "https://jobs.lumenforge.example/platform-engineer",
+      "applyUrl": "https://jobs.lumenforge.example/platform-engineer/apply",
+      "compensation": null
+    },
+    {
+      "id": "c9a1d4f2-6b38-4e17-8a52-9c0d3e5f7b41",
+      "title": "Closed Role",
+      "location": "Lyon, France",
+      "isListed": false,
+      "isRemote": false,
+      "workplaceType": "OnSite",
+      "employmentType": "FullTime",
+      "descriptionPlain": "This role is no longer listed.",
+      "publishedAt": "2025-11-02T08:00:00Z",
+      "jobUrl": "https://jobs.lumenforge.example/closed-role",
+      "applyUrl": "https://jobs.lumenforge.example/closed-role/apply",
+      "compensation": null
+    }
+  ]
+}

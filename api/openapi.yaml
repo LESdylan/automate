@@ -1,0 +1,1849 @@
+openapi: 3.1.0
+info:
+  title: JobRadar42 automation API
+  version: 1.0.0
+  summary: Private automation contract for the optional n8n integration.
+  description: |
+    The automation contract between the JobRadar42 backend and optional external
+    consumers such as n8n. The backend holds all authoritative domain state; the
+    consumer pulls events and submits bounded, validated commands.
+
+    Binding rules:
+    - Every operation requires a bearer token and is reachable only on a private
+      network. There is no public endpoint. In AWS mode there is no persistent
+      HTTP endpoint at all; the consumer invokes the admin Lambda with IAM
+      credentials through the n8n AWS Lambda node instead of this HTTP surface.
+    - Every resource-consuming command reserves through the resource governor
+      before any work. A refusal is a normal, final response for that run; there
+      is no queue that retries until capacity appears.
+    - No operation can raise a limit, resume a paused system or bypass the
+      governor. A manual pause is cleared only by the Telegram command /resume
+      or the admin CLI.
+    - Delivery is at-least-once. The consumer cursor advances only after an
+      acknowledgement, so a crash between an external effect and the
+      acknowledgement repeats one batch. Consumers deduplicate on
+      idempotency_key. Every write carries an Idempotency-Key header.
+    - Request size limits: 256 KiB per request body, 8 KiB per query string and
+      8 KiB per header block. Larger requests receive 413.
+    - Pagination uses opaque cursors. Consumers never parse a cursor.
+    - Events live in a bounded outbox: TTL 7 days, cap 10000 items, oldest
+      dropped at the cap. A cursor that points into dropped history receives 409
+      with code cursor_gap and the oldest available cursor.
+  contact:
+    name: JobRadar42 maintainers
+    url: https://github.com/univers42/jobRadar42
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:8080
+    description: |
+      Local private-network address of the backend. Replace with the private
+      address of the deployment. Never publish this API on a public interface.
+security:
+  - bearerAuth: []
+tags:
+  - name: health
+    description: Liveness and operating mode.
+  - name: events
+    description: Integration event pull and delivery acknowledgement.
+  - name: matches
+    description: Read the candidate's job matches.
+  - name: applications
+    description: Read application records and record candidate transitions.
+  - name: jobs
+    description: Submit normalized postings from an external source.
+  - name: sources
+    description: Propose source candidates for quota-approved validation.
+  - name: status
+    description: Budget and mode status.
+  - name: enrichment
+    description: Submit enrichment results for an existing job.
+  - name: run
+    description: Request one tick through the scheduler lease and governor.
+paths:
+  /v1/health:
+    get:
+      operationId: getHealth
+      summary: Liveness and operating mode
+      description: |
+        Returns liveness, the pause flag and the current operating mode.
+        Read-only; it reserves no governor cost. Bearer authentication is
+        required. Query string limit 8 KiB, header block limit 8 KiB; larger
+        requests receive 413.
+      tags: [health]
+      responses:
+        '200':
+          description: The backend is reachable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              examples:
+                normal:
+                  value:
+                    status: ok
+                    paused: false
+                    mode: NORMAL
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/events:
+    get:
+      operationId: listEvents
+      summary: Pull integration events after a cursor
+      description: |
+        Returns up to limit events with id strictly greater than after, in
+        sortable id order. Omit after to start from the oldest retained event.
+        The response cursor next_cursor is null on the last page. When after
+        points into history that the cap or the TTL dropped, the response is 409
+        with code cursor_gap and details.oldest_cursor; the consumer resets to
+        that cursor and rebuilds from current backend state. Read cost is
+        ceil(batch_bytes / 4 KB) read units per page, reserved through the
+        governor. Query string limit 8 KiB, header block limit 8 KiB.
+      tags: [events]
+      parameters:
+        - $ref: '#/components/parameters/After'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of events.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+              examples:
+                jobDiscovered:
+                  value:
+                    events:
+                      - id: 20260101000000.000000000#job/00000000000000000001
+                        type: job.discovered
+                        schema_version: 1
+                        occurred_at: '2026-01-01T00:00:00Z'
+                        correlation_id: tick-20260101000000
+                        idempotency_key: job.discovered:greenhouse:orbit:123456:1
+                        payload:
+                          job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                          source_id: greenhouse:orbit
+                          company_id: co_0001
+                          title: Senior Backend Engineer
+                          location: [Berlin, Germany]
+                          remote_policy: hybrid
+                          employment_type: full_time
+                          canonical_url: https://boards.greenhouse.io/orbit/jobs/123456
+                          content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                          excerpt: Backend engineering role building distributed services in Go. Synthetic example text.
+                          published_at: null
+                          published_at_verified: false
+                          first_observed_at: '2026-01-01T00:00:00Z'
+                    next_cursor: null
+                jobUpdated:
+                  value:
+                    events:
+                      - id: 20260102000000.000000000#job/00000000000000000002
+                        type: job.updated
+                        schema_version: 1
+                        occurred_at: '2026-01-02T00:00:00Z'
+                        correlation_id: tick-20260102000000
+                        idempotency_key: job.updated:3f9a1c04b7e25d8a6c10f4b9e27d3a58:2
+                        payload:
+                          job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                          source_id: greenhouse:orbit
+                          changed_fields: [title, excerpt]
+                          content_hash: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+                          previous_content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                          excerpt: Backend engineering role building distributed services in Go and SQL. Synthetic example text.
+                          last_observed_at: '2026-01-02T00:00:00Z'
+                    next_cursor: null
+                jobMatched:
+                  value:
+                    events:
+                      - id: 20260101000000.000000000#match/00000000000000000001
+                        type: job.matched
+                        schema_version: 1
+                        occurred_at: '2026-01-01T00:00:00Z'
+                        correlation_id: tick-20260101000000
+                        user_id: u_0001
+                        idempotency_key: job.matched:u_0001:3f9a1c04b7e25d8a6c10f4b9e27d3a58:1
+                        payload:
+                          job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                          score: 77
+                          threshold: 60
+                          verdicts:
+                            category:
+                              result: compatible
+                              score: 1
+                              evidence: category backend is accepted
+                            seniority:
+                              result: compatible
+                              score: 0.9
+                              evidence: job level senior is at or below accepted level senior
+                            employment_type:
+                              result: compatible
+                              score: 1
+                              evidence: employment type full_time is accepted
+                            geography:
+                              result: unknown
+                              score: 0.5
+                              evidence: no job location
+                            skills:
+                              result: compatible
+                              score: 0.8
+                              evidence: matched 3 of 4 required and 0 of 0 preferred skills
+                            experience:
+                              result: compatible
+                              score: 0.7
+                              evidence: required 5 years exceeds candidate 4 years by 1 within tolerance 2
+                            languages:
+                              result: compatible
+                              score: 1
+                              evidence: 'required languages matched: english'
+                          matched_skills: [go, sql, linux]
+                          missing_skills: [kubernetes]
+                          explanation: Seniority and skills fit; geography could not be determined from the posting.
+                          notified: true
+                    next_cursor: null
+                jobExpired:
+                  value:
+                    events:
+                      - id: 20260103000000.000000000#job/00000000000000000003
+                        type: job.expired
+                        schema_version: 1
+                        occurred_at: '2026-01-03T00:00:00Z'
+                        correlation_id: tick-20260103000000
+                        idempotency_key: job.expired:3f9a1c04b7e25d8a6c10f4b9e27d3a58:1
+                        payload:
+                          job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                          source_id: greenhouse:orbit
+                          last_observed_at: '2026-01-02T00:00:00Z'
+                          reason: no longer listed by the source
+                          expired_at: '2026-01-03T00:00:00Z'
+                    next_cursor: null
+                applicationCreated:
+                  value:
+                    events:
+                      - id: 20260101000000.000000000#app/00000000000000000001
+                        type: application.created
+                        schema_version: 1
+                        occurred_at: '2026-01-01T00:00:00Z'
+                        correlation_id: tick-20260101000000
+                        user_id: u_0001
+                        idempotency_key: application.created:u_0001:3f9a1c04b7e25d8a6c10f4b9e27d3a58:1
+                        payload:
+                          job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                          state: discovered
+                          origin: telegram
+                          changed_at: '2026-01-01T00:00:00Z'
+                          external_ref: null
+                    next_cursor: null
+                applicationStatusChanged:
+                  value:
+                    events:
+                      - id: 20260102000000.000000000#app/00000000000000000002
+                        type: application.status_changed
+                        schema_version: 1
+                        occurred_at: '2026-01-02T00:00:00Z'
+                        correlation_id: tick-20260102000000
+                        user_id: u_0001
+                        idempotency_key: application.status_changed:u_0001:3f9a1c04b7e25d8a6c10f4b9e27d3a58:2
+                        payload:
+                          job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                          from: discovered
+                          to: applied
+                          actor: u_0001
+                          changed_at: '2026-01-02T00:00:00Z'
+                          note: Applied through the company site.
+                    next_cursor: null
+                sourceDiscovered:
+                  value:
+                    events:
+                      - id: 20260101000000.000000000#src/00000000000000000001
+                        type: source.discovered
+                        schema_version: 1
+                        occurred_at: '2026-01-01T00:00:00Z'
+                        correlation_id: tick-20260101000000
+                        idempotency_key: source.discovered:lever:acme:1
+                        payload:
+                          source_id: lever:acme
+                          provider: lever
+                          token: acme
+                          origin: import
+                          validation_result: pending
+                          state: disabled
+                          proposed_by: u_0001
+                    next_cursor: null
+                sourceFailed:
+                  value:
+                    events:
+                      - id: 20260101000000.000000000#src/00000000000000000002
+                        type: source.failed
+                        schema_version: 1
+                        occurred_at: '2026-01-01T00:00:00Z'
+                        correlation_id: tick-20260101000000
+                        idempotency_key: source.failed:ashby:northwind:3
+                        payload:
+                          source_id: ashby:northwind
+                          provider: ashby
+                          failure_kind: http_error
+                          http_status: 429
+                          failure_count: 3
+                          state: backoff
+                          polling_interval_seconds: 3600
+                    next_cursor: null
+                quotaWarning:
+                  value:
+                    events:
+                      - id: 20260101000000.000000000#quota/00000000000000000001
+                        type: quota.warning
+                        schema_version: 1
+                        occurred_at: '2026-01-01T00:00:00Z'
+                        correlation_id: tick-20260101000000
+                        idempotency_key: quota.warning:scheduler_invocations:month:OPTIMIZED
+                        payload:
+                          name: scheduler_invocations
+                          unit: invocations
+                          period: month
+                          used: 7000000
+                          claimed: 7100000
+                          limit: 14000000
+                          cutoff: 12600000
+                          utilization: 50
+                          forecast: 13000000
+                          mode: OPTIMIZED
+                    next_cursor: null
+                quotaCritical:
+                  value:
+                    events:
+                      - id: 20260101000000.000000000#quota/00000000000000000002
+                        type: quota.critical
+                        schema_version: 1
+                        occurred_at: '2026-01-01T00:00:00Z'
+                        correlation_id: tick-20260101000000
+                        idempotency_key: quota.critical:scheduler_invocations:month:CRITICAL
+                        payload:
+                          name: scheduler_invocations
+                          unit: invocations
+                          period: month
+                          used: 11500000
+                          claimed: 11600000
+                          limit: 14000000
+                          cutoff: 12600000
+                          utilization: 82.14
+                          forecast: 13900000
+                          mode: CRITICAL
+                          emergency_pool_remaining: 1700000
+                    next_cursor: null
+                systemPaused:
+                  value:
+                    events:
+                      - id: 20260101000000.000000000#system/00000000000000000001
+                        type: system.paused
+                        schema_version: 1
+                        occurred_at: '2026-01-01T00:00:00Z'
+                        correlation_id: system/00000000000000000001
+                        idempotency_key: system/00000000000000000001
+                        payload:
+                          reason: usage or projection for scheduler_invocations
+                          actor: governor
+                          changed_at: '2026-01-01T00:00:00Z'
+                          mode: PAUSED
+                          resume_command: /resume
+                    next_cursor: null
+                systemResumed:
+                  value:
+                    events:
+                      - id: 20260101003000.000000000#system/00000000000000000002
+                        type: system.resumed
+                        schema_version: 1
+                        occurred_at: '2026-01-01T00:30:00Z'
+                        correlation_id: system/00000000000000000002
+                        idempotency_key: system/00000000000000000002
+                        payload:
+                          reason: recovering
+                          actor: governor
+                          changed_at: '2026-01-01T00:30:00Z'
+                          mode: CRITICAL
+                    next_cursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/events/ack:
+    post:
+      operationId: acknowledgeEvents
+      summary: Acknowledge delivery up to a cursor
+      description: |
+        Advances the consumer cursor stored at SYS/CURSOR#<consumer> to after.
+        The backend never guesses what was delivered. Acknowledging the same
+        after again is a no-op; acknowledging an older cursor is refused with 409
+        and code cursor_regression. Costs one cursor write, reserved through the
+        governor. Request body limit 256 KiB, header block limit 8 KiB.
+      tags: [events]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        description: Consumer name and the last successfully processed event id.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AckRequest'
+            examples:
+              digest:
+                value:
+                  consumer: digest
+                  after: 20260101000000.000000000#match/00000000000000000001
+      responses:
+        '200':
+          description: The cursor was advanced or already at after.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AckResult'
+              examples:
+                digest:
+                  value:
+                    consumer: digest
+                    after: 20260101000000.000000000#match/00000000000000000001
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/matches:
+    get:
+      operationId: listMatches
+      summary: List the candidate's job matches
+      description: |
+        Returns stored matches, newest first. user_id defaults to the single
+        candidate of the deployment. Read cost is reserved through the governor.
+        Query string limit 8 KiB, header block limit 8 KiB.
+      tags: [matches]
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+        - $ref: '#/components/parameters/After'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of matches.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchPage'
+              examples:
+                oneMatch:
+                  value:
+                    matches:
+                      - user_id: u_0001
+                        job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                        score: 77
+                        rejected: false
+                        matched_at: '2026-01-01T00:00:00Z'
+                        explanation: Seniority and skills fit; geography could not be determined from the posting.
+                        matched_skills: [go, sql, linux]
+                        missing_skills: [kubernetes]
+                        verdicts:
+                          category:
+                            result: compatible
+                            score: 1
+                          seniority:
+                            result: compatible
+                            score: 0.9
+                          employment_type:
+                            result: compatible
+                            score: 1
+                          geography:
+                            result: unknown
+                            score: 0.5
+                          skills:
+                            result: compatible
+                            score: 0.8
+                          experience:
+                            result: compatible
+                            score: 0.7
+                          languages:
+                            result: compatible
+                            score: 1
+                    next_cursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/applications:
+    get:
+      operationId: listApplications
+      summary: List application records
+      description: |
+        Returns the candidate's application records. needs_attention=true keeps
+        only records the backend has computed as due for a follow-up; the
+        computation lives in the backend, never in the consumer. Query string
+        limit 8 KiB, header block limit 8 KiB.
+      tags: [applications]
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+        - name: state
+          in: query
+          required: false
+          description: Keep only records in this state.
+          schema:
+            $ref: '#/components/schemas/ApplicationState'
+          example: applied
+        - name: needs_attention
+          in: query
+          required: false
+          description: Keep only records the backend marks as due for attention.
+          schema:
+            type: boolean
+          example: true
+        - $ref: '#/components/parameters/After'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of application records.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationPage'
+              examples:
+                oneApplication:
+                  value:
+                    applications:
+                      - user_id: u_0001
+                        job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                        state: applied
+                        changed_at: '2026-01-02T00:00:00Z'
+                        needs_attention: true
+                        history:
+                          - from: null
+                            to: discovered
+                            at: '2026-01-01T00:00:00Z'
+                            actor: u_0001
+                            action_id: initial-0001
+                          - from: discovered
+                            to: applied
+                            at: '2026-01-02T00:00:00Z'
+                            actor: u_0001
+                            action_id: action-0002
+                    next_cursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/applications/status:
+    post:
+      operationId: recordApplicationStatus
+      summary: Record a candidate application transition
+      description: |
+        Records a state transition the candidate performed. The transition is
+        validated against the allowed state machine; a forbidden transition is
+        refused with 409 and code forbidden_transition. Costs one write, reserved
+        through the governor. The Idempotency-Key prevents a replayed action.
+        Request body limit 256 KiB, header block limit 8 KiB.
+      tags: [applications]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        description: The transition to record.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationStatusRequest'
+            examples:
+              applied:
+                value:
+                  job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                  to: applied
+                  actor: u_0001
+                  note: Applied through the company site.
+      responses:
+        '200':
+          description: The transition was recorded or already present.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationStatusResult'
+              examples:
+                applied:
+                  value:
+                    user_id: u_0001
+                    job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                    state: applied
+                    changed_at: '2026-01-02T00:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/jobs:
+    post:
+      operationId: ingestJobs
+      summary: Submit normalized postings for a registered source
+      description: |
+        Submits up to 50 normalized postings for an already registered source.
+        The backend job id is deterministic, so re-submitting the same posting is
+        a no-op. An unknown source is refused with 404 and code source_not_found;
+        the consumer then proposes a source candidate instead. Full descriptions
+        are never accepted; at most a 1 KB excerpt. HTTP and write cost is
+        reserved before the write and the actual cost is committed afterwards.
+        Request body limit 256 KiB, header block limit 8 KiB.
+      tags: [jobs]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        description: Postings for one registered source.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestRequest'
+            examples:
+              onePosting:
+                value:
+                  source_id: greenhouse:orbit
+                  postings:
+                    - external_id: '123456'
+                      title: Senior Backend Engineer
+                      listing_url: https://boards.greenhouse.io/orbit/jobs/123456
+                      apply_url: https://boards.greenhouse.io/orbit/jobs/123456
+                      excerpt: Backend engineering role building distributed services in Go. Synthetic example text.
+                      locations: [Berlin, Germany]
+                      remote: false
+                      workplace_type: hybrid
+                      employment_type: full_time
+                      language: english
+                      published_at: null
+                      provider_updated_at: '2026-01-01T00:00:00Z'
+                      salary_min: null
+                      salary_max: null
+                      currency: null
+                      salary_period: null
+      responses:
+        '200':
+          description: Per-posting results; unchanged postings cost no write.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestResult'
+              examples:
+                onePosting:
+                  value:
+                    results:
+                      - external_id: '123456'
+                        job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                        status: created
+                        reason: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/sources/candidates:
+    post:
+      operationId: proposeSourceCandidates
+      summary: Propose source candidates for validation
+      description: |
+        Proposes up to 25 (provider, token) pairs. The backend reserves probe
+        cost before any fetch and never fetches synchronously; the response is
+        202 with validation_result pending until the probe has run. Registration
+        additionally needs human approval and is not exposed by this API;
+        accepted candidates stay disabled until approved. Re-importing the same
+        pair is a no-op because source_id is deterministic. Request body limit
+        256 KiB, header block limit 8 KiB.
+      tags: [sources]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        description: Candidate pairs from an explicitly permitted list.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourceCandidatesRequest'
+            examples:
+              oneCandidate:
+                value:
+                  candidates:
+                    - provider: lever
+                      token: acme
+                      company_name: Acme
+      responses:
+        '202':
+          description: Candidates accepted for quota-approved validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceCandidatesResult'
+              examples:
+                oneCandidate:
+                  value:
+                    candidates:
+                      - source_id: lever:acme
+                        provider: lever
+                        token: acme
+                        validation_result: pending
+                        state: disabled
+                        reason: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/status:
+    get:
+      operationId: getStatus
+      summary: Budget and mode status
+      description: |
+        Returns the operating mode, the pause state and every resource counter
+        with used, claimed, limit, cutoff, utilization and forecast. Read-only;
+        no operation here can raise a limit or resume the system. Query string
+        limit 8 KiB, header block limit 8 KiB.
+      tags: [status]
+      responses:
+        '200':
+          description: Current budget and mode.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusReport'
+              examples:
+                optimized:
+                  value:
+                    mode: OPTIMIZED
+                    paused: false
+                    manual_pause: false
+                    reason: null
+                    actor: null
+                    changed_at: null
+                    resources:
+                      - name: scheduler_invocations
+                        unit: invocations
+                        period: month
+                        class: billing_quota
+                        limit: 14000000
+                        cutoff: 12600000
+                        emergency_cutoff: 13300000
+                        used: 7000000
+                        claimed: 7100000
+                        utilization: 50
+                        forecast: 13000000
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/enrichment:
+    post:
+      operationId: submitEnrichment
+      summary: Submit enrichment results for an existing job
+      description: |
+        Applies extracted job fields produced by an explicitly approved
+        inference step to an existing job. Only job-scoped fields are accepted;
+        candidate profile data is never accepted here. The enrichment key is
+        (job_id, model, schema_version); a job already enriched with that key is
+        skipped. Costs one write per enriched job, reserved through the governor.
+        Request body limit 256 KiB, header block limit 8 KiB.
+      tags: [enrichment]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        description: Enrichment output for one job.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrichmentRequest'
+            examples:
+              oneJob:
+                value:
+                  job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                  model: approved-free-model
+                  schema_version: 1
+                  fields:
+                    seniority: senior
+                    required_skills: [go, sql, linux, kubernetes]
+      responses:
+        '200':
+          description: The enrichment was applied, skipped or rejected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrichmentResult'
+              examples:
+                applied:
+                  value:
+                    job_id: 3f9a1c04b7e25d8a6c10f4b9e27d3a58
+                    status: applied
+                    reason: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/run:
+    post:
+      operationId: requestRun
+      summary: Request one tick
+      description: |
+        Requests one tick. The request goes through the same scheduler lease and
+        the same worst-case reservation as a scheduled tick. A refused
+        reservation returns a refusal, not a queued retry: 409 with code
+        lease_busy when the lease is held, 429 when the governor refuses, 503
+        when paused. The refusal is final for that run. Request body limit
+        256 KiB, header block limit 8 KiB.
+      tags: [run]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        description: Optional reason for the manual run.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunRequest'
+            examples:
+              manual:
+                value:
+                  reason: operator requested a run
+      responses:
+        '202':
+          description: The run was accepted through the lease and governor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunResult'
+              examples:
+                accepted:
+                  value:
+                    status: accepted
+                    run_id: run-20260101000000
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        A static bearer token configured on the backend and held by the consumer
+        in its credential store. The token is never embedded in workflow JSON.
+  parameters:
+    After:
+      name: after
+      in: query
+      required: false
+      description: Opaque cursor; return items strictly after it. Omit to start from the oldest retained item.
+      schema:
+        type: string
+        maxLength: 128
+      example: 20260101000000.000000000#job/00000000000000000001
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size, between 1 and 100.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 100
+      example: 100
+    UserId:
+      name: user_id
+      in: query
+      required: false
+      description: Candidate identifier; defaults to the single candidate of the deployment.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+      example: u_0001
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Stable key for this logical write; a replay with the same key is a no-op.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 256
+      example: ingest:greenhouse:orbit:123456:1
+  headers:
+    RetryAfter:
+      description: Seconds to wait before the next attempt. A governor refusal is final for the current run.
+      required: true
+      schema:
+        type: string
+        pattern: '^[0-9]+$'
+      example: '30'
+  responses:
+    BadRequest:
+      description: The request is malformed or fails validation (400).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            invalidRequest:
+              value:
+                error:
+                  code: invalid_request
+                  message: limit must be between 1 and 100
+    Unauthorized:
+      description: The bearer token is missing or invalid (401).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            unauthorized:
+              value:
+                error:
+                  code: unauthorized
+                  message: bearer token required
+    Forbidden:
+      description: The token is valid but the operation is not permitted (403).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            forbidden:
+              value:
+                error:
+                  code: forbidden
+                  message: registration requires human approval
+    NotFound:
+      description: The addressed item does not exist (404).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            notFound:
+              value:
+                error:
+                  code: not_found
+                  message: job not found
+            sourceNotFound:
+              value:
+                error:
+                  code: source_not_found
+                  message: source greenhouse:orbit is not registered
+    Conflict:
+      description: The request conflicts with current state (409).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            cursorGap:
+              value:
+                error:
+                  code: cursor_gap
+                  message: event history lost
+                  details:
+                    oldest_cursor: 20260101000000.000000000#job/00000000000000000001
+            cursorRegression:
+              value:
+                error:
+                  code: cursor_regression
+                  message: cursor is older than the stored cursor
+            forbiddenTransition:
+              value:
+                error:
+                  code: forbidden_transition
+                  message: forbidden transition applied to interview
+            leaseBusy:
+              value:
+                error:
+                  code: lease_busy
+                  message: scheduler lease is held
+            idempotencyConflict:
+              value:
+                error:
+                  code: idempotency_conflict
+                  message: key reused with a different payload
+            alreadyEnriched:
+              value:
+                error:
+                  code: already_enriched
+                  message: job already enriched for this model and schema version
+    PayloadTooLarge:
+      description: The request exceeds the stated size limit (413).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            tooLarge:
+              value:
+                error:
+                  code: payload_too_large
+                  message: request body exceeds 256 KiB
+    TooManyRequests:
+      description: The governor refused the cost or a rate limit was hit (429). The refusal is final for this run.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            quotaExceeded:
+              value:
+                error:
+                  code: quota_exceeded
+                  message: scheduler_invocations quota exceeded
+            rateLimited:
+              value:
+                error:
+                  code: rate_limited
+                  message: too many requests
+    ServiceUnavailable:
+      description: The system is paused or accounting is unreliable (503). No API operation resumes it.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            paused:
+              value:
+                error:
+                  code: paused
+                  message: system is paused
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              minLength: 1
+              maxLength: 64
+            message:
+              type: string
+              minLength: 1
+              maxLength: 512
+            details:
+              type: object
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status, paused, mode]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        paused:
+          type: boolean
+        mode:
+          $ref: '#/components/schemas/OperatingMode'
+    OperatingMode:
+      type: string
+      enum: [NORMAL, OPTIMIZED, RESTRICTED, CRITICAL, PAUSED]
+    ApplicationState:
+      type: string
+      enum:
+        - discovered
+        - saved
+        - ignored
+        - applied
+        - interview
+        - offer
+        - rejected
+        - withdrawn
+    SourceState:
+      type: string
+      enum: [active, backoff, open, half_open, disabled]
+    Provider:
+      type: string
+      enum: [greenhouse, lever, ashby]
+    EventEnvelope:
+      $ref: './schemas/envelope.json'
+    JobDiscoveredEvent:
+      $ref: './schemas/job.discovered.json'
+    JobUpdatedEvent:
+      $ref: './schemas/job.updated.json'
+    JobMatchedEvent:
+      $ref: './schemas/job.matched.json'
+    JobExpiredEvent:
+      $ref: './schemas/job.expired.json'
+    ApplicationCreatedEvent:
+      $ref: './schemas/application.created.json'
+    ApplicationStatusChangedEvent:
+      $ref: './schemas/application.status_changed.json'
+    SourceDiscoveredEvent:
+      $ref: './schemas/source.discovered.json'
+    SourceFailedEvent:
+      $ref: './schemas/source.failed.json'
+    QuotaWarningEvent:
+      $ref: './schemas/quota.warning.json'
+    QuotaCriticalEvent:
+      $ref: './schemas/quota.critical.json'
+    SystemPausedEvent:
+      $ref: './schemas/system.paused.json'
+    SystemResumedEvent:
+      $ref: './schemas/system.resumed.json'
+    Event:
+      allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - oneOf:
+            - $ref: '#/components/schemas/JobDiscoveredEvent'
+            - $ref: '#/components/schemas/JobUpdatedEvent'
+            - $ref: '#/components/schemas/JobMatchedEvent'
+            - $ref: '#/components/schemas/JobExpiredEvent'
+            - $ref: '#/components/schemas/ApplicationCreatedEvent'
+            - $ref: '#/components/schemas/ApplicationStatusChangedEvent'
+            - $ref: '#/components/schemas/SourceDiscoveredEvent'
+            - $ref: '#/components/schemas/SourceFailedEvent'
+            - $ref: '#/components/schemas/QuotaWarningEvent'
+            - $ref: '#/components/schemas/QuotaCriticalEvent'
+            - $ref: '#/components/schemas/SystemPausedEvent'
+            - $ref: '#/components/schemas/SystemResumedEvent'
+    EventPage:
+      type: object
+      additionalProperties: false
+      required: [events, next_cursor]
+      properties:
+        events:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Event'
+        next_cursor:
+          type: [string, 'null']
+          maxLength: 128
+          description: Opaque cursor for the next page; null on the last page.
+    Verdict:
+      type: object
+      additionalProperties: false
+      required: [result, score]
+      properties:
+        result:
+          type: string
+          enum: [compatible, incompatible, unknown]
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+        evidence:
+          type: string
+          maxLength: 512
+    Verdicts:
+      type: object
+      additionalProperties: false
+      required:
+        - category
+        - seniority
+        - employment_type
+        - geography
+        - skills
+        - experience
+        - languages
+      properties:
+        category:
+          $ref: '#/components/schemas/Verdict'
+        seniority:
+          $ref: '#/components/schemas/Verdict'
+        employment_type:
+          $ref: '#/components/schemas/Verdict'
+        geography:
+          $ref: '#/components/schemas/Verdict'
+        skills:
+          $ref: '#/components/schemas/Verdict'
+        experience:
+          $ref: '#/components/schemas/Verdict'
+        languages:
+          $ref: '#/components/schemas/Verdict'
+    Match:
+      type: object
+      additionalProperties: false
+      required:
+        - user_id
+        - job_id
+        - score
+        - rejected
+        - matched_at
+        - explanation
+        - matched_skills
+        - missing_skills
+        - verdicts
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        job_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        score:
+          type: number
+          minimum: 0
+          maximum: 100
+        rejected:
+          type: boolean
+        matched_at:
+          type: string
+          format: date-time
+        explanation:
+          type: string
+          maxLength: 4096
+        matched_skills:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        missing_skills:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        verdicts:
+          $ref: '#/components/schemas/Verdicts'
+    MatchPage:
+      type: object
+      additionalProperties: false
+      required: [matches, next_cursor]
+      properties:
+        matches:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Match'
+        next_cursor:
+          type: [string, 'null']
+          maxLength: 128
+    RecordedTransition:
+      type: object
+      additionalProperties: false
+      required: [to, at, actor, action_id]
+      properties:
+        from:
+          type: [string, 'null']
+          enum:
+            - discovered
+            - saved
+            - ignored
+            - applied
+            - interview
+            - offer
+            - rejected
+            - withdrawn
+            - null
+        to:
+          $ref: '#/components/schemas/ApplicationState'
+        at:
+          type: string
+          format: date-time
+        actor:
+          type: string
+          minLength: 1
+          maxLength: 128
+        action_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+    Application:
+      type: object
+      additionalProperties: false
+      required:
+        - user_id
+        - job_id
+        - state
+        - changed_at
+        - needs_attention
+        - history
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        job_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        state:
+          $ref: '#/components/schemas/ApplicationState'
+        changed_at:
+          type: string
+          format: date-time
+        needs_attention:
+          type: boolean
+          description: Computed by the backend; the consumer never recomputes it.
+        history:
+          type: array
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/RecordedTransition'
+    ApplicationPage:
+      type: object
+      additionalProperties: false
+      required: [applications, next_cursor]
+      properties:
+        applications:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Application'
+        next_cursor:
+          type: [string, 'null']
+          maxLength: 128
+    AckRequest:
+      type: object
+      additionalProperties: false
+      required: [consumer, after]
+      properties:
+        consumer:
+          type: string
+          pattern: '^[a-z0-9_-]{1,64}$'
+        after:
+          type: string
+          minLength: 1
+          maxLength: 128
+    AckResult:
+      type: object
+      additionalProperties: false
+      required: [consumer, after]
+      properties:
+        consumer:
+          type: string
+          pattern: '^[a-z0-9_-]{1,64}$'
+        after:
+          type: string
+          minLength: 1
+          maxLength: 128
+    ApplicationStatusRequest:
+      type: object
+      additionalProperties: false
+      required: [job_id, to, actor]
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        job_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        to:
+          $ref: '#/components/schemas/ApplicationState'
+        actor:
+          type: string
+          minLength: 1
+          maxLength: 128
+        note:
+          type: [string, 'null']
+          maxLength: 1024
+    ApplicationStatusResult:
+      type: object
+      additionalProperties: false
+      required: [user_id, job_id, state, changed_at]
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        job_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        state:
+          $ref: '#/components/schemas/ApplicationState'
+        changed_at:
+          type: string
+          format: date-time
+    IngestPosting:
+      type: object
+      additionalProperties: false
+      required: [external_id, title]
+      properties:
+        external_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        title:
+          type: string
+          minLength: 1
+          maxLength: 512
+        listing_url:
+          type: [string, 'null']
+          maxLength: 2048
+          pattern: '^https://'
+        apply_url:
+          type: [string, 'null']
+          maxLength: 2048
+          pattern: '^https://'
+        excerpt:
+          type: [string, 'null']
+          maxLength: 1024
+        locations:
+          type: [array, 'null']
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        remote:
+          type: [boolean, 'null']
+        workplace_type:
+          type: [string, 'null']
+          maxLength: 32
+        employment_type:
+          type: [string, 'null']
+          enum: [full_time, part_time, contract, temporary, internship, apprenticeship, null]
+        language:
+          type: [string, 'null']
+          maxLength: 32
+        published_at:
+          type: [string, 'null']
+          format: date-time
+        provider_updated_at:
+          type: [string, 'null']
+          format: date-time
+        salary_min:
+          type: [string, 'null']
+          maxLength: 32
+          pattern: '^[0-9.]+$'
+        salary_max:
+          type: [string, 'null']
+          maxLength: 32
+          pattern: '^[0-9.]+$'
+        currency:
+          type: [string, 'null']
+          pattern: '^[A-Z]{3}$'
+        salary_period:
+          type: [string, 'null']
+          enum: [hourly, daily, weekly, monthly, yearly, null]
+    IngestRequest:
+      type: object
+      additionalProperties: false
+      required: [source_id, postings]
+      properties:
+        source_id:
+          type: string
+          pattern: '^(greenhouse|lever|ashby):[a-z0-9_-]{1,64}$'
+        postings:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/IngestPosting'
+    IngestResultItem:
+      type: object
+      additionalProperties: false
+      required: [external_id, job_id, status, reason]
+      properties:
+        external_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        job_id:
+          type: [string, 'null']
+          pattern: '^[0-9a-f]{32}$'
+        status:
+          type: string
+          enum: [created, updated, unchanged, rejected]
+        reason:
+          type: [string, 'null']
+          maxLength: 512
+    IngestResult:
+      type: object
+      additionalProperties: false
+      required: [results]
+      properties:
+        results:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/IngestResultItem'
+    SourceCandidate:
+      type: object
+      additionalProperties: false
+      required: [provider, token]
+      properties:
+        provider:
+          $ref: '#/components/schemas/Provider'
+        token:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+        company_name:
+          type: string
+          minLength: 1
+          maxLength: 256
+    SourceCandidatesRequest:
+      type: object
+      additionalProperties: false
+      required: [candidates]
+      properties:
+        candidates:
+          type: array
+          minItems: 1
+          maxItems: 25
+          items:
+            $ref: '#/components/schemas/SourceCandidate'
+    SourceCandidateResult:
+      type: object
+      additionalProperties: false
+      required: [source_id, provider, token, validation_result, state, reason]
+      properties:
+        source_id:
+          type: string
+          pattern: '^(greenhouse|lever|ashby):[a-z0-9_-]{1,64}$'
+        provider:
+          $ref: '#/components/schemas/Provider'
+        token:
+          type: string
+          pattern: '^[a-z0-9_-]{1,64}$'
+        validation_result:
+          type: string
+          enum: [pending, valid, invalid]
+        state:
+          $ref: '#/components/schemas/SourceState'
+        reason:
+          type: [string, 'null']
+          maxLength: 512
+    SourceCandidatesResult:
+      type: object
+      additionalProperties: false
+      required: [candidates]
+      properties:
+        candidates:
+          type: array
+          maxItems: 25
+          items:
+            $ref: '#/components/schemas/SourceCandidateResult'
+    ResourceStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - unit
+        - period
+        - class
+        - limit
+        - cutoff
+        - emergency_cutoff
+        - used
+        - claimed
+        - utilization
+        - forecast
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        unit:
+          type: string
+          minLength: 1
+          maxLength: 32
+        period:
+          type: string
+          enum: [month, day]
+        class:
+          type: string
+          enum: [billing_quota, service_limit, local_limit, application_limit, external_api_limit]
+        limit:
+          type: integer
+          minimum: 1
+        cutoff:
+          type: integer
+          minimum: 0
+        emergency_cutoff:
+          type: integer
+          minimum: 0
+        used:
+          type: integer
+          minimum: 0
+        claimed:
+          type: integer
+          minimum: 0
+        utilization:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: 100 * used / limit, in percent.
+        forecast:
+          type: integer
+          minimum: 0
+          description: Projected end-of-period usage in units.
+    StatusReport:
+      type: object
+      additionalProperties: false
+      required: [mode, paused, manual_pause, resources]
+      properties:
+        mode:
+          $ref: '#/components/schemas/OperatingMode'
+        paused:
+          type: boolean
+        manual_pause:
+          type: boolean
+        reason:
+          type: [string, 'null']
+          maxLength: 512
+        actor:
+          type: [string, 'null']
+          maxLength: 128
+        changed_at:
+          type: [string, 'null']
+          format: date-time
+        resources:
+          type: array
+          maxItems: 64
+          items:
+            $ref: '#/components/schemas/ResourceStatus'
+    EnrichmentFields:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 512
+        seniority:
+          type: string
+          enum:
+            - intern
+            - entry
+            - junior
+            - associate
+            - mid
+            - senior
+            - lead
+            - staff
+            - principal
+            - manager
+            - director
+            - executive
+        employment_type:
+          type: string
+          enum: [full_time, part_time, contract, temporary, internship, apprenticeship]
+        remote_policy:
+          type: string
+          enum: [remote, hybrid, onsite]
+        required_skills:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        preferred_skills:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        experience_min_years:
+          type: number
+          minimum: 0
+        experience_max_years:
+          type: number
+          minimum: 0
+        languages:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 32
+        location:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+    EnrichmentRequest:
+      type: object
+      additionalProperties: false
+      required: [job_id, model, schema_version, fields]
+      properties:
+        job_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        model:
+          type: string
+          minLength: 1
+          maxLength: 128
+        schema_version:
+          type: integer
+          minimum: 1
+        fields:
+          $ref: '#/components/schemas/EnrichmentFields'
+    EnrichmentResult:
+      type: object
+      additionalProperties: false
+      required: [job_id, status, reason]
+      properties:
+        job_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        status:
+          type: string
+          enum: [applied, skipped, rejected]
+        reason:
+          type: [string, 'null']
+          maxLength: 512
+    RunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    RunResult:
+      type: object
+      additionalProperties: false
+      required: [status, run_id]
+      properties:
+        status:
+          type: string
+          enum: [accepted]
+        run_id:
+          type: string
+          minLength: 1
+          maxLength: 128

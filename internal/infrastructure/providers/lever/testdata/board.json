@@ -1,0 +1,38 @@
+[
+  {
+    "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+    "hostedUrl": "https://jobs.lever.example/aurora-widgets/f47ac10b-58cc-4372-a567-0e02b2c3d479",
+    "applyUrl": "https://jobs.lever.example/aurora-widgets/f47ac10b-58cc-4372-a567-0e02b2c3d479/apply",
+    "workplaceType": "remote",
+    "text": "Senior Widget Engineer",
+    "categories": {
+      "allLocations": ["Remote", "Paris, France"],
+      "location": "Paris, France",
+      "commitment": "Regular Full Time (Salary)",
+      "department": "Engineering",
+      "team": "Widgets"
+    },
+    "country": "FR",
+    "salaryRange": {
+      "currency": "EUR",
+      "interval": "per-year-salary",
+      "min": 60000,
+      "max": 80000
+    },
+    "descriptionPlain": "Build widgets at Aurora Widgets.",
+    "description": "<p>Build widgets at Aurora Widgets.</p>",
+    "lists": [
+      {"text": "What you will do", "content": "<ul><li>Ship widget services.</li></ul>"}
+    ],
+    "additionalPlain": "Aurora Widgets welcomes every applicant.",
+    "unknownProperty": {
+      "nested": [1, 2, 3]
+    }
+  },
+  {
+    "id": "9c858901-8a57-4791-81fe-4c455b099bc9",
+    "hostedUrl": "https://jobs.lever.example/aurora-widgets/9c858901-8a57-4791-81fe-4c455b099bc9",
+    "applyUrl": "https://jobs.lever.example/aurora-widgets/9c858901-8a57-4791-81fe-4c455b099bc9/apply",
+    "workplaceType": "hybrid"
+  }
+]

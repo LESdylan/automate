@@ -106,6 +106,9 @@ func (s *Store) Retry(ctx context.Context, due time.Time, id string, expected in
 func (s *Store) MarkUncertain(ctx context.Context, due time.Time, id string, expected int64) error {
 	return s.finish(ctx, due, id, expected, "uncertain", time.Time{})
 }
+func (s *Store) Fail(ctx context.Context, due time.Time, id string, expected int64, at time.Time) error {
+	return s.finish(ctx, due, id, expected, "failed", at)
+}
 func (s *Store) finish(ctx context.Context, due time.Time, id string, expected int64, status string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,14 +130,14 @@ func (s *Store) finish(ctx context.Context, due time.Time, id string, expected i
 	n := *m.Notification
 	n.Status = status
 	n.Version++
-	if status == "delivered" {
+	if status == "delivered" || status == "failed" {
 		n.NotifiedAt = &at
 	}
 	m.Notification = &n
 	m.Version++
 	s.matches.put(v.UserID, v.MatchKey, m)
 	s.outbox.remove(key)
-	if status != "delivered" {
+	if status != "delivered" && status != "failed" {
 		if status == "pending" {
 			v.DueAt = at
 		}

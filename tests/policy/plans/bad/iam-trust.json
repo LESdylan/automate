@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_iam_role","change":{"actions":["create"],"after":{"assume_role_policy":"{\"Statement\":[{\"Action\":\"*\"}]}"}}}]}

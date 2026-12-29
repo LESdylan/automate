@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_lambda_function","change":{"actions":["create"],"after":{"function_name":"jobradar-test-discovery","arn":"arn:aws:lambda:us-east-1:000000000000:function:jobradar-test-discovery","architectures":["arm64"],"memory_size":256,"timeout":15,"ephemeral_storage":[{"size":512}],"tracing_config":[{"mode":"Active"}]}}}]}

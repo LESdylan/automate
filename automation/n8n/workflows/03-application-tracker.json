@@ -1,0 +1,897 @@
+{
+  "name": "03-application-tracker",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "dc481e8f-d27a-4a83-8765-356f407d2e81",
+      "name": "Tracker schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nsd.tracker_seen = sd.tracker_seen || {};\nsd.tracker_keys = {};\nsd.tracker_batch = [];\nsd.tracker_last = sd.tracker_cursor || '';\nreturn [{ json: { init: true } }];"
+      },
+      "id": "0bd9ce33-a8a6-4f04-a538-43f6bf07541f",
+      "name": "Init tracker",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst after = $json.after || sd.tracker_cursor || '';\nreturn [{ json: { after: after, limit: 100 } }];"
+      },
+      "id": "86b1224c-fa5b-491f-b865-f375194e045d",
+      "name": "Prepare pull",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.JOBRADAR_BASE_URL }}/v1/events",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "after",
+              "value": "={{ $json.after }}"
+            },
+            {
+              "name": "limit",
+              "value": "={{ $json.limit }}"
+            }
+          ]
+        }
+      },
+      "id": "03efa91e-b929-4b84-b8c2-fafc9ddfa6d1",
+      "name": "Pull events",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-bearer"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nif (status < 200 || status >= 300) {\n  const code = out.body && out.body.error ? out.body.error.code : (out.error !== undefined ? 'transport_error' : 'http_error');\n  return [{ json: { ok: false, page: false, after: null, error: code, status: status } }];\n}\nconst body = out.body || {};\nconst events = Array.isArray(body.events) ? body.events : [];\nfor (const e of events) {\n  if (e.type === 'application.created' || e.type === 'application.status_changed' && e.idempotency_key) {\n    const k = e.idempotency_key;\n    if (!sd.tracker_seen[k] && !sd.tracker_keys[k]) {\n      sd.tracker_keys[k] = true;\n      sd.tracker_batch.push(e);\n    }\n  }\n  sd.tracker_last = e.id;\n}\nconst next = body.next_cursor || null;\nreturn [{ json: { ok: true, page: next !== null, after: next, error: null, status: status } }];"
+      },
+      "id": "6fa47ed5-9435-4bf2-801b-19563e4c7f73",
+      "name": "Classify pull",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2ba02722-5427-474b-8fb6-4295dbea51d6",
+              "leftValue": "={{ $json.ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "5d9ef16e-6a25-4ed1-8917-004294aafd21",
+      "name": "Pull ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nif ($json.error === 'cursor_gap' && !sd.tracker_gap_reset) {\n  sd.tracker_gap_reset = true;\n  sd.tracker_cursor = '';\n  sd.tracker_batch = [];\n  sd.tracker_keys = {};\n  sd.tracker_last = '';\n  return [{ json: { reset: true } }];\n}\nreturn [{ json: { reset: false } }];"
+      },
+      "id": "bb0c78a2-a791-45d4-9f01-b6022cfa0e0f",
+      "name": "Handle gap",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f1a4bf67-412c-4135-a939-d30ad4a1fcb5",
+              "leftValue": "={{ $json.reset }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "feeb7357-5013-4517-a68f-7612202a4d7a",
+      "name": "Reset cursor?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        220
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "98ec391b-bd86-4e89-89ec-451756228488",
+      "name": "Stop no ack",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a5c4bb98-a623-4fb1-a21d-95b8f2f65004",
+              "leftValue": "={{ $json.page }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "2bc856c5-1dbc-42df-9774-e6125d3e1388",
+      "name": "More pages?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: { after: $json.after } }];"
+      },
+      "id": "cd9ac3fd-0fc3-44fe-9a0e-78b8b6363679",
+      "name": "Next page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nreturn sd.tracker_batch.map(e => ({ json: e }));"
+      },
+      "id": "26f51833-78ff-4f4e-889f-1c5eb11e3fa1",
+      "name": "Collect events",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "00a316ff-da10-4617-bca8-33d5a6769151",
+      "name": "Split events",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.JOBRADAR_SHEET_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $env.JOBRADAR_SHEET_TAB || 'Applications' }}"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "row_key": "={{ $json.user_id + ':' + $json.payload.job_id }}",
+            "user_id": "={{ $json.user_id }}",
+            "job_id": "={{ $json.payload.job_id }}",
+            "state": "={{ $json.payload.state || $json.payload.to }}",
+            "changed_at": "={{ $json.payload.changed_at }}",
+            "event_type": "={{ $json.type }}",
+            "event_id": "={{ $json.id }}"
+          },
+          "matchingColumns": [
+            "row_key"
+          ],
+          "schema": [
+            {
+              "id": "row_key",
+              "displayName": "row_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "user_id",
+              "displayName": "user_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "job_id",
+              "displayName": "job_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "state",
+              "displayName": "state",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "changed_at",
+              "displayName": "changed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "event_type",
+              "displayName": "event_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "event_id",
+              "displayName": "event_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "62a7b7aa-72b0-4e42-bd91-36195cdf6dee",
+      "name": "Upsert row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2200,
+        160
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "jobradar-sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const j = $input.first().json;\nreturn [{ json: { ok: j.error === undefined } }];"
+      },
+      "id": "0e2698e6-7b04-4047-be5a-ebc837bcab65",
+      "name": "Check upsert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e4aa4a61-0f85-452c-9fa1-c444b14625d4",
+              "leftValue": "={{ $json.ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "e8617294-3c1a-479a-ab1a-b5b48a9d5e37",
+      "name": "Upsert ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nconst last = $json.last || sd.tracker_last || '';\nif (!last) {\n  return [{ json: { skip_ack: true } }];\n}\nreturn [{ json: { skip_ack: false, consumer: 'tracker', after: last, key: 'ack:tracker:' + last } }];"
+      },
+      "id": "0893cb43-b55c-43b3-9483-571a3d6440cc",
+      "name": "Prepare ack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3711c29d-a888-4b65-97ac-55f61a0675e0",
+              "leftValue": "={{ $json.skip_ack }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "af5a482d-85d7-4400-8e9a-c66020c4837e",
+      "name": "Ack needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JOBRADAR_BASE_URL }}/v1/events/ack",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ consumer: $json.consumer, after: $json.after }) }}"
+      },
+      "id": "260ba336-d39f-4b45-b2c2-71770064ed87",
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        160
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "jobradar-bearer"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const out = $input.first().json;\nconst status = typeof out.statusCode === 'number' ? out.statusCode : 0;\nconst ok = status >= 200 && status < 300;\nconst code = !ok && out.body && out.body.error ? out.body.error.code : null;\nreturn [{ json: { ok: ok, status: status, error: code } }];"
+      },
+      "id": "88634c46-a643-4a16-9ac2-01598855ff21",
+      "name": "Classify ack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "54e2bfa8-9eb8-431f-877b-8cc59381242f",
+              "leftValue": "={{ $json.ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d28bd944-f9fe-4432-85e1-0c4ddb57ef2d",
+      "name": "Ack ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3080,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const sd = $getWorkflowStaticData('global');\nfor (const e of sd.tracker_batch) {\n  sd.tracker_seen[e.idempotency_key] = true;\n}\nsd.tracker_cursor = $('Prepare ack').first().json.after || sd.tracker_cursor;\nsd.tracker_gap_reset = false;\nsd.tracker_batch = [];\nsd.tracker_keys = {};\nreturn [{ json: { done: true } }];"
+      },
+      "id": "509f8e8d-8915-4ed9-9b34-a55a60ab81cb",
+      "name": "Mark cursor",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        160
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "1f15164f-89b8-4eb5-b051-7294cd7222d9",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        3520,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Tracker schedule": {
+      "main": [
+        [
+          {
+            "node": "Init tracker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init tracker": {
+      "main": [
+        [
+          {
+            "node": "Prepare pull",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare pull": {
+      "main": [
+        [
+          {
+            "node": "Pull events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pull events": {
+      "main": [
+        [
+          {
+            "node": "Classify pull",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify pull": {
+      "main": [
+        [
+          {
+            "node": "Pull ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pull ok?": {
+      "main": [
+        [
+          {
+            "node": "More pages?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle gap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle gap": {
+      "main": [
+        [
+          {
+            "node": "Reset cursor?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reset cursor?": {
+      "main": [
+        [
+          {
+            "node": "Prepare pull",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop no ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "More pages?": {
+      "main": [
+        [
+          {
+            "node": "Next page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Collect events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next page": {
+      "main": [
+        [
+          {
+            "node": "Prepare pull",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect events": {
+      "main": [
+        [
+          {
+            "node": "Split events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split events": {
+      "main": [
+        [
+          {
+            "node": "Prepare ack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upsert row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert row": {
+      "main": [
+        [
+          {
+            "node": "Check upsert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check upsert": {
+      "main": [
+        [
+          {
+            "node": "Upsert ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert ok?": {
+      "main": [
+        [
+          {
+            "node": "Split events",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop no ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare ack": {
+      "main": [
+        [
+          {
+            "node": "Ack needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack needed?": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge": {
+      "main": [
+        [
+          {
+            "node": "Classify ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify ack": {
+      "main": [
+        [
+          {
+            "node": "Ack ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack ok?": {
+      "main": [
+        [
+          {
+            "node": "Mark cursor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop no ack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark cursor": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

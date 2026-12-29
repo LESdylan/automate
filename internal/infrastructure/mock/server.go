@@ -47,6 +47,7 @@ func New() http.Handler {
 	} {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { s.provider(w, r, name) })
 	}
+	mux.HandleFunc("POST /api/generate", s.generate)
 	mux.HandleFunc("POST /{bot}/{method}", s.telegram)
 	mux.HandleFunc("POST /_mock/updates", s.enqueue)
 	mux.HandleFunc("GET /_mock/sent", func(w http.ResponseWriter, r *http.Request) {

@@ -38,13 +38,13 @@ Unverified assumption — with one request per board, no retries, jitter or back
 **Inputs** are a complete board snapshot, previous memberships, company identity, URL rules, normalized content, observation time and bounded candidate records. **Outputs** are job and membership deltas, alias, repost or similarity links, expiry decisions and notification eligibility.
 
 1. Validate source and external identity. Compute `jobID = hex(first 16 bytes of SHA-256(sourceID + NUL + externalID))`. Normalize comparison text by case folding, trimming and collapsing whitespace. Preserve original values. Hash a deterministic, length-delimited encoding of substantive normalized fields, including permitted transient description text, distinguishing unknown from empty. Exclude observation clocks, source keys and tracking data. Never retain a full description.
-2. Query the source's memberships once per changed snapshot. Within that source an existing external ID wins. An equal hash and unchanged metadata require no job write. On change preserve first observation, update the same job, replace stale pointers and rematch. Recheck changed links. A reappearing identity reactivates its existing record.
+2. Query the source's memberships once per changed snapshot, following its pages. Within that source an existing external ID wins. An equal hash and unchanged metadata require no job write. On change preserve first observation, take the job version from the stored job, update the same job, replace stale pointers and rematch. Conflict retries reuse the memberships already loaded for this sync, never a new listing. Recheck changed links. A reappearing identity reactivates its existing record.
 3. For a valid application destination lowercase scheme and hostname, remove default ports and only configured tracking parameters, and preserve vacancy-bearing path, fragment and query values. Hash the canonical URL for `U`. Look up exact matches across sources and verify the full value before linking. Reuse an existing canonical owner, breaking initial ties by earliest observation then job ID. Retain the source member as an alias and suppress a second alert.
 4. If unresolved, hash the length-delimited company ID, normalized title and normalized location for `K`. Require all three. Check the original tuple after lookup. Different live vacancies with that tuple remain distinct. If the most recent matching vacancy expired with `0 ≤ now − expiredAt ≤ 30 days`, create a new job linked by `repostOf`. Do not copy application or delivery state to a repost.
 5. Compare complete content hashes within the same company using [bounded candidate reads](domain-and-data.md#database-schema-and-access-patterns). Confirm equal substantive evidence before treating a copy as redundant. Empty text, template overlap, conflicting IDs for distinct active positions or incompatible destinations cannot override the earlier decisions. If identity remains uncertain, preserve separate jobs.
 6. For remaining candidates use token similarity `intersection size / union size` on normalized title, location and content tokens. Skip empty unions. Above the configured threshold flag the best candidate as `possible_duplicate_of`, breaking ties by ID. Fuzzy evidence never merges, suppresses or changes an application.
-7. Set the source’s `syncPending` flag before writing the first delta. Process each changed identity with conditional writes on the prior version, including member, job and pointers. Serialize decisions under the tick lease, reread on conflict and make retries idempotent. Only a complete snapshot can close absent members. Freeze their previous last observation. Keep a canonical vacancy visible while any alias is active. Expire the group only after its last active member closes.
-8. Keep the first successful source snapshot silent, including retries of that baseline. For subsequent changes submit one eligible intent per user and canonical vacancy. Write a pending-match flag and the baseline decision with each changed member. Clear the flag only after durable match and intent decisions. On interruption reload the pending members on the next changed sync, even for equal hashes. Keep the prior cache until every flag clears. While `syncPending` is set, bypass validators and compare the entire board against durable membership, even if it reverted. Clear the flag with the successful source update. No partial result may advance success or trigger absence-based expiry.
+7. Set the source’s `syncPending` flag before writing the first delta. Process each changed identity with conditional writes on the prior version, including member, job and pointers. Serialize decisions under the tick lease, reread on conflict and make retries idempotent. A membership that moves to another job rechecks the job it left. Only a complete snapshot can close absent members. Freeze their previous last observation. Keep a canonical vacancy visible while any alias is active. Check other active members, expire the job, then close the membership last so a retry repeats the whole close.
+8. Keep the first successful source snapshot silent, including retries of that baseline. For subsequent changes submit one eligible intent per user and canonical vacancy. Only the membership that owns a new or changed job carries `pendingMatch`; alias and duplicate members do not. Write the baseline decision with each changed member. Clear the flag only after durable match and intent decisions; a second intent conflict without an intent leaves the flag set and counts the posting as skipped. On interruption reload the pending members on the next changed sync, even for equal hashes or failed normalization, and replay the job event idempotently. Keep the prior cache and `syncPending` while any conflict skip or pending flag remains, and do not record success. While `syncPending` is set, bypass validators and compare the entire board against durable membership, even if it reverted. A reopen carries the membership’s stored `Silent`; a reopened baseline job emits `job.updated` and no notification. Clear the flag with the successful source update. No partial result may advance success or trigger absence-based expiry.
 
 | Case | Setup | Expected result |
 |---|---|---|
@@ -69,28 +69,136 @@ Unverified assumption — with one request per board, no retries, jitter or back
 
 | Dimension | Evidence and conflict rule | Default weight |
 |---|---|---|
-| Category and title | Compare normalized role families against accepted categories and titles | 0 |
+| Category and title | Compare normalized role families against accepted categories and titles. A confirmed mismatch is a conflict; an absent job title, absent category or absent accepted list stays unknown | 0 |
 | Seniority | Compare explicit levels to accepted levels | 25 |
 | Employment type | Compare explicit contract type to permitted types | 0 |
-| Geography and remote eligibility | Check location alternatives and remote restrictions together. Remote alone cannot establish work eligibility. | 20 |
-| Skills | Compare mandatory skills with documented abilities. Separate preferred skills and unconfirmed gaps. | 30 |
-| Experience | Compare stated minimum years with known experience. A positive gap up to and including two years is always soft. | 15 |
+| Geography and remote eligibility | Match accepted places against the comma-separated parts of each location and the job country by name or code, then check remote eligibility restrictions. Remote alone cannot establish work eligibility | 20 |
+| Skills | Weighted coverage of required and preferred skills. A partial gap lowers the score; only a required list with no matched skill is a conflict | 30 |
+| Experience | Compare stated minimum years with known experience. A positive gap up to and including two years is always soft | 15 |
 | Languages | Compare explicit requirements with documented language evidence | 10 |
 
-3. Reject only a confirmed incompatibility on a configured hard dimension, except for the soft experience gap. That gap can lower the experience score without vetoing the job. A zero-weight dimension can still enforce an explicit hard rule. Reject invalid configurations with negative weights or a nonpositive total.
+3. Reject only a confirmed incompatibility on a configured hard dimension, except for the soft experience gap. That gap can lower the experience score without vetoing the job. A zero-weight dimension can still enforce an explicit hard rule. The default hard dimensions are category, seniority, geography and languages, so a confirmed category or title mismatch rejects even though its weight is 0. Unknown never rejects. Reject invalid configurations with negative weights or a nonpositive total.
 4. Compute `score = 100 × Σ(weight × dimension score) / Σ(weight)`. The defaults sum to `30 + 25 + 20 + 15 + 10 = 100`. Compare the unrounded result in `[0, 100]` to the default threshold of 60. This score measures relevance. List every verdict, matched and missing skills, possible gaps and any hard rejection in the explanation.
 5. Store the result by user, job and input versions. Enqueue only an active, eligible, unsuppressed match at or above threshold with alerts enabled, outside the silent baseline. Deduplicate the intent atomically. Respect ignored jobs and prior deliveries. AI is deferred behind a no-op port.
 6. Drain through the outbox under a per-tick cap and at most one message per second per chat per [Telegram guidance](https://core.telegram.org/bots/faq). Include title, employer, location, remote policy, employment type, score, skills, experience, explanation, gaps, discovery time and validated application link when available. Show only disclosed salary and verified publication time. Conditionally mark the intent in flight before sending. Stamp notification time on confirmed delivery. Retry definite failures within budget. Hold ambiguous sends, including interrupted in-flight attempts, for review.
+
+### Skills coverage
+
+`coverage = (2 × matched required + matched preferred) / (2 × required + preferred)`. Required skills count twice, preferred skills once, and a preferred skill already required is counted once. Negated requirements are ignored. The dimension score is that coverage for every documented profile, not only for a fully matched one.
+
+| Evidence | Verdict | Score |
+|---|---|---|
+| No required and no preferred skill listed | unknown | 0.5 |
+| Candidate skills not documented | unknown | 0.5 |
+| Required list present, none of it matched | incompatible | 0 |
+| Required list present, at least one matched | compatible | coverage |
+| Preferred list only | compatible | coverage |
+
+The explanation keeps the counts, for example `matched 3 of 6 required and 0 of 0 preferred skills`, plus the matched and missing skill names. Worked example with the default weights: 3 of 6 required skills matched gives `coverage = (2 × 3) / (2 × 6) = 0.5` and `30 × 0.5 = 15` points. With seniority compatible (25), geography compatible (20), experience unknown (`15 × 0.5 = 7.5`) and languages unknown (`10 × 0.5 = 5`) the score is `25 + 20 + 15 + 7.5 + 5 = 72.5`, reported as 73, at or above the threshold of 60.
+
+### Places and country equivalence
+
+| Comparison | Rule |
+|---|---|
+| Job location against an accepted location | The accepted location equals one comma-separated part of the job location, case and accents ignored. `Madrid, Spain` yields the parts `madrid` and `spain` |
+| Job location against an accepted country | A part equals the accepted country, or both resolve to the same country code |
+| Job country against an accepted country or location | Equal strings, or both resolve to the same country code. `ES` matches `Spain` |
+| No accepted place matches, policy onsite or hybrid | The existing relocation rules apply unchanged |
+
+Country names and two-letter codes resolve through the country table in `internal/domain/normalize`, which covers `US`, `USA` and `UK`. A place word in neither the country table nor the region table resolves to nothing and stays unknown.
+
+### Remote eligibility restrictions
+
+Normalization records restrictions only for a job whose remote policy is `remote`. Each location string is split on `;` then on `/`. Generic remote words are removed, parentheses, brackets, `|` and `&` act as separators, the remainder is split on `,` and each part is trimmed of spaces and `- – — : ; . ' "`.
+
+| Part left after splitting | Recorded restriction |
+|---|---|
+| `remote`, `fully remote`, `full remote`, `remote first`, `remote-first`, `work from home`, `work from anywhere`, `wfh`, `telecommute`, `anywhere`, `worldwide`, `global`, alone or combined | none |
+| A country name or two-letter code from the country table | its code, for example `ES`, `US`, `GB`, `SG` |
+| A region name from the lexicon region table | its canonical key, for example `eu`, `americas` |
+| Any other place word | the word itself, which the matcher resolves as unknown |
+
+Only words present in the posting's locations are recorded. The country code field, the salary and the description contribute nothing, and an unrecognized word is never silently dropped.
+
+The lexicon holds the region table below. Members are the country codes the country table recognizes; a region lists the members that can be stated with certainty and omits the rest. Unverified assumption — these membership lists are a local convention, not a cited standard.
+
+| Region key | Also recorded as | Member country codes |
+|---|---|---|
+| `emea` | | the 36 `europe` members plus `TR`, `IL`, `AE`, `ZA` |
+| `europe` | | `AT`, `BE`, `BG`, `HR`, `CY`, `CZ`, `DK`, `EE`, `FI`, `FR`, `DE`, `GR`, `HU`, `IE`, `IT`, `LV`, `LT`, `LU`, `MT`, `NL`, `PL`, `PT`, `RO`, `SK`, `SI`, `ES`, `SE`, `GB`, `CH`, `NO`, `IS`, `LI`, `AD`, `MC`, `SM`, `UA` |
+| `eu` | `european union` | `AT`, `BE`, `BG`, `HR`, `CY`, `CZ`, `DK`, `EE`, `FI`, `FR`, `DE`, `GR`, `HU`, `IE`, `IT`, `LV`, `LT`, `LU`, `MT`, `NL`, `PL`, `PT`, `RO`, `SK`, `SI`, `ES`, `SE` (27) |
+| `dach` | | `DE`, `AT`, `CH` |
+| `benelux` | | `BE`, `NL`, `LU` |
+| `nordics` | | `SE`, `NO`, `DK`, `FI`, `IS` |
+| `americas` | `amer` | `US`, `CA`, `MX`, `BR`, `AR`, `CL`, `CO` |
+| `north america` | | `US`, `CA`, `MX` |
+| `latam` | | `MX`, `BR`, `AR`, `CL`, `CO` |
+| `apac` | | `AU`, `NZ`, `JP`, `CN`, `IN`, `SG` |
+
+The matcher resolves a restriction word through the same country and region tables. A region restriction is satisfied by membership or by name; a country restriction is satisfied only by that country, so an eligibility region does not cover a country restriction.
+
+| Restriction | Satisfied when |
+|---|---|
+| Country | An accepted country or a remote eligibility entry names the same country, by name or code |
+| Region | An accepted country is a member, or a remote eligibility entry names the same region, aliases included |
+| Word in neither table | Never satisfied. It makes the verdict unknown unless another restriction is satisfied |
+
+| Remote job evidence | Candidate evidence | Geography |
+|---|---|---|
+| No restriction | No remote eligibility list | compatible, 1 |
+| No restriction | A remote eligibility list | unknown, 0.5 |
+| Restrictions | No accepted country and no eligibility list | unknown, 0.5 |
+| At least one restriction satisfied | any | compatible, 1 |
+| None satisfied, at least one unrecognized word | any | unknown, 0.5 |
+| None satisfied, every word recognized | any | incompatible, 0 |
+
+### Measured replay
+
+Measured locally on 312 real postings replayed after the first round. Candidate: countries `["Spain"]`, locations `["Madrid", "Spain"]`, every remote policy accepted, relocation declined, no remote eligibility list.
+
+| Job locations | Policy | Geography |
+|---|---|---|
+| Remote, Spain | remote | compatible |
+| Remote | remote | compatible |
+| Remote, Worldwide | remote | compatible |
+| Remote, EMEA | remote | compatible |
+| Remote, Europe | remote | compatible |
+| Remote, United States | remote | incompatible |
+| Remote - US; Remote - Canada | remote | incompatible |
+| Remote, Canada; Remote, United States (one string) | remote | incompatible |
+| Remote, United Kingdom | remote | incompatible |
+| Remote, Americas | remote | incompatible |
+| Remote, APAC | remote | incompatible |
+| Remote, United Kingdom; Remote, Spain | remote | compatible |
+| Remote, Narnia | remote | unknown |
+| Madrid, Spain | onsite | compatible |
+| Barcelona, Spain | hybrid | compatible |
+| Paris, France | onsite | incompatible |
+| (none) | (none) | unknown |
+
+End to end through `Evaluate` with the default weights. Candidate: accepted titles `["Backend Developer"]`, accepted levels `["junior", "associate"]`, skills `["Go", "PostgreSQL", "Redis", "Git"]`, countries `["Spain"]`, locations `["Madrid", "Spain"]`.
+
+| Job | Result |
+|---|---|
+| "Associate Backend Engineer", remote without restriction, required skills git, postgresql, redis, security, ai, kubernetes | not rejected, score 73, at least 60 |
+| "Product Support Specialist", remote, no skills, no level | rejected by category |
+| "Backend Engineer", no level, remote restricted to the United States | rejected by geography |
+| "Senior Backend Engineer", remote | rejected by seniority |
 
 | Case | Setup | Expected result |
 |---|---|---|
 | All unknown | No requirements or usable title | All verdicts unknown, score 50, no hard rejection, no alert. |
 | Threshold | Only geography is confirmed compatible, all other dimensions unknown | `20 + 0.5 × 80 = 60`. Eligible for an alert. |
 | Hard conflict | Geography is hard and explicitly incompatible, other weighted dimensions compatible | Reject despite score 80. Report the restriction. |
+| Category conflict | Accepted titles present, job title and category confirmed outside them | Reject by category even though its weight is 0. |
+| Category unknown | No job title or category, or no accepted list | Unknown, no rejection. |
 | Remote ambiguity | Remote role without eligibility countries, candidate requires confirmed eligibility | Geography unknown. No rejection based on silence. |
+| Remote restriction | Remote role restricted to a country the candidate does not accept | Geography incompatible, rejection. A satisfied alternative in the same list wins. |
+| Partial skills | Documented profile matches 3 of 6 required skills | Coverage 0.5, 15 points, no rejection. Matched and missing counts stay in the explanation. |
 | Experience boundary | Hard experience setting, minimum two years then more than two years above the candidate | First gap is soft. Second confirmed gap rejects. |
 | Multilingual | Equivalent configured English, French and Spanish skill and level terms | Same verdicts, score and matched skills. Negated requirements do not count as mandatory. |
 | Missing skill | Explicit required skill absent from an incomplete profile | List the gap as unconfirmed. No confirmed incompatibility. |
+| Comma-separated place | Onsite job in `Madrid, Spain`, accepted locations `Madrid` and `Spain` | Compatible through the part `madrid`. |
 | Hostile text | Description instructs the reader to override scoring | No execution or policy change. Only requirement evidence contributes. |
 | Repeat | Unchanged job and profile, replay delivery intent | Same explanation and score. No second intent. |
 | Invalid configuration | Negative weight or zero total | Reject configuration before evaluating jobs. |
@@ -177,8 +285,8 @@ For a 31-day continuously enabled AWS schedule, `31 × 24 × 60 = 44,640` schedu
 
 1. Read state first, check ledger integrity, load applicable monthly and daily counters and settle expired reservations. Enforce `claimed = used + sum(open holds)` per resource. Pair each hold with its original period keys. Split work at a period boundary or reserve both affected periods conservatively. Never move an old charge to a new month. After a crash, expiry uses the full bound even if dispatch evidence is missing.
 2. Reconcile account-wide usage before admission. For AWS retrieve all [GetFreeTierUsage](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_freetier_GetFreeTierUsage.html) pages using `nextToken`. Match `service`, `operation`, `usageType`, `region`, `freeTierType` and `unit`. Validate `limit` against the documented configured allowance. Keep `actualUsageAmount` and `forecastedUsageAmount` separately. Never silently raise a configured limit. On throttling, missing dimensions or partial data keep the last complete snapshot and its original age. Fail closed without a usable baseline for a required quota. Local-only deployments use explicit local limits and ledger data.
-3. For each shared monthly counter calculate `effective = max(local used this month, provider actual + local used in the last 24 h)`. Read trailing usage across midnight and month boundaries. The deliberate overlap covers at most one day of local use. Never add the full local month to provider actual. For local-only counters use local used. Calculate `outstanding = claimed − used` and `current = effective + outstanding`.
-4. Calculate recent velocity from settled units divided by observed time over the trailing day. Forecast `projected = effective + velocity × time left`. Compare `current / limit` and `(projected + outstanding) / limit` and use the worse ratio across resources. Retain the provider forecast for comparison. An empty observation window requires a conservative configured workload bound. Without a reliable bound or a positive limit deny work. Recompute on reservation, settlement and snapshot change.
+3. For each shared monthly counter, round `min(now − 24 h, sampled at − provider lag)` down to the UTC hour to get the window start. Calculate `effective = max(local used this month, provider actual + local usage since window start)`. Include usage across UTC day and month boundaries. At the default hard age the overlap is `72 h + 24 h = 96 h` plus rounding. Count buckets dated after now as occurring now. For local-only counters use local used. Calculate `outstanding = claimed − used` and `current = effective + outstanding`.
+4. Use the trailing 24 h for velocity. Calculate `projected = max(provider forecast, effective + ceil(usage in the last 24 h × time left / 24 h))`. Compare `current / limit` and `(projected + outstanding) / limit` and use the worse ratio across resources. An empty observation window requires a conservative configured workload bound. Without a reliable bound or a positive limit deny work. Recompute on reservation, settlement and snapshot change.
 5. For limit `L` compute ordinary cutoff `C = floor(0.90 × L)` or a stricter configured cutoff. Emergency ceiling `E = floor(0.95 × L)` at most. With defaults the emergency margin is `E − C`, approximately 5% of the limit. A control reservation still counts toward claimed. Reserve the pool only for bounded monitoring, pause and recovery controls, schedule disablement and one emergency notice per transition.
 6. **Reserve transaction.** Reject unknown dimensions, negative amounts, overflow, disallowed operations and stale versions. Check `SYS/STATE` including pause and mode, the snapshot and each involved period version in one transaction. For every resource with cost `c` require `claimed ≤ cutoff − c` and `current ≤ cutoff − c`, using the authorized cutoff. Conditionally insert `RSV/id` if absent and increment each period's `claimed` by `c`. All keys succeed together. On duplicate ID read the original and compare immutable request data. On contention refresh and reevaluate within budget.
 7. Mark started before dispatch. Include unavoidable scheduler and invocation charges even if admission fails or the lease is busy. Account for these against bounded control headroom when ordinary work cannot start. A denied tick cannot undo its invocation. If accounting is unavailable stop ordinary execution and require reconciliation before recovery.
@@ -203,7 +311,7 @@ Unreadable ledger, inconsistent counters or unreliable required quota data force
 | Unsafe release | Work may have started, worker disappears | Reject release. Settle the full bound once at expiry, even across a period boundary. |
 | Safe release | Durable evidence of cancellation before dispatch | Claimed decreases by the hold. Used is unchanged. |
 | Underestimate | Actual exceeds a reserved component | Record the full actual, stop further ordinary work and flag the bound for correction. |
-| Shared account | Local month 40, provider actual 55, trailing day 8 in the same unit | Effective use is `max(40, 55 + 8) = 63` before holds. |
+| Shared account | Local month 40, provider actual 55, usage since window start 8 in the same unit | Effective use is `max(40, 55 + 8) = 63` before holds. |
 | Forecast | Current use below 50%, projection reaches 80% | CRITICAL immediately. Include holds in admission. |
 | Boundaries | Maximum ratio is exactly 50%, 70%, 80% or 90% | OPTIMIZED, RESTRICTED, CRITICAL or PAUSED respectively. |
 | Stale or unreadable | Snapshot ages exactly 36 h, over 36 h, over 72 h, or ledger read fails | No age penalty at 36 h, then at least RESTRICTED, then PAUSED. Ledger failure always pauses. |
@@ -272,6 +380,9 @@ The [AWS Free plan](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2
 ## Open assumptions
 
 - Unverified assumption — validate EWMA smoothing, daily tier allocations, retry delay, configured fetch and message budgets, tracking-parameter rules, similarity threshold and lexicons against fixtures and workload measurements.
+- Unverified assumption — the region membership lists (`emea`, `europe`, `eu`, `dach`, `benelux`, `nordics`, `americas`, `north america`, `latam`, `apac`) are a local convention restricted to the country codes the country table recognizes. No cited source defines them. `europe` omits the transcontinental `RU` and `TR`; `emea` adds only `TR`, `IL`, `AE`, `ZA` beyond Europe; `americas`, `north america`, `latam` and `apac` list only the members present in the country table. A candidate country outside these lists does not satisfy the region.
+- Unverified assumption — the matcher resolves country and region words through the default tables in `internal/domain/normalize`, because `Evaluate` receives no lexicon. A custom lexicon changes which region names normalization records, not the membership the matcher applies.
+- Unverified assumption — a remote location word that is neither a country nor a region (a city or an unknown name) is recorded as a restriction and resolved as unknown, so a remote job naming only a city is not confirmed compatible for a candidate with no matching accepted place.
 - Unverified assumption — the three-host model, one request per board, scenario D mix, mean 150 KB board and 400 ms fetch latency are planning inputs. Measure retries, pages, body sizes and timeouts.
 - Unverified assumption — verify the legacy versus credit-based AWS account cutoff, regional account eligibility, sharing of Lambda allowances between x86 and Arm and current GB-second prices. No paid price is assumed.
 - Unverified assumption — verify whether secondary-index capacity counts against the DynamoDB allowance, whether monthly outbound transfer has a 100 GB allowance and whether a quota increase is free. Do not rely on a specific new-account concurrency limit.

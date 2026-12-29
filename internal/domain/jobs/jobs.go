@@ -54,6 +54,7 @@ type Posting struct {
 	Locations                                *[]string
 	Remote, Listed, RelocationSupport        *bool
 	WorkplaceType, EmploymentType, Language  *string
+	Department, CountryCode                  *string
 	PublishedAt, ProviderUpdatedAt           *time.Time
 	Compensation                             json.RawMessage
 }

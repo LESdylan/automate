@@ -1,0 +1,23 @@
+{
+  "id": "20260101000000.000000000#job/00000000000000000001",
+  "type": "job.discovered",
+  "schema_version": 1,
+  "occurred_at": "2026-01-01T00:00:00Z",
+  "correlation_id": "tick-20260101000000",
+  "idempotency_key": "job.discovered:greenhouse:orbit:123456:1",
+  "payload": {
+    "job_id": "3f9a1c04b7e25d8a6c10f4b9e27d3a58",
+    "source_id": "greenhouse:orbit",
+    "company_id": "co_0001",
+    "title": "Senior Backend Engineer",
+    "location": ["Berlin", "Germany"],
+    "remote_policy": "hybrid",
+    "employment_type": "full_time",
+    "canonical_url": "https://boards.greenhouse.io/orbit/jobs/123456",
+    "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "excerpt": "Backend engineering role building distributed services in Go. Synthetic example text.",
+    "published_at": null,
+    "published_at_verified": false,
+    "first_observed_at": "2026-01-01T00:00:00Z"
+  }
+}

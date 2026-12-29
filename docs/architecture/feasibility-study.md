@@ -56,7 +56,7 @@ The machine column identifies what must stay running for unattended discovery. E
 | AWS serverless | Zero target within [allowances](aws.md#verified-aws-free-tier-analysis) | [Free plan only until it ends](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier.html). None on Paid | No personal host | Review quotas, Terraform plans and billing | Shared core, AWS-specific scheduler and storage |
 | Docker Compose on a personal machine | Existing hardware assumed, power and connectivity unverified | No total cost cap assumed | Yes, personal machine | Maintain host, process and SQLite backups | Same image and local database |
 | Self-hosted Kubernetes (kind/K3s) | Host and power costs unverified | Resource limits only, no spend cap assumed | Yes, cluster host | Maintain cluster, storage, policies and jobs | Helm on kind, K3s compatibility unverified |
-| Fly.io | Pricing unverified | Unknown | Hosted runtime assumed, no personal host | Verify billing, persistence and scheduling | Container reusable, platform configuration unverified |
+| Fly.io | [About USD 2.34 per month for one small machine and volume, not zero](fly-io-evaluation.md) | None stated on the pricing page | Hosted runtime assumed, no personal host | Verify billing, persistence and scheduling | Container reusable, platform configuration unverified |
 | Paid VPS | Pricing unverified | Unknown | Rented host, no personal host assumed | Manage OS, updates, backups and recovery | Reuse Compose and SQLite |
 
 ## Recommended MVP architecture

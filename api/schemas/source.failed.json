@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "source.failed event",
+  "description": "A source fetch failed. Emitted in NORMAL and OPTIMIZED modes. failure_count follows sources.Source.FailureCount (design document: consecutive_failures), state follows sources.Source.State (design document: breaker_state), polling_interval_seconds follows sources.Source.PollingInterval (design document: next_interval_seconds).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "type",
+    "schema_version",
+    "occurred_at",
+    "correlation_id",
+    "idempotency_key",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "type": {
+      "const": "source.failed"
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_id",
+        "provider",
+        "failure_kind",
+        "http_status",
+        "failure_count",
+        "state",
+        "polling_interval_seconds"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string",
+          "pattern": "^(greenhouse|lever|ashby):[a-z0-9_-]{1,64}$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["greenhouse", "lever", "ashby"]
+        },
+        "failure_kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Classification of the failure, as reported by the fetch engine."
+        },
+        "http_status": {
+          "type": ["integer", "null"],
+          "minimum": 100,
+          "maximum": 599,
+          "description": "Null when no HTTP response was received."
+        },
+        "failure_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Consecutive failures; the circuit breaker opens after 5."
+        },
+        "state": {
+          "type": "string",
+          "enum": ["active", "backoff", "open", "half_open", "disabled"]
+        },
+        "polling_interval_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Next polling interval in whole seconds, after failure backoff and mode factor."
+        }
+      }
+    }
+  }
+}

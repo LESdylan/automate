@@ -1,0 +1,160 @@
+mode: cronjob
+
+replicas: 1
+
+image:
+  repository: jobradar42
+  tag: dev
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+serviceAccount:
+  name: ""
+
+service:
+  type: ClusterIP
+  port: 8080
+
+config:
+  storage:
+    driver: sqlite
+    path: /data/jobradar.db
+  tick:
+    interval: 1m
+    deadline: 12s
+    lease_ttl: 1m
+  governor:
+    limits:
+      - resource: scheduler_invocations
+        period: month
+        class: billing
+        limit: 14000000
+        cutoff_basis_points: 9000
+    require_snapshot: false
+  http:
+    listen: 0.0.0.0:8080
+  providers:
+    greenhouse: https://boards-api.greenhouse.io
+    lever: https://api.lever.co
+    ashby: https://api.ashbyhq.com
+    allow_private_networks: false
+  telegram:
+    api_base_url: https://api.telegram.org
+    token_env: JOBRADAR_TELEGRAM_TOKEN
+    allowed_user_ids: []
+  log:
+    level: info
+
+telegram:
+  secretName: jobradar-telegram
+  secretKey: token
+
+persistence:
+  size: 1Gi
+  storageClass: ""
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+terminationGracePeriodSeconds: 15
+
+server:
+  readinessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  livenessProbe:
+    initialDelaySeconds: 15
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+cronjob:
+  schedule: "* * * * *"
+  activeDeadlineSeconds: 45
+  startingDeadlineSeconds: 30
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+
+networkPolicy:
+  enabled: true
+  ingressLabelKey: jobradar42/access
+  ingressLabelValue: allowed
+  httpsEgress: true
+
+quota:
+  hard:
+    requests.cpu: "1"
+    requests.memory: 1Gi
+    limits.cpu: "3"
+    limits.memory: 2Gi
+    pods: "10"
+    services: "5"
+    persistentvolumeclaims: "3"
+    secrets: "12"
+    configmaps: "5"
+    count/deployments.apps: "5"
+    count/cronjobs.batch: "3"
+    count/jobs.batch: "10"
+
+limitRange:
+  defaultRequest:
+    cpu: 50m
+    memory: 64Mi
+  default:
+    cpu: 500m
+    memory: 256Mi
+  max:
+    cpu: "1"
+    memory: 1Gi
+
+mock:
+  enabled: false
+  port: 8081
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+n8n:
+  enabled: false
+  image: n8nio/n8n:3.7.6@sha256:159f0a34add1ebc16dfc788997f2c2d7efafc505527ce735564245520df7d7b4
+  port: 5678
+  secretName: jobradar-n8n
+  secretKey: encryption-key
+  httpsEgress: false
+  persistence:
+    size: 1Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi

@@ -1,0 +1,24 @@
+{{- if eq .Values.mode "server" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "jobradar42.fullname" . }}
+  labels:
+    {{- include "jobradar42.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "jobradar42.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: backend
+  template:
+    metadata:
+      labels:
+        {{- include "jobradar42.labels" . | nindent 8 }}
+        app.kubernetes.io/component: backend
+    spec:
+      {{- include "jobradar42.backendPodSpec" (dict "root" . "command" "serve") | nindent 6 }}
+{{- end }}

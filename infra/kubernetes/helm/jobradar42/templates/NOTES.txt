@@ -1,0 +1,20 @@
+JobRadar42 release {{ .Release.Name }} in namespace {{ .Release.Namespace }}, mode {{ .Values.mode }}.
+
+The namespace, the Telegram Secret {{ .Values.telegram.secretName }} and any storage class are
+created outside this chart. The ServiceAccount mounts no API token and has no Role.
+
+{{- if eq .Values.mode "server" }}
+Backend Deployment {{ include "jobradar42.fullname" . }} runs serve with one replica and Recreate.
+Reach the API only through a loopback port-forward:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "jobradar42.fullname" . }} 8080:{{ .Values.service.port }} --address 127.0.0.1
+{{- else }}
+CronJob {{ include "jobradar42.fullname" . }} runs tick on schedule {{ .Values.cronjob.schedule }} with concurrencyPolicy Forbid.
+Inspect the last runs:
+  kubectl -n {{ .Release.Namespace }} get jobs,pods -l app.kubernetes.io/instance={{ .Release.Name }}
+{{- end }}
+{{- if .Values.mock.enabled }}
+Development mock {{ include "jobradar42.fullname" . }}-mock is enabled on port {{ .Values.mock.port }}.
+{{- end }}
+{{- if .Values.n8n.enabled }}
+n8n {{ include "jobradar42.fullname" . }}-n8n is enabled; reach the editor only through a loopback port-forward on port {{ .Values.n8n.port }}.
+{{- end }}

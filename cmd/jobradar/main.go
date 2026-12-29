@@ -57,13 +57,27 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 		return 2
 	}
 	rest = flags.Args()
-	var action, reason string
+	var action, reason, operation, target string
 	if command == "admin" && len(rest) > 0 {
 		action = rest[0]
 		if action == "pause" {
 			flags.StringVar(&reason, "reason", "", "pause reason")
 		}
-		if flags.Parse(rest[1:]) != nil || flags.NArg() != 0 {
+		rest = rest[1:]
+		if action == "telegram-webhook" {
+			if len(rest) == 0 {
+				return 2
+			}
+			operation, rest = rest[0], rest[1:]
+			switch operation {
+			case "set":
+				flags.StringVar(&target, "url", "", "public https URL")
+			case "delete", "info":
+			default:
+				return 2
+			}
+		}
+		if flags.Parse(rest) != nil || flags.NArg() != 0 {
 			return 2
 		}
 	}
@@ -75,6 +89,9 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 		msg := "invalid configuration"
 		if strings.Contains(err.Error(), "not built in this binary") {
 			msg = "storage driver not built in this binary"
+		}
+		if errors.Is(err, config.ErrWebhookSecret) {
+			msg = err.Error()
 		}
 		logger.ErrorContext(ctx, msg)
 		return 1
@@ -106,9 +123,24 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 		}
 		return 0
 	}
-	r, err := runtime.New(ctx, c, logger)
+	if command == "admin" && action == "telegram-webhook" {
+		if err := telegramWebhook(ctx, c, operation, target, out); err != nil {
+			logger.ErrorContext(ctx, "telegram webhook command failed", "error", err)
+			return 1
+		}
+		return 0
+	}
+	var opts []runtime.Option
+	if command != "tick" {
+		opts = append(opts, runtime.AllowWebhook())
+	}
+	r, err := runtime.New(ctx, c, logger, opts...)
 	if err != nil {
-		logger.ErrorContext(ctx, "runtime initialization failed")
+		msg := "runtime initialization failed"
+		if errors.Is(err, runtime.ErrWebhookMode) {
+			msg = err.Error()
+		}
+		logger.ErrorContext(ctx, msg)
 		return 1
 	}
 	defer func() { _ = r.Close() }()
@@ -136,7 +168,13 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 					h.Handle("/", api.Handler())
 					opts = append(opts, api.Apply)
 				}
-				err = serve(ctx, l, h, r.Serve, logger, opts...)
+				schedule, listenErr := scheduler(ctx, r, c, logger)
+				if listenErr != nil {
+					_ = l.Close()
+					logger.ErrorContext(ctx, "telegram webhook initialization failed", "error", listenErr)
+					return 1
+				}
+				err = serve(ctx, l, h, schedule, logger, opts...)
 			}
 		}
 	default:

@@ -1,3 +1,8 @@
+{{- include "jobradar42.validate" . -}}
+{{- $config := deepCopy .Values.config -}}
+{{- if include "jobradar42.metricsEnabled" . -}}
+{{- $_ := set $config.metrics "listen" (include "jobradar42.metricsListen" .) -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,4 +11,4 @@ metadata:
     {{- include "jobradar42.labels" . | nindent 4 }}
 data:
   jobradar.json: |-
-    {{- .Values.config | toJson | nindent 4 }}
+    {{- $config | toJson | nindent 4 }}

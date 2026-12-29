@@ -45,30 +45,42 @@ import (
 
 const purgeInterval = time.Hour
 const lambdaMargin = 3 * time.Second
+const fetchRequestsPerSecond = 2
+const fetchBurstPerHost = 4
+
+func worstCaseFetchRequests(c config.Config) int64 {
+	perHost := fetchBurstPerHost + int64(math.Ceil(fetchRequestsPerSecond*c.Tick.Deadline.Seconds()))
+	return int64(len(providerHosts(c))) * perHost
+}
 
 type clock struct{}
 
 func (clock) Now() time.Time { return time.Now().UTC() }
 
 type Runtime struct {
-	Control    *control.Control
-	Governor   *rg.Governor
-	store      app.StateStore
-	sources    app.SourceStore
-	jobs       app.JobStore
-	notifier   *memory.Notifier
-	lastTick   atomic.Pointer[time.Time]
-	interval   time.Duration
-	purge      func(context.Context, time.Time) (int64, error)
-	purgeEvery time.Duration
-	close      func() error
-	log        *slog.Logger
-	execute    func(context.Context, string, time.Time) (tick.Report, error)
-	meter      *dynamodb.Meter
-	memoryMB   int
-	cost       rg.ResourceCost
-	started    atomic.Pointer[time.Time]
-	measured   atomic.Pointer[rg.ResourceCost]
+	Control      *control.Control
+	Governor     *rg.Governor
+	store        app.StateStore
+	sources      app.SourceStore
+	jobs         app.JobStore
+	matches      app.MatchStore
+	applications app.ApplicationStore
+	events       app.EventStore
+	notifier     *memory.Notifier
+	lastTick     atomic.Pointer[time.Time]
+	interval     time.Duration
+	purge        func(context.Context, time.Time) (int64, error)
+	purgeEvery   time.Duration
+	close        func() error
+	log          *slog.Logger
+	execute      func(context.Context, string, time.Time) (tick.Report, error)
+	meter        *dynamodb.Meter
+	memoryMB     int
+	cost         rg.ResourceCost
+	started      atomic.Pointer[time.Time]
+	measured     atomic.Pointer[rg.ResourceCost]
+	lifecycle    context.Context
+	runs         sync.WaitGroup
 }
 
 type storage struct {
@@ -159,6 +171,8 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 			cost[l.Resource] = c.Storage.ReadUnits * capacitySeconds
 		case "dynamodb_write_units":
 			cost[l.Resource] = c.Storage.WriteUnits * capacitySeconds
+		case "http_requests":
+			cost[l.Resource] = worstCaseFetchRequests(c)
 		}
 	}
 	var chatID int64
@@ -207,7 +221,7 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 		}
 		return nil, err
 	}
-	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost}
+	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, lifecycle: ctx}
 	steps := []tick.Step{controlStep{ctl}}
 	if usage != nil {
 		steps = append(steps, usageStep{provider: usage, governor: g, log: logger})
@@ -340,6 +354,8 @@ func buildProviders(c config.Config) (map[sources.Provider]app.Provider, error) 
 	client, err := httpfetch.New(httpfetch.Config{
 		AllowedHosts:         providerHosts(c),
 		AllowPrivateNetworks: c.Providers.AllowPrivateNetworks,
+		PerHostRate:          fetchRequestsPerSecond,
+		PerHostBurst:         fetchBurstPerHost,
 	}, nil, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch client: %w", err)
@@ -511,6 +527,7 @@ func (r *Runtime) measure(elapsed time.Duration, counters tick.Counters) rg.Reso
 }
 
 func (r *Runtime) Close() error {
+	r.runs.Wait()
 	if r.close == nil {
 		return nil
 	}

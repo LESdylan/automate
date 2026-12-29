@@ -986,7 +986,7 @@ func (s *Step) appendJobEvent(ctx context.Context, kind events.Type, job jobs.Jo
 }
 
 func (s *Step) appendEvent(ctx context.Context, kind events.Type, key, correlation string, now time.Time, payload json.RawMessage) error {
-	id := now.UTC().Format("20060102150405.000000000") + "#" + key
+	id := events.NewID(now, key)
 	envelope, err := events.NewEnvelope(events.Envelope{
 		ID: id, Type: kind, SchemaVersion: 1, OccurredAt: now,
 		CorrelationID: correlation, IdempotencyKey: key, Payload: payload,

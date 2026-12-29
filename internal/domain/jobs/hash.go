@@ -61,6 +61,9 @@ func ContentHash(j Job) string {
 	for _, value := range []*string{j.OriginalApplicationURL, j.CanonicalURL, j.SalaryMin, j.SalaryMax, (*string)(j.Seniority), (*string)(j.EmploymentType), (*string)(j.RemotePolicy), (*string)(j.SalaryPeriod)} {
 		c.optional(value)
 	}
+	if j.RelocationSupport != nil {
+		c.add(strconv.FormatBool(*j.RelocationSupport))
+	}
 	digest := sha256.Sum256(c)
 	return hex.EncodeToString(digest[:])
 }

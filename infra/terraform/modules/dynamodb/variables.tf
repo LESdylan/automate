@@ -4,21 +4,21 @@ variable "table_name" {
 }
 
 variable "hash_key" {
-  description = "Partition key attribute name."
+  description = "Partition key attribute name. The Go store writes PK."
   type        = string
-  default     = "pk"
+  default     = "PK"
 }
 
 variable "range_key" {
-  description = "Sort key attribute name."
+  description = "Sort key attribute name. The Go store writes SK."
   type        = string
-  default     = "sk"
+  default     = "SK"
 }
 
 variable "expiry_attribute" {
-  description = "Attribute holding the epoch seconds used by TTL expiry."
+  description = "Attribute holding the epoch seconds used by TTL expiry. The Go store enables TTL on ttl."
   type        = string
-  default     = "expires_at"
+  default     = "ttl"
 }
 
 variable "read_capacity" {

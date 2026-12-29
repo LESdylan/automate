@@ -41,11 +41,48 @@ func (l *Limit) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type UsageMapping struct {
+	Resource  string `json:"resource"`
+	Service   string `json:"service"`
+	UsageType string `json:"usage_type"`
+	Unit      string `json:"unit"`
+}
+
+type FreeTier struct {
+	Interval string         `json:"interval"`
+	MaxPages int            `json:"max_pages"`
+	PageSize int            `json:"page_size"`
+	Mappings []UsageMapping `json:"mappings"`
+}
+
+func (f FreeTier) Every() (time.Duration, error) {
+	d, err := time.ParseDuration(f.Interval)
+	if err != nil {
+		return 0, fmt.Errorf("free tier interval: %w", err)
+	}
+	return d, nil
+}
+
 type Config struct {
 	Storage struct {
-		Driver string `json:"driver"`
-		Path   string `json:"path"`
+		Driver     string `json:"driver"`
+		Path       string `json:"path"`
+		Table      string `json:"table"`
+		Endpoint   string `json:"endpoint"`
+		Region     string `json:"region"`
+		ReadUnits  int64  `json:"read_units"`
+		WriteUnits int64  `json:"write_units"`
 	} `json:"storage"`
+	AWS struct {
+		Region             string   `json:"region"`
+		Endpoint           string   `json:"endpoint"`
+		Emulation          bool     `json:"emulation"`
+		ScheduleName       string   `json:"schedule_name"`
+		TelegramTokenParam string   `json:"telegram_token_param"`
+		MemoryMB           int      `json:"memory_mb"`
+		LogLineBytes       int64    `json:"log_line_bytes"`
+		FreeTier           FreeTier `json:"free_tier"`
+	} `json:"aws"`
 	Tick struct {
 		Interval time.Duration
 		Deadline time.Duration
@@ -113,6 +150,9 @@ type SourceSeed struct {
 func Default() Config {
 	var c Config
 	c.Storage.Driver = "memory"
+	c.Storage.ReadUnits, c.Storage.WriteUnits = 10, 15
+	c.AWS.MemoryMB, c.AWS.LogLineBytes = 256, 400
+	c.AWS.FreeTier = FreeTier{Interval: "6h", MaxPages: 10, PageSize: 100}
 	c.Tick.Interval, c.Tick.Deadline, c.Tick.LeaseTTL = time.Minute, 12*time.Second, time.Minute
 	c.Governor.Limits = []Limit{{"scheduler_invocations", "month", "billing", 14_000_000, 9000}}
 	c.HTTP.Listen = "127.0.0.1:8080"
@@ -134,6 +174,9 @@ func Default() Config {
 func (c Config) Redacted() map[string]any {
 	return map[string]any{
 		"driver":                 c.Storage.Driver,
+		"table":                  c.Storage.Table,
+		"region":                 c.Storage.Region,
+		"emulation":              c.AWS.Emulation,
 		"interval":               c.Tick.Interval.String(),
 		"level":                  c.Log.Level,
 		"allow_private_networks": c.Providers.AllowPrivateNetworks,
@@ -157,9 +200,25 @@ func (c Config) Validate() error {
 			return errors.New("sqlite storage path required")
 		}
 	case "dynamodb":
-		return fmt.Errorf("%s not built in this binary", c.Storage.Driver)
+		if strings.TrimSpace(c.Storage.Table) == "" {
+			return errors.New("dynamodb table name required")
+		}
+		if strings.TrimSpace(c.Storage.Region) == "" {
+			return errors.New("dynamodb region required")
+		}
+		if c.Storage.ReadUnits <= 0 || c.Storage.WriteUnits <= 0 {
+			return errors.New("invalid provisioned capacity")
+		}
+		if c.Storage.Endpoint != "" {
+			if err := validateEndpoint(c.Storage.Endpoint); err != nil {
+				return err
+			}
+		}
 	default:
 		return errors.New("invalid storage driver")
+	}
+	if err := c.validateAWS(); err != nil {
+		return err
 	}
 	if c.Tick.Interval <= 0 || c.Tick.Deadline <= 0 || c.Tick.LeaseTTL < c.Tick.Deadline {
 		return errors.New("invalid tick durations")
@@ -222,6 +281,56 @@ func validateAPIBaseURL(raw string, allowPrivate bool) error {
 	ip := net.ParseIP(u.Hostname())
 	if !allowPrivate && (strings.EqualFold(u.Hostname(), "localhost") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate())) {
 		return errors.New("private API address disabled")
+	}
+	return nil
+}
+
+func validateEndpoint(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" {
+		return errors.New("invalid AWS endpoint")
+	}
+	return nil
+}
+
+func (c Config) validateAWS() error {
+	if c.AWS.Emulation && strings.TrimSpace(c.AWS.Endpoint) == "" {
+		return errors.New("aws emulation requires an explicit endpoint")
+	}
+	if c.AWS.Endpoint != "" {
+		if err := validateEndpoint(c.AWS.Endpoint); err != nil {
+			return err
+		}
+	}
+	if c.AWS.MemoryMB < 128 || c.AWS.MemoryMB > 10240 {
+		return errors.New("invalid lambda memory")
+	}
+	if c.AWS.LogLineBytes <= 0 {
+		return errors.New("invalid log line bound")
+	}
+	interval, err := c.AWS.FreeTier.Every()
+	if err != nil || interval <= 0 {
+		return errors.New("invalid free tier interval")
+	}
+	if c.AWS.FreeTier.MaxPages <= 0 || c.AWS.FreeTier.PageSize <= 0 || c.AWS.FreeTier.PageSize > 1000 {
+		return errors.New("invalid free tier paging")
+	}
+	limits := make(map[string]Limit, len(c.Governor.Limits))
+	for _, l := range c.Governor.Limits {
+		limits[l.Resource] = l
+	}
+	seen := make(map[string]bool, len(c.AWS.FreeTier.Mappings))
+	for _, m := range c.AWS.FreeTier.Mappings {
+		if strings.TrimSpace(m.Resource) == "" || strings.TrimSpace(m.Service) == "" || strings.TrimSpace(m.UsageType) == "" || strings.TrimSpace(m.Unit) == "" {
+			return errors.New("incomplete free tier mapping")
+		}
+		if seen[m.Resource] {
+			return fmt.Errorf("duplicate free tier mapping for %s", m.Resource)
+		}
+		seen[m.Resource] = true
+		if l, ok := limits[m.Resource]; !ok || l.Period != "month" {
+			return fmt.Errorf("free tier mapping for %s needs a monthly governor limit", m.Resource)
+		}
 	}
 	return nil
 }
@@ -348,13 +457,58 @@ func decode(input []byte, target any) error {
 }
 
 func Load(ctx context.Context, path string) (Config, error) {
-	c := Default()
 	if err := ctx.Err(); err != nil {
 		return Config{}, err
 	}
 	if path == "" {
 		path = os.Getenv("JOBRADAR_CONFIG")
 	}
+	var data []byte
+	if path != "" {
+		root, err := os.OpenRoot(filepath.Dir(path))
+		if err != nil {
+			return Config{}, fmt.Errorf("open config directory: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+		data, err = root.ReadFile(filepath.Base(path))
+		if err != nil {
+			return Config{}, fmt.Errorf("open config: %w", err)
+		}
+	}
+	return Parse(ctx, data)
+}
+
+func contractName(key string) string {
+	switch key {
+	case "STORAGE_TABLE":
+		return "JOBRADAR_TABLE"
+	case "AWS_SCHEDULE_NAME":
+		return "JOBRADAR_SCHEDULE_NAME"
+	case "AWS_TELEGRAM_TOKEN_PARAM":
+		return "JOBRADAR_TELEGRAM_TOKEN_PARAM"
+	}
+	return ""
+}
+
+func overrideKey(key string) bool {
+	if key == "" || key[0] < 'A' || key[0] > 'Z' {
+		return false
+	}
+	for i := range len(key) {
+		switch ch := key[i]; {
+		case ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func Parse(ctx context.Context, data []byte) (Config, error) {
+	if err := ctx.Err(); err != nil {
+		return Config{}, err
+	}
+	c := Default()
 	raw := &struct {
 		*Config
 		Tick struct {
@@ -364,31 +518,57 @@ func Load(ctx context.Context, path string) (Config, error) {
 		} `json:"tick"`
 	}{Config: &c}
 	raw.Tick.Interval, raw.Tick.Deadline, raw.Tick.LeaseTTL = c.Tick.Interval.String(), c.Tick.Deadline.String(), c.Tick.LeaseTTL.String()
-	if path != "" {
-		root, err := os.OpenRoot(filepath.Dir(path))
-		if err != nil {
-			return Config{}, fmt.Errorf("open config directory: %w", err)
-		}
-		defer func() { _ = root.Close() }()
-		data, err := root.ReadFile(filepath.Base(path))
-		if err != nil {
-			return Config{}, fmt.Errorf("open config: %w", err)
-		}
-
-		if err := decode(data, &raw); err != nil {
+	overrides := make(map[string]string)
+	if len(data) > 0 {
+		var fields map[string]json.RawMessage
+		if err := decode(data, &fields); err != nil {
 			return Config{}, fmt.Errorf("config: %w", err)
 		}
-		if raw == nil {
+		if fields == nil {
 			return Config{}, errors.New("expected configuration object")
 		}
+		flat := len(fields) > 0
+		for key := range fields {
+			flat = flat && overrideKey(key)
+		}
+		if flat {
+			for key, value := range fields {
+				var text string
+				if err := json.Unmarshal(value, &text); err != nil {
+					return Config{}, fmt.Errorf("config %s: %w", key, err)
+				}
+				overrides[key] = text
+			}
+		} else {
+			if err := decode(data, &raw); err != nil {
+				return Config{}, fmt.Errorf("config: %w", err)
+			}
+			if raw == nil {
+				return Config{}, errors.New("expected configuration object")
+			}
+		}
+	}
+	lookup := func(key string) (string, bool) {
+		if alias := contractName(key); alias != "" {
+			if v, ok := os.LookupEnv(alias); ok {
+				return v, true
+			}
+		}
+		if v, ok := overrides[key]; ok {
+			return v, true
+		}
+		return os.LookupEnv("JOBRADAR_" + key)
 	}
 	for key, dest := range map[string]*string{
 		"STORAGE_DRIVER": &c.Storage.Driver, "STORAGE_PATH": &c.Storage.Path, "HTTP_LISTEN": &c.HTTP.Listen,
-		"PROVIDERS_GREENHOUSE": &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby,
+		"STORAGE_TABLE": &c.Storage.Table, "STORAGE_ENDPOINT": &c.Storage.Endpoint, "STORAGE_REGION": &c.Storage.Region,
+		"AWS_REGION": &c.AWS.Region, "AWS_ENDPOINT": &c.AWS.Endpoint, "AWS_SCHEDULE_NAME": &c.AWS.ScheduleName,
+		"AWS_TELEGRAM_TOKEN_PARAM": &c.AWS.TelegramTokenParam,
+		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby,
 		"TELEGRAM_API_BASE_URL": &c.Telegram.APIBaseURL, "TELEGRAM_TOKEN_ENV": &c.Telegram.TokenEnv, "LOG_LEVEL": &c.Log.Level,
 		"TICK_INTERVAL": &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
 	} {
-		if v, ok := os.LookupEnv("JOBRADAR_" + key); ok {
+		if v, ok := lookup(key); ok {
 			*dest = v
 		}
 	}
@@ -397,8 +577,14 @@ func Load(ctx context.Context, path string) (Config, error) {
 		"GOVERNOR_REQUIRE_SNAPSHOT":        &c.Governor.RequireSnapshot,
 		"PROVIDERS_ALLOW_PRIVATE_NETWORKS": &c.Providers.AllowPrivateNetworks,
 		"TELEGRAM_ALLOWED_USER_IDS":        &c.Telegram.AllowedUserIDs,
+		"STORAGE_READ_UNITS":               &c.Storage.ReadUnits,
+		"STORAGE_WRITE_UNITS":              &c.Storage.WriteUnits,
+		"AWS_EMULATION":                    &c.AWS.Emulation,
+		"AWS_MEMORY_MB":                    &c.AWS.MemoryMB,
+		"AWS_LOG_LINE_BYTES":               &c.AWS.LogLineBytes,
+		"AWS_FREE_TIER":                    &c.AWS.FreeTier,
 	} {
-		if v, ok := os.LookupEnv("JOBRADAR_" + key); ok {
+		if v, ok := lookup(key); ok {
 			if err := decode([]byte(v), dest); err != nil {
 				return Config{}, fmt.Errorf("%s: %w", key, err)
 			}

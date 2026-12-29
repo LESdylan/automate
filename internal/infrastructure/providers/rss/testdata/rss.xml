@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>Aurora Widgets careers</title>
+    <link>https://aurora.example/careers</link>
+    <description>Open roles at Aurora Widgets</description>
+    <language>en</language>
+    <item>
+      <title>Senior Widget Engineer</title>
+      <link>https://aurora.example/jobs/widget-engineer</link>
+      <guid isPermaLink="false">aurora-job-1</guid>
+      <description>Short summary of the widget role.</description>
+      <content:encoded><![CDATA[<p>Build widgets at Aurora Widgets.</p>]]></content:encoded>
+      <pubDate>Mon, 05 Jan 2026 09:30:00 +0100</pubDate>
+      <author>jobs@aurora.example</author>
+    </item>
+    <item>
+      <title>Logistics Analyst</title>
+      <link>https://aurora.example/jobs/logistics-analyst</link>
+      <guid isPermaLink="true">https://aurora.example/jobs/logistics-analyst</guid>
+      <description>Plan deliveries for the widget line.</description>
+      <pubDate>Tue, 06 Jan 2026 10:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

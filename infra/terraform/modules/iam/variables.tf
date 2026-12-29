@@ -9,6 +9,17 @@ variable "account_id" {
   type        = string
 }
 
+variable "region" {
+  description = "Target Region. A variable, never a data source. Used in the scheduler trust SourceArn."
+  type        = string
+}
+
+variable "schedule_group" {
+  description = "Schedule group holding the single schedule. The scheduler trust is limited to this group ARN."
+  type        = string
+  default     = "default"
+}
+
 variable "runtime_role_name" {
   description = "Predetermined name of the Lambda runtime role."
   type        = string
@@ -25,7 +36,7 @@ variable "table_arn" {
 }
 
 variable "log_group_arn" {
-  description = "ARN of the dedicated log group, without a trailing wildcard."
+  description = "ARN of the dedicated log group, without a trailing wildcard. Log stream permissions append :*."
   type        = string
 }
 

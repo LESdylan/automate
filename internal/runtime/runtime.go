@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
 	mrand "math/rand/v2"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,10 +22,16 @@ import (
 	"github.com/univers42/jobRadar42/internal/application/notify"
 	"github.com/univers42/jobRadar42/internal/application/tick"
 	"github.com/univers42/jobRadar42/internal/config"
+	"github.com/univers42/jobRadar42/internal/domain"
+	"github.com/univers42/jobRadar42/internal/domain/events"
 	"github.com/univers42/jobRadar42/internal/domain/matching"
 	"github.com/univers42/jobRadar42/internal/domain/normalize"
 	"github.com/univers42/jobRadar42/internal/domain/scheduling"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
+	awsclient "github.com/univers42/jobRadar42/internal/infrastructure/aws/client"
+	"github.com/univers42/jobRadar42/internal/infrastructure/aws/freetier"
+	"github.com/univers42/jobRadar42/internal/infrastructure/aws/schedule"
+	"github.com/univers42/jobRadar42/internal/infrastructure/dynamodb"
 	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
 	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
 	"github.com/univers42/jobRadar42/internal/infrastructure/providers/ashby"
@@ -35,6 +44,7 @@ import (
 )
 
 const purgeInterval = time.Hour
+const lambdaMargin = 3 * time.Second
 
 type clock struct{}
 
@@ -54,6 +64,11 @@ type Runtime struct {
 	close      func() error
 	log        *slog.Logger
 	execute    func(context.Context, string, time.Time) (tick.Report, error)
+	meter      *dynamodb.Meter
+	memoryMB   int
+	cost       rg.ResourceCost
+	started    atomic.Pointer[time.Time]
+	measured   atomic.Pointer[rg.ResourceCost]
 }
 
 type storage struct {
@@ -65,12 +80,22 @@ type storage struct {
 	outbox       app.OutboxStore
 	events       app.EventStore
 	ledger       rg.Store
+	meter        *dynamodb.Meter
 	purge        func(context.Context, time.Time) (int64, error)
 	close        func() error
 }
 
+func awsOptions(c config.Config) awsclient.Options {
+	region := c.AWS.Region
+	if region == "" {
+		region = c.Storage.Region
+	}
+	return awsclient.Options{Region: region, Endpoint: c.AWS.Endpoint, Emulation: c.AWS.Emulation}
+}
+
 func openStorage(ctx context.Context, c config.Config) (storage, error) {
-	if c.Storage.Driver == "sqlite" {
+	switch c.Storage.Driver {
+	case "sqlite":
 		db, err := sqlite.Open(ctx, c.Storage.Path)
 		if err != nil {
 			return storage{}, fmt.Errorf("open storage: %w", err)
@@ -78,6 +103,16 @@ func openStorage(ctx context.Context, c config.Config) (storage, error) {
 		return storage{
 			state: db.State(), sources: db.Sources(), jobs: db.Jobs(), matches: db.Matches(), applications: db.Applications(),
 			outbox: db.Outbox(), events: db.Events(), ledger: db.Governor(), purge: db.Purge, close: db.Close,
+		}, nil
+	case "dynamodb":
+		client, err := awsclient.DynamoDB(ctx, awsclient.Options{Region: c.Storage.Region, Endpoint: c.Storage.Endpoint, Emulation: c.AWS.Emulation})
+		if err != nil {
+			return storage{}, fmt.Errorf("dynamodb client: %w", err)
+		}
+		store := dynamodb.New(client, c.Storage.Table)
+		return storage{
+			state: store, sources: store, jobs: store, matches: store, applications: store,
+			outbox: store, events: store, ledger: store, meter: store.Meter(),
 		}, nil
 	}
 	store := memory.New(clock{})
@@ -99,14 +134,31 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 		}
 		return nil, fmt.Errorf("create governor: %w", err)
 	}
+	if c.AWS.ScheduleName != "" {
+		kill, err := buildScheduleSwitch(ctx, c)
+		if err != nil {
+			if s.close != nil {
+				_ = s.close()
+			}
+			return nil, err
+		}
+		s.state = &hardStop{StateStore: s.state, disable: kill.Disable, log: logger}
+	}
 	store := s.state
 	cost, free := rg.ResourceCost{}, rg.ResourceCost{}
+	capacitySeconds := int64(max(c.Tick.Interval, time.Minute) / time.Second)
 	for _, l := range c.Governor.Limits {
 		free[l.Resource] = 0
 		cost[l.Resource] = 0
 		switch l.Resource {
-		case "ticks", "heartbeats", "scheduler_invocations":
+		case "ticks", "heartbeats", "scheduler_invocations", "lambda_requests":
 			cost[l.Resource] = 1
+		case "lambda_gb_seconds":
+			cost[l.Resource] = BilledGBSeconds(c.Tick.Deadline+lambdaMargin, c.AWS.MemoryMB)
+		case "dynamodb_read_units":
+			cost[l.Resource] = c.Storage.ReadUnits * capacitySeconds
+		case "dynamodb_write_units":
+			cost[l.Resource] = c.Storage.WriteUnits * capacitySeconds
 		}
 	}
 	var chatID int64
@@ -148,8 +200,18 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 		}
 		return nil, err
 	}
-	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger}
+	usage, err := buildUsageProvider(ctx, c, s.ledger)
+	if err != nil {
+		if s.close != nil {
+			_ = s.close()
+		}
+		return nil, err
+	}
+	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost}
 	steps := []tick.Step{controlStep{ctl}}
+	if usage != nil {
+		steps = append(steps, usageStep{provider: usage, governor: g, log: logger})
+	}
 	if messenger != nil {
 		steps = append(steps, buildBot(c, s, g, ctl, messenger, logger))
 	}
@@ -158,9 +220,40 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 		steps = append(steps, buildNotify(c, s, messenger, logger, budget))
 	}
 	steps = append(steps, heartbeat{store})
-	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: measureCost(cost)},
+	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: r.measure},
 		tick.Deps{Governor: g, State: store, Reservations: s.ledger, Control: ctl}, steps...).Execute
 	return r, nil
+}
+
+func buildScheduleSwitch(ctx context.Context, c config.Config) (*schedule.Switch, error) {
+	client, err := awsclient.Scheduler(ctx, awsOptions(c))
+	if err != nil {
+		return nil, fmt.Errorf("scheduler client: %w", err)
+	}
+	return schedule.New(client, c.AWS.ScheduleName), nil
+}
+
+func buildUsageProvider(ctx context.Context, c config.Config, ledger rg.Store) (app.UsageProvider, error) {
+	if len(c.AWS.FreeTier.Mappings) == 0 {
+		return nil, nil
+	}
+	interval, err := c.AWS.FreeTier.Every()
+	if err != nil {
+		return nil, err
+	}
+	client, err := awsclient.FreeTier(ctx, awsOptions(c))
+	if err != nil {
+		return nil, fmt.Errorf("free tier client: %w", err)
+	}
+	mappings := make([]freetier.Mapping, 0, len(c.AWS.FreeTier.Mappings))
+	for _, m := range c.AWS.FreeTier.Mappings {
+		mappings = append(mappings, freetier.Mapping{Resource: m.Resource, Service: m.Service, UsageType: m.UsageType, Unit: m.Unit})
+	}
+	provider, err := freetier.New(client, ledger, freetier.Config{Interval: interval, MaxPages: c.AWS.FreeTier.MaxPages, PageSize: c.AWS.FreeTier.PageSize, Mappings: mappings}, time.Now)
+	if err != nil {
+		return nil, fmt.Errorf("free tier provider: %w", err)
+	}
+	return provider, nil
 }
 
 func buildMessenger(c config.Config) (app.Messenger, error) {
@@ -365,29 +458,56 @@ func seedCandidate(ctx context.Context, s storage, c config.Config) error {
 	return nil
 }
 
-func measureCost(cost rg.ResourceCost) func(time.Duration, tick.Counters) rg.ResourceCost {
-	return func(_ time.Duration, counters tick.Counters) rg.ResourceCost {
-		actual := rg.ResourceCost{}
-		for resource := range cost {
-			switch resource {
-			case "ticks", "heartbeats", "scheduler_invocations":
-				actual[resource] = 1
-			case "http_requests":
-				actual[resource] = counters.Requests
-			case "http_bytes_in":
-				actual[resource] = counters.BytesIn
-			case "http_bytes_out":
-				actual[resource] = counters.BytesOut
-			case "jobs_processed":
-				actual[resource] = counters.Items
-			case "notifications":
-				actual[resource] = counters.Messages
-			default:
-				actual[resource] = 0
-			}
-		}
-		return actual
+func BilledGBSeconds(elapsed time.Duration, memoryMB int) int64 {
+	if elapsed <= 0 || memoryMB <= 0 {
+		return 0
 	}
+	millis := int64(elapsed / time.Millisecond)
+	if elapsed%time.Millisecond != 0 {
+		millis++
+	}
+	const unitsPerGBSecond = 1024 * 1000
+	return (millis*int64(memoryMB) + unitsPerGBSecond - 1) / unitsPerGBSecond
+}
+
+func (r *Runtime) measure(elapsed time.Duration, counters tick.Counters) rg.ResourceCost {
+	billed := elapsed
+	if started := r.started.Load(); started != nil {
+		billed = max(billed, time.Since(*started))
+	}
+	var capacity dynamodb.Capacity
+	if r.meter != nil {
+		capacity = r.meter.Snapshot()
+		r.meter.Reset()
+	}
+	actual := rg.ResourceCost{}
+	for resource := range r.cost {
+		switch resource {
+		case "ticks", "heartbeats", "scheduler_invocations", "lambda_requests":
+			actual[resource] = 1
+		case "lambda_gb_seconds":
+			actual[resource] = BilledGBSeconds(billed, r.memoryMB)
+		case "dynamodb_read_units":
+			actual[resource] = int64(math.Ceil(capacity.Read))
+		case "dynamodb_write_units":
+			actual[resource] = int64(math.Ceil(capacity.Write))
+		case "http_requests":
+			actual[resource] = counters.Requests
+		case "http_bytes_in":
+			actual[resource] = counters.BytesIn
+		case "http_bytes_out":
+			actual[resource] = counters.BytesOut
+		case "jobs_processed":
+			actual[resource] = counters.Items
+		case "notifications":
+			actual[resource] = counters.Messages
+		default:
+			actual[resource] = r.cost[resource]
+		}
+	}
+	clone := maps.Clone(actual)
+	r.measured.Store(&clone)
+	return actual
 }
 
 func (r *Runtime) Close() error {
@@ -439,6 +559,13 @@ func (s heartbeat) Run(ctx context.Context, run *tick.Run) error {
 }
 
 func (r *Runtime) Run(ctx context.Context) (tick.Report, error) {
+	report, _, err := r.RunMeasured(ctx, time.Now())
+	return report, err
+}
+
+func (r *Runtime) RunMeasured(ctx context.Context, started time.Time) (tick.Report, rg.ResourceCost, error) {
+	r.started.Store(&started)
+	r.measured.Store(nil)
 	id := rand.Text()
 	report, err := r.execute(ctx, id, time.Now().UTC())
 	r.lastTick.Store(new(time.Now()))
@@ -446,11 +573,70 @@ func (r *Runtime) Run(ctx context.Context) (tick.Report, error) {
 	if err != nil {
 		level = slog.LevelError
 	}
-	r.log.Log(ctx, level, "tick", "correlation_id", id, "outcome", report.Outcome, "mode", report.Mode)
-	if err != nil {
-		return report, fmt.Errorf("execute tick: %w", err)
+	var measured rg.ResourceCost
+	if last := r.measured.Load(); last != nil {
+		measured = *last
 	}
-	return report, nil
+	attrs := []any{"correlation_id", id, "outcome", report.Outcome, "mode", report.Mode}
+	if r.meter != nil {
+		attrs = append(attrs, "dynamodb_read_units", measured["dynamodb_read_units"], "dynamodb_write_units", measured["dynamodb_write_units"])
+	}
+	r.log.Log(ctx, level, "tick", attrs...)
+	if err != nil {
+		return report, measured, fmt.Errorf("execute tick: %w", err)
+	}
+	return report, measured, nil
+}
+
+type hardStop struct {
+	app.StateStore
+	disable func(context.Context) error
+	log     *slog.Logger
+	mu      sync.Mutex
+	last    string
+}
+
+func (h *hardStop) AppendTransition(ctx context.Context, state domain.SystemState, expected int64, event events.Envelope) error {
+	if err := h.StateStore.AppendTransition(ctx, state, expected, event); err != nil {
+		return err
+	}
+	if event.Type != events.SystemPaused {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.last == event.IdempotencyKey {
+		return nil
+	}
+	h.last = event.IdempotencyKey
+	if err := h.disable(ctx); err != nil {
+		h.log.ErrorContext(ctx, "hard stop", "error", err)
+	}
+	return nil
+}
+
+type usageStep struct {
+	provider app.UsageProvider
+	governor interface {
+		Reconcile(context.Context, rg.UsageSnapshot) error
+	}
+	log *slog.Logger
+}
+
+func (usageStep) Name() string { return "usage" }
+
+func (usageStep) Control() bool { return true }
+
+func (s usageStep) Run(ctx context.Context, _ *tick.Run) error {
+	snapshot, err := s.provider.Usage(ctx)
+	if err != nil {
+		s.log.WarnContext(ctx, "usage refresh", "error", err)
+		return nil
+	}
+	if err := s.governor.Reconcile(ctx, snapshot); err != nil {
+		s.log.WarnContext(ctx, "usage reconcile", "error", err)
+	}
+	return nil
 }
 
 func (r *Runtime) Serve(ctx context.Context) error {

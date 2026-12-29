@@ -14,6 +14,12 @@ variable "usage_budget_name" {
   type        = string
 }
 
+variable "usage_budget_enabled" {
+  description = "Create the usage budget only when true. The usage-type filter is not verified against a real account, so the default is false."
+  type        = bool
+  default     = false
+}
+
 variable "usage_limit" {
   description = "Reviewed allowance for the monitored usage dimension. The usage threshold is usage_limit multiplied by cutoff."
   type        = number

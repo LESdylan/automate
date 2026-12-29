@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE rss [
+  <!ENTITY company "Aurora Widgets">
+]>
+<rss version="2.0">
+  <channel>
+    <title>&company; careers</title>
+    <item>
+      <guid>doctype-1</guid>
+      <title>Senior Widget Engineer</title>
+    </item>
+  </channel>
+</rss>

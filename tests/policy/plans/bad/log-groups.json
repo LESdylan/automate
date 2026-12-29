@@ -1,0 +1,1 @@
+{"resource_changes":[{"type":"aws_cloudwatch_log_group","change":{"actions":["create"],"after":{"name":"/aws/lambda/jobradar-test-discovery","retention_in_days":7}}},{"type":"aws_cloudwatch_log_group","change":{"actions":["create"],"after":{"name":"/aws/lambda/jobradar-test-second","retention_in_days":7}}}]}

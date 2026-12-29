@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/univers42/jobRadar42/internal/domain"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
 
@@ -32,11 +31,14 @@ func (s *Store) LoadState(ctx context.Context) (rg.State, error) {
 	if state.OpenedPeriods == nil {
 		return rg.State{}, rg.ErrUnreliable
 	}
+	if state.LatestLedgerDay.IsZero() {
+		state.RecordLedgerDay(state.LastActedAt)
+	}
 	return state, nil
 }
 
-func (s *Store) prunePeriods(ctx context.Context, state *rg.State, closing string) error {
-	if !state.PrunePeriods() {
+func (s *Store) prunePeriods(ctx context.Context, state *rg.State, cutoff time.Time, closing string) error {
+	if !state.PrunePeriods(cutoff) {
 		return nil
 	}
 	cursor := ""
@@ -59,26 +61,26 @@ func (s *Store) prunePeriods(ctx context.Context, state *rg.State, closing strin
 	}
 }
 
-func (s *Store) prepareState(ctx context.Context, state *rg.State) error {
+func (s *Store) prepareState(ctx context.Context, state *rg.State) (time.Time, error) {
 	if state.Version == math.MaxInt64 {
-		return rg.ErrInvalid
+		return time.Time{}, rg.ErrInvalid
 	}
 	current, err := s.LoadState(ctx)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if current.Version != state.Version {
-		return rg.ErrConflict
+		return time.Time{}, rg.ErrConflict
 	}
-	state.PreserveAccounting(current)
-	return nil
+	return state.PreserveAccounting(current), nil
 }
 
 func (s *Store) SaveState(ctx context.Context, v rg.State) error {
-	if err := s.prepareState(ctx, &v); err != nil {
+	cutoff, err := s.prepareState(ctx, &v)
+	if err != nil {
 		return err
 	}
-	if err := s.prunePeriods(ctx, &v, ""); err != nil {
+	if err := s.prunePeriods(ctx, &v, cutoff, ""); err != nil {
 		return err
 	}
 	b := s.batch()
@@ -229,7 +231,8 @@ func (s *Store) LoadCounters(ctx context.Context, periods []string, now, start t
 		}
 		l.Periods[key] = c
 	}
-	for day := l.FirstDay(); !day.After(now); day = day.Add(24 * time.Hour) {
+	through := state.LedgerThrough(now)
+	for day := l.FirstDay(); !day.After(through); day = day.Add(24 * time.Hour) {
 		entry, err := s.day(ctx, day)
 		if err != nil {
 			return rg.Ledger{}, err
@@ -311,7 +314,8 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 	if r.State != rg.Open || r.StartBlocked || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) > 0 || len(r.Reserved) == 0 || r.ValidUntil.IsZero() || len(claims) == 0 || len(claims) != len(r.Periods) || state.Version == math.MaxInt64 {
 		return zero, rg.ErrInvalid
 	}
-	if err := s.prepareState(ctx, &state); err != nil {
+	cutoff, err := s.prepareState(ctx, &state)
+	if err != nil {
 		return zero, err
 	}
 	b := s.batch()
@@ -348,7 +352,7 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 			return zero, err
 		}
 	}
-	if err := s.prunePeriods(ctx, &state, ""); err != nil {
+	if err := s.prunePeriods(ctx, &state, cutoff, ""); err != nil {
 		return zero, err
 	}
 	for _, period := range r.Periods {
@@ -376,18 +380,18 @@ func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, st
 	if !stored.AllowsTransition(before, after) {
 		return rg.ErrConflict
 	}
-	if err := s.prepareState(ctx, &state); err != nil {
+	cutoff, err := s.prepareState(ctx, &state)
+	if err != nil {
 		return err
 	}
 	closing := ""
 	if after.State != rg.Open {
 		closing = stored.ID
 	}
-	if err := s.prunePeriods(ctx, &state, closing); err != nil {
+	if err := s.prunePeriods(ctx, &state, cutoff, closing); err != nil {
 		return err
 	}
 	b := s.batch()
-	b.put(governorKey(), &state, state.Version)
 	b.put(key{"RSV", stored.ID}, &after, version)
 	if after.State != rg.Open {
 		change := stored.AccountingChange(after, state.LastActedAt)
@@ -410,23 +414,17 @@ func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, st
 		if err := s.recordUsage(ctx, b, change); err != nil {
 			return err
 		}
+		if !change.Actual.IsZero() {
+			state.RecordLedgerDay(*change.SettledAt)
+		}
 	}
+	b.put(governorKey(), &state, state.Version)
 	return governorError(s.transact(ctx, b))
 }
 
 func (s *Store) ListExpired(ctx context.Context, now time.Time) ([]rg.Reservation, error) {
-	k := key{"SYS", "RSV#OPEN#CURSOR"}
-	checkpoint, err := optional[domain.Cursor](ctx, s, k)
-	if err != nil {
-		return nil, err
-	}
-	start := ""
-	if checkpoint.After != nil {
-		start = *checkpoint.After
-	}
-	cursor := start
+	cursor := ""
 	var out []rg.Reservation
-	wrapped := false
 	for {
 		p, err := list[rg.Reservation](ctx, s, query{pk: "RSV#OPEN"}, 1000, cursor)
 		if err != nil {
@@ -438,25 +436,8 @@ func (s *Store) ListExpired(ctx context.Context, now time.Time) ([]rg.Reservatio
 			}
 		}
 		cursor = p.Cursor
-		if len(out) > 0 {
+		if len(out) > 0 || cursor == "" {
 			break
-		}
-		if cursor == "" {
-			if start == "" || wrapped {
-				break
-			}
-			wrapped = true
-		}
-	}
-	if cursor != start {
-		checkpoint.After = nil
-		if cursor != "" {
-			checkpoint.After = &cursor
-		}
-		b := s.batch()
-		b.put(k, &checkpoint, checkpoint.Version)
-		if err := s.transact(ctx, b); err != nil {
-			return nil, governorError(err)
 		}
 	}
 	slices.SortFunc(out, func(a, b rg.Reservation) int {

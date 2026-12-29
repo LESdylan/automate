@@ -198,7 +198,7 @@ func attributes(value any) (fields, *int64, error) {
 	case *domain.TelegramOffset:
 		return fields{"n": &v.NextUpdateID}, &v.Version, nil
 	case *rg.State:
-		return fields{"m": &v.Mode, "r": &v.Reason, "s": &v.MarginSince, "p": &v.Pause, "u": &v.Snapshot, "o": &v.OpenedPeriods, "l": &v.LastActedAt}, &v.Version, nil
+		return fields{"m": &v.Mode, "r": &v.Reason, "s": &v.MarginSince, "p": &v.Pause, "u": &v.Snapshot, "o": &v.OpenedPeriods, "l": &v.LastActedAt, "d": &v.LatestLedgerDay, "c": &v.LastRecovery}, &v.Version, nil
 	case *rg.Reservation:
 		return fields{"p": &v.Periods, "r": &v.Reserved, "a": &v.Actual, "s": &v.State, "u": &v.ValidUntil, "b": &v.StartedAt, "t": &v.SettledAt, "e": &v.Emergency, "x": &v.StartBlocked}, nil, nil
 	case *ledgerDay:

@@ -40,7 +40,7 @@ One Lambda invocation handles many HTTP requests. Model board traffic separately
 |---|---|---|
 | Scheduler | One schedule × T = 44,640 invocations, zero scheduler retries | 44,640 ÷ [14,000,000](https://aws.amazon.com/eventbridge/pricing/) ≈ 0.319% |
 | Lambda requests | One function × T = 44,640 scheduled calls, zero async retries | 44,640 ÷ [1,000,000](https://aws.amazon.com/lambda/pricing/) = 4.464% |
-| Lambda compute | Normal T × t × 0.25 GB. Worst T × 15 × 0.25 = 167,400 GB-s. Reserve 15 × 0.25 = 3.75 GB-s per tick. | 167,400 ÷ [400,000](https://aws.amazon.com/lambda/pricing/) = 41.85% |
+| Lambda compute | Normal T × t × 0.25 GB. Worst T × 15 × 0.25 = 167,400 GB-s. The ledger stores whole GB-s, so the reservation is ceil(15 × 0.25) = 4 GB-s per tick and T × 4 = 178,560 GB-s of reservations per month. | 167,400 ÷ [400,000](https://aws.amazon.com/lambda/pricing/) = 41.85%. Reservations 178,560 ÷ 400,000 = 44.64% |
 | DynamoDB | 10 × H = 7,440 RCU-hours and 15 × H = 11,160 WCU-hours. Secondary capacity = 0 × H. | [25 RCU, 25 WCU and 25 GB per Region and payer](https://aws.amazon.com/dynamodb/pricing/provisioned/). Shares 10/25 = 40% and 15/25 = 60%. |
 | Governance | About 8 write units × T = 357,120 write units, or 8 ÷ 60 ≈ 0.133 WCU/s on average | Included in w. No separate per-write charge in the provisioned estimate. |
 | Logs | T × 400 B = 17.856 MB ≈ 18 MB ingested. Seven days × 1,440 × 400 B = 4.032 MB retained before extra lines. | Ingestion = 17.856 ÷ [5,000 MB](https://aws.amazon.com/cloudwatch/pricing/) ≈ 0.357%. Add actual system logs, archive usage and scans. Unverified assumption L. |

@@ -23,6 +23,12 @@ resource "aws_iam_role" "scheduler" {
       Effect    = "Allow"
       Principal = { Service = "scheduler.amazonaws.com" }
       Action    = "sts:AssumeRole"
+      Condition = {
+        StringEquals = {
+          "aws:SourceAccount" = var.account_id
+          "aws:SourceArn"     = "arn:${var.partition}:scheduler:${var.region}:${var.account_id}:schedule-group/${var.schedule_group}"
+        }
+      }
     }]
   })
 }
@@ -50,7 +56,7 @@ resource "aws_iam_role_policy" "runtime" {
       {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = var.log_group_arn
+        Resource = "${var.log_group_arn}:*"
       },
       {
         Effect   = "Allow"

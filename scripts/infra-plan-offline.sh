@@ -64,6 +64,7 @@ terraform -chdir="$dir" plan -input=false -refresh=false -lock=false \
   -var budget_email=alerts@example.com \
   -var usage_limit=400000 \
   -var usage_unit=GB-Seconds \
+  -var 'config={"governor":{"require_snapshot":true}}' \
   -var "prevent_destroy_table=$prevent_destroy" \
   -out "$tmp/plan.binary"
 

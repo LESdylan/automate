@@ -2,6 +2,7 @@ package ashby
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -43,6 +44,7 @@ func mockControl(t *testing.T, srv *httptest.Server, method, path, body string) 
 
 func orbitPostings() []jobs.Posting {
 	description := "Build navigation tools for Orbit Workshop."
+	compensation := json.RawMessage(`{"SalaryMin":"70000","SalaryMax":"95000","Currency":"EUR","SalaryPeriod":"yearly"}`)
 	return []jobs.Posting{
 		{
 			ExternalID:     "1",
@@ -50,11 +52,13 @@ func orbitPostings() []jobs.Posting {
 			ListingURL:     new("https://orbit.example/jobs/orbit/1"),
 			ApplyURL:       new("https://orbit.example/jobs/orbit/1/apply"),
 			Description:    new(description),
-			Locations:      &[]string{"Remote"},
+			Locations:      &[]string{"Remote", "Lyon, France"},
 			Remote:         new(true),
 			Listed:         new(true),
 			WorkplaceType:  new("Remote"),
 			EmploymentType: new("FullTime"),
+			Department:     new("Engineering"),
+			Compensation:   compensation,
 		},
 		{
 			ExternalID:     "2",
@@ -62,11 +66,13 @@ func orbitPostings() []jobs.Posting {
 			ListingURL:     new("https://orbit.example/jobs/orbit/2"),
 			ApplyURL:       new("https://orbit.example/jobs/orbit/2/apply"),
 			Description:    new(description),
-			Locations:      &[]string{"Remote"},
+			Locations:      &[]string{"Remote", "Lyon, France"},
 			Remote:         new(true),
 			Listed:         new(true),
 			WorkplaceType:  new("Remote"),
 			EmploymentType: new("FullTime"),
+			Department:     new("Engineering"),
+			Compensation:   compensation,
 		},
 	}
 }

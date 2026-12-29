@@ -123,7 +123,7 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.NotifyThreshold != 60 || cfg.UnknownScore != 0.5 || cfg.ExperienceTolerance != 2 {
 		t.Errorf("defaults = %+v", cfg)
 	}
-	if !reflect.DeepEqual(cfg.HardDimensions, []Dimension{Seniority, Geography, Languages}) {
+	if !reflect.DeepEqual(cfg.HardDimensions, []Dimension{Category, Seniority, Geography, Languages}) {
 		t.Errorf("hard dimensions = %v", cfg.HardDimensions)
 	}
 	if err := cfg.Validate(); err != nil {
@@ -444,7 +444,7 @@ func TestHardDimensionRules(t *testing.T) {
 		{"skills soft by default", DefaultConfig(), skillsConflictProfile, candidates.UserPreferences{}, skillsConflictJob, false, nil},
 		{"skills hard", Config{Weights: DefaultWeights(), NotifyThreshold: 60, UnknownScore: 0.5, ExperienceTolerance: 2, HardDimensions: []Dimension{Skills}}, skillsConflictProfile, candidates.UserPreferences{}, skillsConflictJob, true, []Dimension{Skills}},
 		{"experience soft by default", DefaultConfig(), candidates.CandidateProfile{ExperienceYears: ptr(1.0)}, candidates.UserPreferences{}, jobs.Job{ExperienceMinYears: ptr(9.0)}, false, nil},
-		{"category soft by default", DefaultConfig(), categoryProfile, candidates.UserPreferences{}, categoryJob, false, nil},
+		{"category hard by default", DefaultConfig(), categoryProfile, candidates.UserPreferences{}, categoryJob, true, []Dimension{Category}},
 		{"category hard without weight", Config{Weights: DefaultWeights(), NotifyThreshold: 60, UnknownScore: 0.5, ExperienceTolerance: 2, HardDimensions: []Dimension{Category}}, categoryProfile, candidates.UserPreferences{}, categoryJob, true, []Dimension{Category}},
 		{"employment type hard without weight", Config{Weights: DefaultWeights(), NotifyThreshold: 60, UnknownScore: 0.5, ExperienceTolerance: 2, HardDimensions: []Dimension{EmploymentType}}, typeProfile, typePrefs, typeJob, true, []Dimension{EmploymentType}},
 		{"unknown never rejects", allHard, candidates.CandidateProfile{}, candidates.UserPreferences{}, jobs.Job{}, false, nil},

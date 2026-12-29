@@ -74,6 +74,67 @@ services:
       mock:
         condition: service_healthy
 
+  dynamodb-local:
+    image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+    profiles:
+      - aws-emulation
+    command:
+      - -jar
+      - DynamoDBLocal.jar
+      - -inMemory
+      - -sharedDb
+    ports:
+      - "127.0.0.1:${JOBRADAR_DYNAMODB_PORT:-8000}:8000"
+
+  jobradar-aws-init:
+    <<: *jobradar
+    profiles:
+      - aws-emulation
+    restart: "no"
+    healthcheck:
+      disable: true
+    command:
+      - admin
+      - create-table
+    environment:
+      JOBRADAR_CONFIG: /etc/jobradar/jobradar.emulation.json
+    volumes:
+      - ./configs:/etc/jobradar:ro
+    depends_on:
+      dynamodb-local:
+        condition: service_started
+
+  mock-aws:
+    <<: *jobradar
+    profiles:
+      - aws-emulation
+    command:
+      - mock
+    environment:
+      JOBRADAR_STORAGE_DRIVER: memory
+      JOBRADAR_HTTP_LISTEN: 0.0.0.0:8081
+    ports:
+      - "127.0.0.1:${JOBRADAR_MOCK_PORT:-8081}:8081"
+
+  jobradar-aws:
+    <<: *jobradar
+    profiles:
+      - aws-emulation
+    command:
+      - serve
+    environment:
+      JOBRADAR_CONFIG: /etc/jobradar/jobradar.emulation.json
+      JOBRADAR_TELEGRAM_TOKEN: ${JOBRADAR_TELEGRAM_TOKEN:-dev-token}
+    volumes:
+      - ./configs:/etc/jobradar:ro
+    ports:
+      - "127.0.0.1:${JOBRADAR_HTTP_PORT:-8080}:8080"
+    depends_on:
+      jobradar-aws-init:
+        condition: service_completed_successfully
+      mock-aws:
+        condition: service_healthy
+
 volumes:
   jobradar-data:
   jobradar-dev-data:

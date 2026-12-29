@@ -24,7 +24,8 @@ func request(t *testing.T, h http.Handler, method, path, body, tag string, code 
 func TestProviders(t *testing.T) {
 	h := New()
 	for _, tc := range []struct{ path, want, absent string }{
-		{"/v1/boards/orbit/jobs?content=true", "departments", "first_published"},
+		{"/v1/boards/orbit/jobs?content=true", "departments", "publishedAt"},
+		{"/v1/boards/orbit/jobs?content=true", "first_published", "publishedAt"},
 		{"/v1/boards/orbit/jobs", "absolute_url", "content"},
 		{"/v1/boards/orbit/jobs/1", "first_published", "jobs\":["},
 		{"/v0/postings/orbit?mode=json&skip=1&limit=1", "hostedUrl", "publishedAt"},

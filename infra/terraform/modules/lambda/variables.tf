@@ -39,8 +39,8 @@ variable "telegram_token_param" {
 }
 
 variable "config" {
-  description = "Non-secret runtime settings encoded as JOBRADAR_CONFIG_JSON with jsonencode."
-  type        = map(string)
+  description = "Non-secret runtime settings encoded as JOBRADAR_CONFIG_JSON with jsonencode. Nested objects and booleans are preserved."
+  type        = any
   default     = {}
 }
 

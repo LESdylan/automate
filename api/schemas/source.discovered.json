@@ -80,8 +80,8 @@
         },
         "state": {
           "type": "string",
-          "enum": ["active", "backoff", "open", "half_open", "disabled"],
-          "description": "sources.Source.State; a proposed candidate is disabled until approved."
+          "enum": ["active", "backoff", "open", "half_open", "disabled", "pending", "validated", "rejected"],
+          "description": "sources.Source.State; a proposed candidate is pending, then validated or rejected, and active once approved."
         },
         "proposed_by": {
           "type": "string",

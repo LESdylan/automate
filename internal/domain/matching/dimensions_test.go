@@ -276,8 +276,8 @@ func TestSkillsDimension(t *testing.T) {
 			candidates.Compatible, 0.5, []string{"go"}, []string{"rust"},
 		},
 		{
-			"required missing on documented profile", candidates.CandidateProfile{Skills: ptr([]string{"go"})}, jobs.Job{RequiredSkills: ptr([]string{"rust", "go"})},
-			candidates.Incompatible, 0, []string{"go"}, []string{"rust"},
+			"required partially matched on documented profile", candidates.CandidateProfile{Skills: ptr([]string{"go"})}, jobs.Job{RequiredSkills: ptr([]string{"rust", "go"})},
+			candidates.Compatible, 0.5, []string{"go"}, []string{"rust"},
 		},
 		{
 			"required missing on incomplete profile", candidates.CandidateProfile{}, jobs.Job{RequiredSkills: ptr([]string{"rust", "go"})},

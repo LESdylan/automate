@@ -56,11 +56,11 @@
       "properties": {
         "source_id": {
           "type": "string",
-          "pattern": "^(greenhouse|lever|ashby):[a-z0-9_-]{1,64}$"
+          "pattern": "^(greenhouse|lever|ashby|rss):[a-z0-9_-]{1,64}$"
         },
         "provider": {
           "type": "string",
-          "enum": ["greenhouse", "lever", "ashby"]
+          "enum": ["greenhouse", "lever", "ashby", "rss"]
         },
         "failure_kind": {
           "type": "string",

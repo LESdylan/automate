@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	app "github.com/univers42/jobRadar42/internal/application"
 	"github.com/univers42/jobRadar42/internal/domain/events"
@@ -28,6 +29,7 @@ const (
 	OutcomeRejected  = "rejected"
 
 	pageSize      = 100
+	maxProposer   = 128
 	maxJobPairs   = 100
 	defaultIntake = 5
 )
@@ -185,7 +187,7 @@ func (s *Service) Approve(ctx context.Context, sourceID, actor string) (Proposal
 	return Proposal{SourceID: sourceID, Provider: src.Provider, Token: src.Token, State: sources.Active, Outcome: OutcomeActivated}, nil
 }
 
-func (s *Service) Reject(ctx context.Context, sourceID, actor, reason string) (Proposal, error) {
+func (s *Service) Reject(ctx context.Context, sourceID, _, _ string) (Proposal, error) {
 	src, err := s.deps.Sources.GetSource(ctx, sourceID)
 	if errors.Is(err, app.ErrNotFound) {
 		return Proposal{SourceID: sourceID, Outcome: OutcomeInvalid, Reason: "unknown source"}, nil
@@ -199,15 +201,12 @@ func (s *Service) Reject(ctx context.Context, sourceID, actor, reason string) (P
 	if src.State != sources.Pending && src.State != sources.Validated {
 		return Proposal{SourceID: sourceID, Provider: src.Provider, Token: src.Token, State: src.State, Outcome: OutcomeInvalid, Reason: "not a candidate"}, nil
 	}
-	if strings.TrimSpace(reason) == "" {
-		reason = "rejected by admin"
-	}
 	rejected := src
 	rejected.State, rejected.Enabled, rejected.NextScheduledAt = sources.Rejected, false, nil
 	if err := s.deps.Sources.PutSource(ctx, rejected, src.Version); err != nil {
 		return Proposal{}, fmt.Errorf("reject candidate: %w", err)
 	}
-	if err := s.emitFailed(ctx, rejected, reason, actor); err != nil {
+	if err := s.emitFailed(ctx, rejected, failureAdmin, 0); err != nil {
 		return Proposal{}, err
 	}
 	return Proposal{SourceID: sourceID, Provider: src.Provider, Token: src.Token, State: sources.Rejected, Outcome: OutcomeRejected}, nil
@@ -393,7 +392,7 @@ func apiHost(provider sources.Provider) string {
 func (s *Service) emitDiscovered(ctx context.Context, src sources.Source, actor string) error {
 	payload, err := json.Marshal(map[string]any{
 		"source_id": src.SourceID, "provider": string(src.Provider), "token": src.Token,
-		"origin": "source-discovery", "validation_result": "valid", "state": string(src.State), "proposed_by": actor,
+		"origin": "source-discovery", "validation_result": "valid", "state": string(src.State), "proposed_by": events.Clip(actor, maxProposer),
 	})
 	if err != nil {
 		return fmt.Errorf("encode source event: %w", err)
@@ -401,10 +400,14 @@ func (s *Service) emitDiscovered(ctx context.Context, src sources.Source, actor 
 	return s.appendEvent(ctx, events.SourceDiscovered, "source.discovered/"+src.SourceID+"/"+string(src.State), src, payload)
 }
 
-func (s *Service) emitFailed(ctx context.Context, src sources.Source, reason, actor string) error {
+func (s *Service) emitFailed(ctx context.Context, src sources.Source, kind string, status int) error {
+	var response any
+	if status != 0 {
+		response = status
+	}
 	payload, err := json.Marshal(map[string]any{
-		"source_id": src.SourceID, "provider": string(src.Provider), "token": src.Token,
-		"origin": "source-discovery", "reason": reason, "state": string(src.State), "actor": actor,
+		"source_id": src.SourceID, "provider": string(src.Provider), "failure_kind": kind, "http_status": response,
+		"failure_count": src.FailureCount, "state": string(src.State), "polling_interval_seconds": int64(src.PollingInterval / time.Second),
 	})
 	if err != nil {
 		return fmt.Errorf("encode source event: %w", err)

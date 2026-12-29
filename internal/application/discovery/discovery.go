@@ -22,10 +22,16 @@ import (
 	"github.com/univers42/jobRadar42/internal/domain/normalize"
 	"github.com/univers42/jobRadar42/internal/domain/scheduling"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
+	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
 	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
 )
 
 const pageSize = 100
+
+const (
+	reasonAbsent   = "absent from a complete source listing"
+	reasonReplaced = "source posting now belongs to another job"
+)
 
 const failureMargin = time.Second
 
@@ -219,6 +225,7 @@ type syncState struct {
 	members         map[string]sources.Membership
 	present         map[string]bool
 	skippedMembers  map[string]bool
+	previous        map[string]jobs.Job
 	loadedPending   bool
 	started         bool
 	deferred        map[string]bool
@@ -247,6 +254,7 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 		skippedMembers: make(map[string]bool),
 		deferred:       make(map[string]bool),
 		people:         people,
+		previous:       make(map[string]jobs.Job),
 		loadedPending:  src.SyncPending,
 	}
 	for _, m := range members {
@@ -387,7 +395,27 @@ func (s *Step) reactivateUnchanged(ctx context.Context, st *syncState, member so
 	if err != nil || !changed {
 		return err
 	}
-	return s.appendJobEvent(ctx, events.JobUpdated, job, st.src, now)
+	return s.appendReactivation(ctx, st, job, now)
+}
+
+func (s *Step) appendReactivation(ctx context.Context, st *syncState, job jobs.Job, now time.Time) error {
+	previous := job
+	previous.Status = jobs.Expired
+	payload, ok := events.JobUpdatedPayload(previous, job, st.src.SourceID)
+	return s.appendJobEvent(ctx, events.JobUpdated, job, st.src, now, payload, ok)
+}
+
+func (s *Step) appendChange(ctx context.Context, st *syncState, kind events.Type, job jobs.Job, now time.Time) error {
+	if kind != events.JobUpdated {
+		payload, ok := events.JobDiscoveredPayload(job, st.src.SourceID)
+		return s.appendJobEvent(ctx, kind, job, st.src, now, payload, ok)
+	}
+	var payload map[string]any
+	previous, ok := st.previous[job.JobID]
+	if ok {
+		payload, ok = events.JobUpdatedPayload(previous, job, st.src.SourceID)
+	}
+	return s.appendJobEvent(ctx, kind, job, st.src, now, payload, ok)
 }
 
 func (s *Step) resume(ctx context.Context, st *syncState, member sources.Membership, now time.Time) error {
@@ -427,7 +455,7 @@ func (s *Step) decide(ctx context.Context, st *syncState, job jobs.Job, member s
 		st.notifyWorthy++
 	}
 	if event != "" && (!member.Silent || event == events.JobUpdated) {
-		if err := s.appendJobEvent(ctx, event, job, st.src, now); err != nil {
+		if err := s.appendChange(ctx, st, event, job, now); err != nil {
 			return err
 		}
 	}
@@ -470,7 +498,7 @@ func (s *Step) applyJob(ctx context.Context, st *syncState, job jobs.Job, now ti
 			return "", job, err
 		}
 		if known && member.JobID != outcome.Of {
-			if err := s.expireJob(ctx, st, member.JobID, member, now); err != nil {
+			if err := s.expireJob(ctx, st, member.JobID, member, reasonReplaced, now); err != nil {
 				return "", job, err
 			}
 		}
@@ -504,7 +532,7 @@ func (s *Step) applyJob(ctx context.Context, st *syncState, job jobs.Job, now ti
 			return "", job, err
 		}
 		if known && member.JobID != job.JobID {
-			if err := s.expireJob(ctx, st, member.JobID, member, now); err != nil {
+			if err := s.expireJob(ctx, st, member.JobID, member, reasonReplaced, now); err != nil {
 				return "", job, err
 			}
 		}
@@ -543,11 +571,12 @@ func (s *Step) updateJob(ctx context.Context, st *syncState, member sources.Memb
 	job.LastObservedAt = now
 	job.LastUpdatedAt = now
 	if member.JobID != job.JobID {
-		if err := s.expireJob(ctx, st, member.JobID, member, now); err != nil {
+		if err := s.expireJob(ctx, st, member.JobID, member, reasonReplaced, now); err != nil {
 			return "", job, err
 		}
 	}
 	add, remove := diffKeys(dedupKeys(oldJob), dedupKeys(job))
+	st.previous[job.JobID] = oldJob
 	m := sources.Membership{
 		SourceID:     st.src.SourceID,
 		ExternalID:   job.ExternalID,
@@ -577,7 +606,7 @@ func (s *Step) reopen(ctx context.Context, st *syncState, member sources.Members
 			return "", job, err
 		}
 		if reactivated.JobID != "" {
-			if err := s.appendJobEvent(ctx, events.JobUpdated, reactivated, st.src, now); err != nil {
+			if err := s.appendReactivation(ctx, st, reactivated, now); err != nil {
 				return "", job, err
 			}
 		}
@@ -609,6 +638,7 @@ func (s *Step) reopen(ctx context.Context, st *syncState, member sources.Members
 		job.FirstObservedAt = oldJob.FirstObservedAt
 		job.RepostOf, job.PossibleDuplicateOf = oldJob.RepostOf, oldJob.PossibleDuplicateOf
 		add, remove = diffKeys(dedupKeys(oldJob), dedupKeys(job))
+		st.previous[job.JobID] = oldJob
 	}
 	job.LastObservedAt, job.LastUpdatedAt = now, now
 	job.Status, job.ExpiredAt = jobs.Active, nil
@@ -754,7 +784,7 @@ func (s *Step) closeAbsent(ctx context.Context, st *syncState, members []sources
 		if err := s.beginSync(ctx, st); err != nil {
 			return err
 		}
-		if err := s.expireJob(ctx, st, m.JobID, m, now); err != nil {
+		if err := s.expireJob(ctx, st, m.JobID, m, reasonAbsent, now); err != nil {
 			return err
 		}
 		closed := m
@@ -769,7 +799,7 @@ func (s *Step) closeAbsent(ctx context.Context, st *syncState, members []sources
 	return nil
 }
 
-func (s *Step) expireJob(ctx context.Context, st *syncState, jobID string, exclude sources.Membership, now time.Time) error {
+func (s *Step) expireJob(ctx context.Context, st *syncState, jobID string, exclude sources.Membership, reason string, now time.Time) error {
 	open, err := s.otherActiveMemberExists(ctx, jobID, exclude)
 	if err != nil {
 		return err
@@ -792,7 +822,8 @@ func (s *Step) expireJob(ctx context.Context, st *syncState, jobID string, exclu
 		}
 	}
 	if st.src.BaselineComplete {
-		return s.appendJobEvent(ctx, events.JobExpired, job, st.src, now)
+		payload, ok := events.JobExpiredPayload(job, st.src.SourceID, reason)
+		return s.appendJobEvent(ctx, events.JobExpired, job, st.src, now, payload, ok)
 	}
 	return nil
 }
@@ -828,15 +859,7 @@ func (s *Step) fail(ctx context.Context, src sources.Source, mode scheduling.Mod
 	if _, err := s.persistSource(ctx, updated, src.Version); err != nil {
 		return err
 	}
-	kind := string(fetcherr.KindOf(cause))
-	var store storageError
-	if errors.As(cause, &store) {
-		kind = "storage"
-	}
-	payload, err := json.Marshal(map[string]string{
-		"source_id": src.SourceID,
-		"kind":      kind,
-	})
+	payload, err := json.Marshal(s.failurePayload(updated, mode, cause))
 	if err != nil {
 		return unreportedError{cause: fmt.Errorf("encode source failure: %w", err)}
 	}
@@ -845,6 +868,27 @@ func (s *Step) fail(ctx context.Context, src sources.Source, mode scheduling.Mod
 		return unreportedError{cause: err}
 	}
 	return nil
+}
+
+func (s *Step) failurePayload(src sources.Source, mode scheduling.Mode, cause error) map[string]any {
+	kind := string(fetcherr.KindOf(cause))
+	var store storageError
+	switch {
+	case errors.As(cause, &store):
+		kind = "storage"
+	case kind == "":
+		kind = "unknown"
+	}
+	var status any
+	var response httpfetch.Error
+	if errors.As(cause, &response) && response.Status != 0 {
+		status = response.Status
+	}
+	interval, _ := scheduling.Interval(s.cfg.Policy, src, mode)
+	return map[string]any{
+		"source_id": src.SourceID, "provider": string(src.Provider), "failure_kind": kind, "http_status": status,
+		"failure_count": src.FailureCount, "state": string(src.State), "polling_interval_seconds": int64(interval / time.Second),
+	}
 }
 
 func (s *Step) schedule(src sources.Source, mode scheduling.Mode, now time.Time) sources.Source {
@@ -901,12 +945,11 @@ func (s *Step) applyDelta(ctx context.Context, st *syncState, delta app.JobDelta
 	return nil
 }
 
-func (s *Step) appendJobEvent(ctx context.Context, kind events.Type, job jobs.Job, src sources.Source, now time.Time) error {
-	payload, err := json.Marshal(map[string]string{
-		"job_id":       job.JobID,
-		"source_id":    src.SourceID,
-		"content_hash": job.ContentHash,
-	})
+func (s *Step) appendJobEvent(ctx context.Context, kind events.Type, job jobs.Job, src sources.Source, now time.Time, body map[string]any, complete bool) error {
+	if !complete {
+		return nil
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("encode job event: %w", err)
 	}

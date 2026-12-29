@@ -23,6 +23,17 @@ const (
 	failureMargin     = time.Second
 )
 
+const (
+	failureNotFound    = "not_found"
+	failureMalformed   = "malformed"
+	failureForbidden   = "forbidden"
+	failureBlocked     = "blocked"
+	failureTooLarge    = "too_large"
+	failureExhausted   = "attempts_exhausted"
+	failureUnavailable = "provider_unavailable"
+	failureAdmin       = "rejected_by_admin"
+)
+
 type Result struct {
 	Skipped   bool
 	Validated int64
@@ -107,7 +118,7 @@ func (s *Service) dueCandidates(ctx context.Context, now time.Time) ([]sources.S
 func (s *Service) validate(ctx context.Context, run *tick.Run, candidate sources.Source, now time.Time) error {
 	provider, ok := s.deps.Providers[candidate.Provider]
 	if !ok {
-		return s.rejectCandidate(ctx, candidate, "provider not available", now)
+		return s.rejectCandidate(ctx, candidate, failureUnavailable, 0, now)
 	}
 	id := "source-validation/" + rand.Text()
 	cost := rg.ResourceCost{ResourceValidation: 1}
@@ -127,19 +138,22 @@ func (s *Service) validate(ctx context.Context, run *tick.Run, candidate sources
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		var response httpfetch.Error
+		errors.As(fetchErr, &response)
+		status := response.Status
 		switch fetcherr.KindOf(fetchErr) {
 		case httpfetch.NotFound:
-			return s.rejectCandidate(ctx, candidate, "not found", now)
+			return s.rejectCandidate(ctx, candidate, failureNotFound, status, now)
 		case httpfetch.Malformed:
-			return s.rejectCandidate(ctx, candidate, "malformed response", now)
+			return s.rejectCandidate(ctx, candidate, failureMalformed, status, now)
 		case httpfetch.Forbidden:
-			return s.rejectCandidate(ctx, candidate, "forbidden", now)
+			return s.rejectCandidate(ctx, candidate, failureForbidden, status, now)
 		case httpfetch.Blocked:
-			return s.rejectCandidate(ctx, candidate, "blocked", now)
+			return s.rejectCandidate(ctx, candidate, failureBlocked, status, now)
 		case httpfetch.TooLarge:
-			return s.rejectCandidate(ctx, candidate, "response too large", now)
+			return s.rejectCandidate(ctx, candidate, failureTooLarge, status, now)
 		default:
-			return s.deferCandidate(ctx, candidate, now)
+			return s.deferCandidate(ctx, candidate, status, now)
 		}
 	}
 	return s.acceptCandidate(ctx, candidate, now)
@@ -193,10 +207,12 @@ func (s *Service) acceptCandidate(ctx context.Context, candidate sources.Source,
 	return nil
 }
 
-func (s *Service) deferCandidate(ctx context.Context, candidate sources.Source, now time.Time) error {
+func (s *Service) deferCandidate(ctx context.Context, candidate sources.Source, status int, now time.Time) error {
 	attempts := candidate.FailureCount + 1
 	if attempts >= maxAttempts {
-		return s.rejectCandidate(ctx, candidate, "validation attempts exhausted", now)
+		exhausted := candidate
+		exhausted.FailureCount = attempts
+		return s.rejectCandidate(ctx, exhausted, failureExhausted, status, now)
 	}
 	deferred := candidate
 	deferred.State, deferred.FailureCount = sources.Pending, attempts
@@ -209,13 +225,13 @@ func (s *Service) deferCandidate(ctx context.Context, candidate sources.Source, 
 	return nil
 }
 
-func (s *Service) rejectCandidate(ctx context.Context, candidate sources.Source, reason string, now time.Time) error {
+func (s *Service) rejectCandidate(ctx context.Context, candidate sources.Source, kind string, status int, now time.Time) error {
 	rejected := candidate
 	rejected.State, rejected.Enabled, rejected.NextScheduledAt = sources.Rejected, false, nil
 	if err := s.deps.Sources.PutSource(ctx, rejected, candidate.Version); err != nil {
 		return fmt.Errorf("reject candidate: %w", err)
 	}
-	if err := s.emitFailed(ctx, rejected, reason, "source-discovery"); err != nil {
+	if err := s.emitFailed(ctx, rejected, kind, status); err != nil {
 		return err
 	}
 	s.rejected.Add(1)

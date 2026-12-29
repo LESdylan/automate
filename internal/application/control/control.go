@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"sync"
+	"time"
 
 	app "github.com/univers42/jobRadar42/internal/application"
 	"github.com/univers42/jobRadar42/internal/domain"
@@ -154,6 +155,12 @@ func (c *Control) apply(ctx context.Context, paused bool, reason, actor string) 
 	}
 }
 
+const (
+	maxActor      = 128
+	maxReason     = 512
+	resumeCommand = "/resume"
+)
+
 func transition(state domain.SystemState) (events.Envelope, error) {
 	kind := events.SystemResumed
 	if state.Paused {
@@ -161,7 +168,14 @@ func transition(state domain.SystemState) (events.Envelope, error) {
 	}
 	at := state.ChangedAt.UTC()
 	key := fmt.Sprintf("system/%020d", *state.NoticeVersion)
-	data, err := json.Marshal(map[string]string{"actor": *state.Actor, "reason": *state.Reason})
+	payload := map[string]string{
+		"actor": events.Clip(*state.Actor, maxActor), "reason": events.Clip(*state.Reason, maxReason),
+		"changed_at": at.Format(time.RFC3339Nano), "mode": state.Mode,
+	}
+	if state.Paused {
+		payload["resume_command"] = resumeCommand
+	}
+	data, err := json.Marshal(payload)
 	if err != nil {
 		return events.Envelope{}, fmt.Errorf("encode transition: %w", err)
 	}

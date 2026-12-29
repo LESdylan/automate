@@ -1194,7 +1194,7 @@ components:
         - withdrawn
     SourceState:
       type: string
-      enum: [active, backoff, open, half_open, disabled]
+      enum: [active, backoff, open, half_open, disabled, pending, validated, rejected]
     Provider:
       type: string
       enum: [greenhouse, lever, ashby]

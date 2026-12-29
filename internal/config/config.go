@@ -158,6 +158,7 @@ type Config struct {
 		TokenEnv           string  `json:"token_env"`
 		Token              string  `json:"-"`
 		AllowedUserIDs     []int64 `json:"allowed_user_ids"`
+		AdminUserIDs       []int64 `json:"admin_user_ids"`
 		ChatID             int64   `json:"chat_id"`
 		MaxMessagesPerTick int     `json:"max_messages_per_tick"`
 		Mode               string  `json:"mode"`
@@ -175,6 +176,15 @@ type Config struct {
 		UserIDs         []string     `json:"user_ids"`
 		Seeds           []SourceSeed `json:"seeds"`
 	} `json:"discovery"`
+	SourceDiscovery struct {
+		Enabled               bool     `json:"enabled"`
+		AutoActivate          bool     `json:"auto_activate"`
+		MaxValidationsPerTick int      `json:"max_validations_per_tick"`
+		MaxIntakePerTick      int      `json:"max_intake_per_tick"`
+		MaxPerDay             int64    `json:"max_per_day"`
+		MaxPending            int      `json:"max_pending"`
+		CandidateFiles        []string `json:"candidate_files"`
+	} `json:"source_discovery"`
 	Candidate struct {
 		UserID                  string              `json:"user_id"`
 		TelegramUserID          string              `json:"telegram_user_id"`
@@ -241,6 +251,10 @@ func Default() Config {
 	c.Discovery.NotifyThreshold = 60
 	c.Discovery.MaxSources = 20
 	c.Discovery.SourceBudget = "2s"
+	c.SourceDiscovery.MaxValidationsPerTick = 1
+	c.SourceDiscovery.MaxIntakePerTick = 5
+	c.SourceDiscovery.MaxPerDay = 20
+	c.SourceDiscovery.MaxPending = 200
 	c.Candidate.AlertsEnabled = true
 	c.Candidate.Threshold = 60
 	c.Log.Level = "info"
@@ -265,8 +279,13 @@ func (c Config) Redacted() map[string]any {
 
 func (c Config) Policy() rg.Policy {
 	p := rg.Policy{RequireSnapshot: c.Governor.RequireSnapshot, ReservationTTL: c.Tick.LeaseTTL, MaxClockAdvance: c.maxClockAdvance()}
+	seen := make(map[string]bool, len(c.Governor.Limits))
 	for _, l := range c.Governor.Limits {
+		seen[l.Resource] = true
 		p.Limits = append(p.Limits, rg.Limit{Resource: l.Resource, Period: l.Period, Class: l.Class, Limit: l.Limit, CutoffBasisPoints: l.CutoffBasisPoints})
+	}
+	if c.SourceDiscovery.Enabled && !seen["source_validation_requests"] {
+		p.Limits = append(p.Limits, rg.Limit{Resource: "source_validation_requests", Period: "day", Class: "external_api", Limit: c.SourceDiscovery.MaxPerDay, CutoffBasisPoints: 9000})
 	}
 	return p
 }
@@ -351,12 +370,23 @@ func (c Config) Validate() error {
 	if err := c.validateDiscovery(); err != nil {
 		return err
 	}
+	if err := c.validateSourceDiscovery(); err != nil {
+		return err
+	}
 	if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", c.Telegram.TokenEnv); !ok {
 		return errors.New("invalid token environment variable name")
 	}
 	for _, id := range c.Telegram.AllowedUserIDs {
 		if id <= 0 {
 			return errors.New("invalid Telegram user ID")
+		}
+	}
+	for _, id := range c.Telegram.AdminUserIDs {
+		if id <= 0 {
+			return errors.New("invalid Telegram admin user ID")
+		}
+		if !slices.Contains(c.Telegram.AllowedUserIDs, id) {
+			return errors.New("telegram admin user IDs must be a subset of allowed user IDs")
 		}
 	}
 	if c.Telegram.MaxMessagesPerTick <= 0 {
@@ -642,6 +672,34 @@ func (c Config) validateDiscovery() error {
 	return nil
 }
 
+func (c Config) validateSourceDiscovery() error {
+	d := c.SourceDiscovery
+	if d.MaxValidationsPerTick < 1 {
+		return errors.New("invalid source discovery validations per tick")
+	}
+	if d.MaxIntakePerTick < 1 {
+		return errors.New("invalid source discovery intake per tick")
+	}
+	if d.MaxPerDay < 1 {
+		return errors.New("invalid source discovery daily limit")
+	}
+	if d.MaxPending < 1 {
+		return errors.New("invalid source discovery pending limit")
+	}
+	if len(d.CandidateFiles) > 5 {
+		return errors.New("at most 5 source discovery candidate files")
+	}
+	for _, path := range d.CandidateFiles {
+		if strings.TrimSpace(path) == "" {
+			return errors.New("empty source discovery candidate file path")
+		}
+	}
+	if d.Enabled && !d.AutoActivate && len(c.Telegram.AdminUserIDs) == 0 {
+		return errors.New("source discovery needs an admin: nobody could approve validated candidates")
+	}
+	return nil
+}
+
 func (c Config) validateCandidate() error {
 	k := c.Candidate
 	if k.UserID == "" {
@@ -886,6 +944,8 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		"GOVERNOR_REQUIRE_SNAPSHOT":        &c.Governor.RequireSnapshot,
 		"PROVIDERS_ALLOW_PRIVATE_NETWORKS": &c.Providers.AllowPrivateNetworks,
 		"TELEGRAM_ALLOWED_USER_IDS":        &c.Telegram.AllowedUserIDs,
+		"TELEGRAM_ADMIN_USER_IDS":          &c.Telegram.AdminUserIDs,
+		"SOURCE_DISCOVERY":                 &c.SourceDiscovery,
 		"STORAGE_READ_UNITS":               &c.Storage.ReadUnits,
 		"STORAGE_WRITE_UNITS":              &c.Storage.WriteUnits,
 		"AWS_EMULATION":                    &c.AWS.Emulation,

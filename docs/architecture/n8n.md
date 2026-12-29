@@ -29,7 +29,7 @@ Corrections to the specification applied in this document:
 |---|---|
 | Section 19: "Verify n8n Community Edition licensing" | "Community Edition" names a distribution, not a licence grant. The applicable grant is the Sustainable Use License 1.0 quoted above |
 | Section 18: n8n as an external automation layer | n8n is portfolio scope, built after the MVP, and optional in every deployment |
-| Section 18: `source.discovered` | Automatic source discovery is deferred. The event type is reserved and is emitted only for explicit, human-approved imports |
+| Section 18: `source.discovered` | Emitted when a source candidate is validated or activated, by automatic source discovery (off by default, see [source discovery](source-discovery.md)) or by an explicit import |
 | Section 19: `06-optional-ai-enrichment.json` | The AI matching stage is deferred to a port with a no-op adapter. The workflow ships disabled and is not enabled in the MVP |
 | Section 19: "Extract permitted job information" | Full descriptions are never stored. At most a 1 KB excerpt, a content hash and extracted fields |
 | Section 18: "Do not assume an AWS Lambda has a persistent HTTP endpoint" | Confirmed as a design constraint: AWS mode uses IAM-authenticated invocation, not a public URL |

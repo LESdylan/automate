@@ -12,6 +12,7 @@ import (
 	"time"
 
 	app "github.com/univers42/jobRadar42/internal/application"
+	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
 	"github.com/univers42/jobRadar42/internal/application/tick"
 	"github.com/univers42/jobRadar42/internal/domain/applications"
 	"github.com/univers42/jobRadar42/internal/domain/candidates"
@@ -30,6 +31,9 @@ const helpText = `JobRadar42 commands
 /companies - tracked companies
 /addcompany <provider> <token> [name] - track a board
 /removecompany <provider> <token> - stop tracking a board
+/suggest <url or provider:token> - submit a source candidate
+/approve <source id> - activate a validated candidate (admin)
+/reject <source id> [reason] - reject a candidate (admin)
 /sources - per-source state, last success, next attempt, failures
 /stats - job, match, notification and application counts
 /health - last tick, mode and open breakers
@@ -38,10 +42,15 @@ const helpText = `JobRadar42 commands
 /resume - resume collection`
 
 const (
-	addUsage    = "Usage: /addcompany <provider> <token> [name]"
-	removeUsage = "Usage: /removecompany <provider> <token>"
-	rejected    = "Rejected: "
-	ruleText    = ". Providers: greenhouse, lever, ashby. Token: 1-64 characters from A-Z, a-z, 0-9, _ or -."
+	addUsage     = "Usage: /addcompany <provider> <token> [name]"
+	removeUsage  = "Usage: /removecompany <provider> <token>"
+	suggestUsage = "Usage: /suggest <url or provider:token>"
+	approveUsage = "Usage: /approve <source id>"
+	rejectUsage  = "Usage: /reject <source id> [reason]"
+	rejected     = "Rejected: "
+	adminOnly    = "Only admins can manage source candidates."
+	noDiscovery  = "Source discovery is not configured."
+	ruleText     = ". Providers: greenhouse, lever, ashby. Token: 1-64 characters from A-Z, a-z, 0-9, _ or -."
 )
 
 func (s *Step) command(ctx context.Context, run *tick.Run, update app.Update) error {
@@ -77,8 +86,14 @@ func (s *Step) dispatch(ctx context.Context, update app.Update, name string, arg
 		return s.addCompany(ctx, args)
 	case "removecompany":
 		return s.removeCompany(ctx, args)
+	case "suggest":
+		return s.suggest(ctx, args)
+	case "approve":
+		return s.approve(ctx, update, args)
+	case "reject":
+		return s.rejectCandidate(ctx, update, args)
 	case "sources":
-		return s.sourceList(ctx)
+		return s.sourceList(ctx, update)
 	case "stats":
 		return s.stats(ctx, update)
 	case "health":
@@ -238,17 +253,25 @@ func (s *Step) companies(ctx context.Context) (string, error) {
 	return b.String(), nil
 }
 
-func (s *Step) sourceList(ctx context.Context) (string, error) {
+func (s *Step) sourceList(ctx context.Context, update app.Update) (string, error) {
 	list, _, err := collect(ctx, s.cfg.ScanLimit, s.deps.Sources.ListSources)
 	if err != nil {
 		return "", fmt.Errorf("list sources: %w", err)
 	}
-	if len(list) == 0 {
-		return "No sources.", nil
-	}
+	admin := s.isAdmin(update)
 	var b strings.Builder
 	b.WriteString("Sources")
+	shown := 0
 	for _, source := range list {
+		if source.State.IsCandidate() {
+			if !admin || source.State == sources.Rejected {
+				continue
+			}
+			shown++
+			fmt.Fprintf(&b, "\n%s\n  candidate: %s", escape(source.SourceID), escape(string(source.State)))
+			continue
+		}
+		shown++
 		baseline := "pending"
 		if source.BaselineComplete {
 			baseline = "complete"
@@ -257,7 +280,84 @@ func (s *Step) sourceList(ctx context.Context) (string, error) {
 			escape(source.SourceID), escape(string(source.State)), baseline,
 			instant(source.LastSuccessfulAt), instant(source.NextScheduledAt), source.FailureCount)
 	}
+	if shown == 0 {
+		return "No sources.", nil
+	}
 	return b.String(), nil
+}
+
+func (s *Step) suggest(ctx context.Context, args []string) (string, error) {
+	if s.deps.Discovery == nil {
+		return noDiscovery, nil
+	}
+	if len(args) < 1 {
+		return suggestUsage, nil
+	}
+	proposal, err := s.deps.Discovery.Propose(ctx, args[0])
+	if err != nil {
+		return "", fmt.Errorf("suggest candidate: %w", err)
+	}
+	switch proposal.Outcome {
+	case sourcediscovery.OutcomePending:
+		return "Submitted " + escape(proposal.SourceID) + ". It is pending validation.", nil
+	case sourcediscovery.OutcomeDuplicate:
+		return escape(proposal.SourceID) + " is already known (" + escape(string(proposal.State)) + ").", nil
+	case sourcediscovery.OutcomeRefused:
+		return "Refused: " + escape(proposal.Reason), nil
+	default:
+		return rejected + escape(proposal.Reason), nil
+	}
+}
+
+func (s *Step) approve(ctx context.Context, update app.Update, args []string) (string, error) {
+	if s.deps.Discovery == nil {
+		return noDiscovery, nil
+	}
+	if !s.isAdmin(update) {
+		return adminOnly, nil
+	}
+	if len(args) < 1 {
+		return approveUsage, nil
+	}
+	proposal, err := s.deps.Discovery.Approve(ctx, args[0], actorOf(update))
+	if err != nil {
+		return "", fmt.Errorf("approve candidate: %w", err)
+	}
+	switch proposal.Outcome {
+	case sourcediscovery.OutcomeActivated:
+		return "Activated " + escape(proposal.SourceID) + ". The first sync is a silent baseline.", nil
+	case sourcediscovery.OutcomeDuplicate:
+		return escape(proposal.SourceID) + " is already active.", nil
+	case sourcediscovery.OutcomeRefused:
+		return "Refused: " + escape(proposal.Reason), nil
+	default:
+		return "Cannot approve: " + escape(proposal.Reason), nil
+	}
+}
+
+func (s *Step) rejectCandidate(ctx context.Context, update app.Update, args []string) (string, error) {
+	if s.deps.Discovery == nil {
+		return noDiscovery, nil
+	}
+	if !s.isAdmin(update) {
+		return adminOnly, nil
+	}
+	if len(args) < 1 {
+		return rejectUsage, nil
+	}
+	reason := clip(strings.Join(args[1:], " "), s.cfg.ArgumentLimit)
+	proposal, err := s.deps.Discovery.Reject(ctx, args[0], actorOf(update), reason)
+	if err != nil {
+		return "", fmt.Errorf("reject candidate: %w", err)
+	}
+	switch proposal.Outcome {
+	case sourcediscovery.OutcomeRejected:
+		return "Rejected " + escape(proposal.SourceID) + ".", nil
+	case sourcediscovery.OutcomeDuplicate:
+		return escape(proposal.SourceID) + " is already rejected.", nil
+	default:
+		return "Cannot reject: " + escape(proposal.Reason), nil
+	}
 }
 
 func (s *Step) stats(ctx context.Context, update app.Update) (string, error) {

@@ -33,6 +33,7 @@
     "api_base_url": "https://api.telegram.org",
     "token_env": "JOBRADAR_TELEGRAM_TOKEN",
     "allowed_user_ids": [],
+    "admin_user_ids": [],
     "chat_id": 0,
     "max_messages_per_tick": 10,
     "mode": "polling",
@@ -48,6 +49,15 @@
     "source_budget": "2s",
     "user_ids": [],
     "seeds": []
+  },
+  "source_discovery": {
+    "enabled": false,
+    "auto_activate": false,
+    "max_validations_per_tick": 1,
+    "max_intake_per_tick": 5,
+    "max_per_day": 20,
+    "max_pending": 200,
+    "candidate_files": []
   },
   "candidate": {
     "user_id": "",

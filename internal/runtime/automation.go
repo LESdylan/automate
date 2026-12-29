@@ -27,11 +27,12 @@ func (r *Runtime) Automation(c config.Config) (*automation.Service, error) {
 		Clock:        clock{},
 		Runner:       r,
 	}, automation.Config{
-		UserID:   c.Candidate.UserID,
-		UserIDs:  c.Discovery.UserIDs,
-		Lexicon:  normalize.DefaultLexicon(),
-		Matching: matching.DefaultConfig(),
-		Limits:   c.Policy().Limits,
+		UserID:     c.Candidate.UserID,
+		UserIDs:    c.Discovery.UserIDs,
+		Lexicon:    normalize.DefaultLexicon(),
+		Matching:   matching.DefaultConfig(),
+		Limits:     c.Policy().Limits,
+		MaxPending: c.SourceDiscovery.MaxPending,
 	})
 }
 

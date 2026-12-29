@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	app "github.com/univers42/jobRadar42/internal/application"
+	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
 	"github.com/univers42/jobRadar42/internal/application/tick"
 	"github.com/univers42/jobRadar42/internal/domain/sources"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
@@ -44,12 +45,14 @@ type Deps struct {
 	Governor     app.Governor
 	Usage        Usage
 	Control      Control
+	Discovery    *sourcediscovery.Service
 	Clock        app.Clock
 	Log          *slog.Logger
 }
 
 type Config struct {
 	AllowedUserIDs []int64
+	AdminUserIDs   []int64
 	UserIDs        []string
 	Hosts          map[sources.Provider]string
 	UpdateLimit    int
@@ -73,6 +76,7 @@ type Step struct {
 
 func New(deps Deps, cfg Config) *Step {
 	cfg.AllowedUserIDs = slices.Clone(cfg.AllowedUserIDs)
+	cfg.AdminUserIDs = slices.Clone(cfg.AdminUserIDs)
 	cfg.UserIDs = slices.Clone(cfg.UserIDs)
 	if cfg.UpdateLimit <= 0 {
 		cfg.UpdateLimit = defaultUpdateLimit
@@ -180,6 +184,10 @@ func (s *Step) user(ctx context.Context, update app.Update) (string, error) {
 }
 
 func actorOf(update app.Update) string { return strconv.FormatInt(update.UserID, 10) }
+
+func (s *Step) isAdmin(update app.Update) bool {
+	return slices.Contains(s.cfg.AdminUserIDs, update.UserID)
+}
 
 func actionID(update app.Update, action string) string {
 	return "telegram/" + strconv.FormatInt(update.ID, 10) + "/" + action

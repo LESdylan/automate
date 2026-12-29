@@ -22,11 +22,23 @@ const (
 	Open       State    = "open"
 	HalfOpen   State    = "half_open"
 	Disabled   State    = "disabled"
+	Pending    State    = "pending"
+	Validated  State    = "validated"
+	Rejected   State    = "rejected"
 	High       Priority = "high"
 	Medium     Priority = "medium"
 	Normal     Priority = "normal"
 	Low        Priority = "low"
 )
+
+func (s State) IsCandidate() bool {
+	switch s {
+	case Pending, Validated, Rejected:
+		return true
+	default:
+		return false
+	}
+}
 
 type Company struct {
 	CompanyID, Name         string
@@ -96,7 +108,7 @@ func (s Source) Validate() error {
 		return errors.New("invalid source or company ID")
 	}
 	switch s.State {
-	case Active, Backoff, Open, HalfOpen, Disabled:
+	case Active, Backoff, Open, HalfOpen, Disabled, Pending, Validated, Rejected:
 	default:
 		return errors.New("invalid source state")
 	}

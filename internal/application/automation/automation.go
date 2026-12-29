@@ -98,6 +98,7 @@ type Config struct {
 	ReplayWindow  time.Duration
 	ReplayCap     int
 	FollowUpAfter time.Duration
+	MaxPending    int
 }
 
 func (c Config) withDefaults() Config {
@@ -109,6 +110,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.FollowUpAfter <= 0 {
 		c.FollowUpAfter = 7 * 24 * time.Hour
+	}
+	if c.MaxPending <= 0 {
+		c.MaxPending = 200
 	}
 	w := c.Matching.Weights
 	if w.Skills+w.Seniority+w.Geography+w.Experience+w.Languages == 0 {

@@ -1,0 +1,258 @@
+package notify
+
+import (
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	app "github.com/univers42/jobRadar42/internal/application"
+	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	"github.com/univers42/jobRadar42/internal/domain/jobs"
+	"github.com/univers42/jobRadar42/internal/infrastructure/telegram"
+)
+
+const (
+	textLimit        = 4095
+	valueLimit       = 160
+	listItems        = 8
+	listItemLimit    = 40
+	explanationLimit = 1200
+	explanationCost  = 7
+	maxJobIDBytes    = 56
+)
+
+func Render(job jobs.Job, match candidates.JobMatch, company string, now time.Time) app.Message {
+	head, tail := headLines(job, match, company, now), gapLines(match)
+	explanation := clipRunes(match.Explanation, explanationLimit)
+	for {
+		fixed := joinLines(head, tail)
+		budget := textLimit - utf8.RuneCountInString(fixed) - explanationCost
+		if budget >= 0 {
+			return app.Message{Text: assemble(head, fitExplanation(explanation, budget), tail), Buttons: buttons(job)}
+		}
+		if len(tail) > 0 {
+			tail = tail[:len(tail)-1]
+			continue
+		}
+		if len(head) > 0 {
+			head = head[:len(head)-1]
+			continue
+		}
+		return app.Message{Text: fixed, Buttons: buttons(job)}
+	}
+}
+
+func headLines(job jobs.Job, match candidates.JobMatch, company string, now time.Time) []string {
+	var lines []string
+	add := func(label, value string) {
+		if value == "" {
+			return
+		}
+		lines = append(lines, label+telegram.Escape(value))
+	}
+	add("Title: ", clipRunes(deref(job.Title), valueLimit))
+	name := company
+	if strings.TrimSpace(name) == "" {
+		name = job.CompanyName
+	}
+	add("Company: ", clipRunes(name, valueLimit))
+	add("Location: ", list(job.Location))
+	if job.RemotePolicy != nil {
+		add("Remote: ", string(*job.RemotePolicy))
+	}
+	if job.EmploymentType != nil {
+		add("Employment: ", string(*job.EmploymentType))
+	}
+	if match.JobID != "" {
+		add("Match: ", strconv.FormatFloat(match.Score, 'f', -1, 64)+"/100")
+	}
+	add("Skills: ", list(job.RequiredSkills))
+	add("Experience: ", experience(job))
+	add("Salary: ", salary(job.Salary))
+	if job.PublishedAt != nil {
+		add("Published: ", stamp(*job.PublishedAt))
+	}
+	if !job.FirstObservedAt.IsZero() {
+		add("Discovered: ", discovered(job.FirstObservedAt, now))
+	}
+	return lines
+}
+
+func gapLines(match candidates.JobMatch) []string {
+	gaps := list(&match.MissingSkills)
+	if gaps == "" {
+		return nil
+	}
+	return []string{"Gaps: " + telegram.Escape(gaps)}
+}
+
+func joinLines(head, tail []string) string {
+	lines := make([]string, 0, len(head)+len(tail))
+	lines = append(lines, head...)
+	lines = append(lines, tail...)
+	return strings.Join(lines, "\n")
+}
+
+func assemble(head []string, explanation string, tail []string) string {
+	lines := make([]string, 0, len(head)+len(tail)+1)
+	lines = append(lines, head...)
+	if explanation != "" {
+		lines = append(lines, "Why: "+explanation)
+	}
+	lines = append(lines, tail...)
+	return strings.Join(lines, "\n")
+}
+
+func fitExplanation(raw string, budget int) string {
+	if raw == "" || budget <= 1 {
+		return ""
+	}
+	var b strings.Builder
+	used, truncated := 0, false
+	for _, r := range raw {
+		escaped := telegram.Escape(string(r))
+		n := utf8.RuneCountInString(escaped)
+		if used+n > budget-1 {
+			truncated = true
+			break
+		}
+		b.WriteString(escaped)
+		used += n
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	if truncated {
+		b.WriteString("…")
+	}
+	return b.String()
+}
+
+func clipRunes(s string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == limit {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
+func list(values *[]string) string {
+	if values == nil || len(*values) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, min(len(*values), listItems))
+	for _, value := range *values {
+		if len(parts) == listItems {
+			break
+		}
+		if clipped := clipRunes(value, listItemLimit); clipped != "" {
+			parts = append(parts, clipped)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func experience(job jobs.Job) string {
+	low, high := job.ExperienceMinYears, job.ExperienceMaxYears
+	switch {
+	case low != nil && high != nil:
+		if *low == *high {
+			return years(*low)
+		}
+		return number(*low) + "-" + number(*high) + " years"
+	case low != nil:
+		return "at least " + years(*low)
+	case high != nil:
+		return "up to " + years(*high)
+	default:
+		return ""
+	}
+}
+
+func years(v float64) string { return number(v) + " years" }
+
+func number(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+func salary(s jobs.Salary) string {
+	var parts []string
+	switch {
+	case s.SalaryMin != nil && s.SalaryMax != nil:
+		parts = append(parts, *s.SalaryMin+"-"+*s.SalaryMax)
+	case s.SalaryMin != nil:
+		parts = append(parts, "from "+*s.SalaryMin)
+	case s.SalaryMax != nil:
+		parts = append(parts, "up to "+*s.SalaryMax)
+	}
+	if s.Currency != nil && strings.TrimSpace(*s.Currency) != "" {
+		parts = append(parts, strings.TrimSpace(*s.Currency))
+	}
+	if s.SalaryPeriod != nil {
+		parts = append(parts, string(*s.SalaryPeriod))
+	}
+	return clipRunes(strings.Join(parts, " "), valueLimit)
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func discovered(t, now time.Time) string {
+	if now.Before(t) {
+		return stamp(t)
+	}
+	return stamp(t) + " (" + now.Sub(t).Round(time.Minute).String() + " ago)"
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func buttons(job jobs.Job) [][]app.Button {
+	var row1, row2 []app.Button
+	if target := applyURL(job); target != "" {
+		row1 = append(row1, app.Button{Text: "Apply", URL: target})
+	}
+	if len(job.JobID) <= maxJobIDBytes {
+		row1 = append(row1,
+			app.Button{Text: "Save", Data: "save:" + job.JobID},
+			app.Button{Text: "Ignore", Data: "ignore:" + job.JobID})
+		row2 = append(row2,
+			app.Button{Text: "Mark as applied", Data: "applied:" + job.JobID},
+			app.Button{Text: "More like this", Data: "more:" + job.JobID},
+			app.Button{Text: "Less like this", Data: "less:" + job.JobID})
+	}
+	rows := make([][]app.Button, 0, 2)
+	if len(row1) > 0 {
+		rows = append(rows, row1)
+	}
+	if len(row2) > 0 {
+		rows = append(rows, row2)
+	}
+	return rows
+}
+
+func applyURL(job jobs.Job) string {
+	for _, raw := range []*string{job.OriginalApplicationURL, job.CanonicalURL} {
+		if raw == nil {
+			continue
+		}
+		u, err := url.Parse(*raw)
+		if err != nil || !u.IsAbs() || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+			continue
+		}
+		return *raw
+	}
+	return ""
+}

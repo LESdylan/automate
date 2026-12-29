@@ -2,10 +2,15 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -262,5 +267,249 @@ func TestSeedingIdempotent(t *testing.T) {
 	again, err := second.sources.GetSource(t.Context(), "lever:orbit")
 	if err != nil || again.Version != 1 || again.CompanyID != source.CompanyID {
 		t.Fatalf("reseed changed source: %+v %v", again, err)
+	}
+}
+
+func TestTelegramStepsNeedAToken(t *testing.T) {
+	srv := httptest.NewServer(mock.New())
+	defer srv.Close()
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  []string
+	}{
+		{name: "no token", want: []string{"control", "discovery", "heartbeat"}},
+		{name: "token", token: "123456:mock-token", want: []string{"control", "telegram", "discovery", "notify", "heartbeat"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := config.Default()
+			c.Telegram.APIBaseURL = srv.URL
+			c.Telegram.Token = tc.token
+			c.Telegram.AllowedUserIDs = []int64{1001}
+			c.Providers.AllowPrivateNetworks = true
+			r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			report, err := r.Run(t.Context())
+			if err != nil || report.Outcome != "completed" {
+				t.Fatal(report, err)
+			}
+			var got []string
+			for _, step := range report.Steps {
+				got = append(got, step.Name)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("steps = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCandidateSeedingIsIdempotent(t *testing.T) {
+	c := config.Default()
+	c.Storage.Driver = "sqlite"
+	c.Storage.Path = filepath.Join(t.TempDir(), "jobradar.db")
+	c.Candidate.UserID = "u1"
+	c.Candidate.TelegramUserID = "1001"
+	c.Candidate.ChatID = "1001"
+	c.Candidate.Enabled = true
+	c.Candidate.AcceptedSeniorityLevels = []string{"junior"}
+	build := func() *Runtime {
+		t.Helper()
+		r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	first := build()
+	user, err := first.store.(app.MatchStore).GetUser(t.Context(), "u1")
+	if err != nil || user.Version != 1 || !user.Enabled {
+		t.Fatalf("user = %+v %v", user, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second := build()
+	t.Cleanup(func() { _ = second.Close() })
+	again, err := second.store.(app.MatchStore).GetUser(t.Context(), "u1")
+	if err != nil || again.Version != 1 {
+		t.Fatalf("reseed changed user: %+v %v", again, err)
+	}
+	prefs, err := second.store.(app.MatchStore).GetPreferences(t.Context(), "u1")
+	if err != nil || prefs.Version != 1 || !prefs.AlertsEnabled {
+		t.Fatalf("preferences = %+v %v", prefs, err)
+	}
+}
+
+func telegramConfig(t *testing.T, url string) config.Config {
+	t.Helper()
+	c := config.Default()
+	c.Storage.Driver = "sqlite"
+	c.Storage.Path = filepath.Join(t.TempDir(), "jobradar.db")
+	c.Providers.Greenhouse = url
+	c.Providers.Lever = url
+	c.Providers.Ashby = url
+	c.Providers.AllowPrivateNetworks = true
+	c.Telegram.APIBaseURL = url
+	c.Telegram.Token = "123456:mock-token"
+	c.Telegram.AllowedUserIDs = []int64{1001}
+	c.Telegram.ChatID = 1001
+	c.Discovery.UserIDs = []string{"u1"}
+	c.Discovery.Seeds = []config.SourceSeed{{Provider: "greenhouse", Token: "orbit", CompanyName: "Orbit Workshop", Priority: "high"}}
+	c.Candidate.UserID = "u1"
+	c.Candidate.TelegramUserID = "1001"
+	c.Candidate.ChatID = "1001"
+	c.Candidate.Enabled = true
+	c.Candidate.AcceptedSeniorityLevels = []string{"junior"}
+	return c
+}
+
+func mockSentMessages(t *testing.T, base string) []map[string]any {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/_mock/sent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var sent []map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&sent); err != nil {
+		t.Fatal(err)
+	}
+	var messages []map[string]any
+	for _, entry := range sent {
+		if entry["method"] == "sendMessage" {
+			messages = append(messages, entry)
+		}
+	}
+	return messages
+}
+
+func publishMockJob(t *testing.T, base, provider, board, id string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, base+"/_mock/jobs/"+provider+"/"+board+"/"+id, strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("publish job: status %d", resp.StatusCode)
+	}
+}
+
+func redueSource(t *testing.T, r *Runtime, id string) {
+	t.Helper()
+	source, err := r.sources.GetSource(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().UTC().Add(-time.Minute)
+	source.NextScheduledAt = &past
+	if err := r.sources.PutSource(t.Context(), source, source.Version); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBaselineIsSilentAndOneNotificationSurvivesRestart(t *testing.T) {
+	srv := httptest.NewServer(mock.New())
+	defer srv.Close()
+	c := telegramConfig(t, srv.URL)
+	build := func() *Runtime {
+		t.Helper()
+		r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := build()
+	if report, err := r.Run(t.Context()); err != nil || report.Outcome != "completed" {
+		t.Fatal(report, err)
+	}
+	source, err := r.sources.GetSource(t.Context(), "greenhouse:orbit")
+	if err != nil || !source.BaselineComplete {
+		t.Fatalf("baseline: %+v %v", source, err)
+	}
+	if got := len(mockSentMessages(t, srv.URL)); got != 0 {
+		t.Fatalf("the silent baseline sent %d messages", got)
+	}
+	publishMockJob(t, srv.URL, "greenhouse", "orbit", "3")
+	redueSource(t, r, "greenhouse:orbit")
+	if report, err := r.Run(t.Context()); err != nil || report.Outcome != "completed" {
+		t.Fatal(report, err)
+	}
+	messages := mockSentMessages(t, srv.URL)
+	if len(messages) != 1 {
+		t.Fatalf("messages = %d, want exactly one: %+v", len(messages), messages)
+	}
+	if messages[0]["chat_id"] != float64(1001) {
+		t.Errorf("chat = %v", messages[0]["chat_id"])
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := build()
+	t.Cleanup(func() { _ = restarted.Close() })
+	redueSource(t, restarted, "greenhouse:orbit")
+	for range 3 {
+		if report, err := restarted.Run(t.Context()); err != nil || report.Outcome != "completed" {
+			t.Fatal(report, err)
+		}
+	}
+	if got := len(mockSentMessages(t, srv.URL)); got != 1 {
+		t.Errorf("messages after restart = %d, want still one", got)
+	}
+}
+
+func TestTelegramCommandReachesTheBot(t *testing.T) {
+	srv := httptest.NewServer(mock.New())
+	defer srv.Close()
+	c := telegramConfig(t, srv.URL)
+	r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	body := `{"update_id":1,"message":{"message_id":1,"from":{"id":1001},"chat":{"id":1001},"text":"/help"}}`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/_mock/updates", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enqueue update: status %d", resp.StatusCode)
+	}
+	if report, err := r.Run(t.Context()); err != nil || report.Outcome != "completed" {
+		t.Fatal(report, err)
+	}
+	messages := mockSentMessages(t, srv.URL)
+	if len(messages) != 1 || !strings.Contains(fmt.Sprint(messages[0]["text"]), "/addcompany") {
+		t.Fatalf("messages = %+v", messages)
+	}
+	offset, err := r.store.GetTelegramOffset(t.Context())
+	if err != nil || offset.NextUpdateID == nil || *offset.NextUpdateID != 2 {
+		t.Fatalf("offset = %+v %v", offset, err)
+	}
+	if report, err := r.Run(t.Context()); err != nil || report.Outcome != "completed" {
+		t.Fatal(report, err)
+	}
+	if got := len(mockSentMessages(t, srv.URL)); got != 1 {
+		t.Errorf("the command was answered twice: %d messages", got)
 	}
 }

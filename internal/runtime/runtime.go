@@ -13,8 +13,10 @@ import (
 	"time"
 
 	app "github.com/univers42/jobRadar42/internal/application"
+	"github.com/univers42/jobRadar42/internal/application/bot"
 	"github.com/univers42/jobRadar42/internal/application/control"
 	"github.com/univers42/jobRadar42/internal/application/discovery"
+	"github.com/univers42/jobRadar42/internal/application/notify"
 	"github.com/univers42/jobRadar42/internal/application/tick"
 	"github.com/univers42/jobRadar42/internal/config"
 	"github.com/univers42/jobRadar42/internal/domain/matching"
@@ -27,6 +29,7 @@ import (
 	"github.com/univers42/jobRadar42/internal/infrastructure/providers/greenhouse"
 	"github.com/univers42/jobRadar42/internal/infrastructure/providers/lever"
 	"github.com/univers42/jobRadar42/internal/infrastructure/sqlite"
+	"github.com/univers42/jobRadar42/internal/infrastructure/telegram"
 	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 	"github.com/univers42/jobRadar42/pkg/resourcegovernor/memstore"
 )
@@ -54,15 +57,16 @@ type Runtime struct {
 }
 
 type storage struct {
-	state   app.StateStore
-	sources app.SourceStore
-	jobs    app.JobStore
-	matches app.MatchStore
-	outbox  app.OutboxStore
-	events  app.EventStore
-	ledger  rg.Store
-	purge   func(context.Context, time.Time) (int64, error)
-	close   func() error
+	state        app.StateStore
+	sources      app.SourceStore
+	jobs         app.JobStore
+	matches      app.MatchStore
+	applications app.ApplicationStore
+	outbox       app.OutboxStore
+	events       app.EventStore
+	ledger       rg.Store
+	purge        func(context.Context, time.Time) (int64, error)
+	close        func() error
 }
 
 func openStorage(ctx context.Context, c config.Config) (storage, error) {
@@ -72,12 +76,12 @@ func openStorage(ctx context.Context, c config.Config) (storage, error) {
 			return storage{}, fmt.Errorf("open storage: %w", err)
 		}
 		return storage{
-			state: db.State(), sources: db.Sources(), jobs: db.Jobs(), matches: db.Matches(),
+			state: db.State(), sources: db.Sources(), jobs: db.Jobs(), matches: db.Matches(), applications: db.Applications(),
 			outbox: db.Outbox(), events: db.Events(), ledger: db.Governor(), purge: db.Purge, close: db.Close,
 		}, nil
 	}
 	store := memory.New(clock{})
-	return storage{state: store, sources: store, jobs: store, matches: store, outbox: store, events: store, ledger: memstore.New()}, nil
+	return storage{state: store, sources: store, jobs: store, matches: store, applications: store, outbox: store, events: store, ledger: memstore.New()}, nil
 }
 
 func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, error) {
@@ -106,11 +110,31 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 		}
 	}
 	var chatID int64
-	if len(c.Telegram.AllowedUserIDs) > 0 {
+	if c.Telegram.ChatID != 0 {
+		chatID = c.Telegram.ChatID
+	} else if len(c.Telegram.AllowedUserIDs) > 0 {
 		chatID = c.Telegram.AllowedUserIDs[0]
 	}
+	messenger, err := buildMessenger(c)
+	if err != nil {
+		if s.close != nil {
+			_ = s.close()
+		}
+		return nil, err
+	}
+	budget, err := time.ParseDuration(c.Discovery.SourceBudget)
+	if err != nil {
+		if s.close != nil {
+			_ = s.close()
+		}
+		return nil, fmt.Errorf("source budget: %w", err)
+	}
 	notifier := &memory.Notifier{}
-	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notifier, ChatID: chatID, NoticeCost: free})
+	var notices app.Notifier = notifier
+	if messenger != nil {
+		notices = messenger
+	}
+	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notices, ChatID: chatID, NoticeCost: free})
 	disc, err := buildDiscovery(ctx, c, s)
 	if err != nil {
 		if s.close != nil {
@@ -118,10 +142,71 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger) (*Runtime, e
 		}
 		return nil, err
 	}
+	if err := seedCandidate(ctx, s, c); err != nil {
+		if s.close != nil {
+			_ = s.close()
+		}
+		return nil, err
+	}
 	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger}
+	steps := []tick.Step{controlStep{ctl}}
+	if messenger != nil {
+		steps = append(steps, buildBot(c, s, g, ctl, messenger, logger))
+	}
+	steps = append(steps, disc)
+	if messenger != nil {
+		steps = append(steps, buildNotify(c, s, messenger, logger, budget))
+	}
+	steps = append(steps, heartbeat{store})
 	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: measureCost(cost)},
-		tick.Deps{Governor: g, State: store, Reservations: s.ledger, Control: ctl}, controlStep{ctl}, disc, heartbeat{store}).Execute
+		tick.Deps{Governor: g, State: store, Reservations: s.ledger, Control: ctl}, steps...).Execute
 	return r, nil
+}
+
+func buildMessenger(c config.Config) (app.Messenger, error) {
+	if c.Telegram.Token == "" {
+		return nil, nil
+	}
+	client, err := telegram.New(telegram.Config{BaseURL: c.Telegram.APIBaseURL, Token: c.Telegram.Token})
+	if err != nil {
+		return nil, fmt.Errorf("telegram client: %w", err)
+	}
+	return client, nil
+}
+
+func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, messenger app.Messenger, logger *slog.Logger) *bot.Step {
+	hosts := make(map[sources.Provider]string, 3)
+	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby} {
+		hosts[provider] = hostFor(c, provider)
+	}
+	return bot.New(bot.Deps{
+		Messenger:    messenger,
+		State:        s.state,
+		Sources:      s.sources,
+		Jobs:         s.jobs,
+		Matches:      s.matches,
+		Applications: s.applications,
+		Governor:     g,
+		Usage:        g,
+		Control:      ctl,
+		Clock:        clock{},
+		Log:          logger,
+	}, bot.Config{
+		AllowedUserIDs: c.Telegram.AllowedUserIDs,
+		UserIDs:        c.Discovery.UserIDs,
+		Hosts:          hosts,
+	})
+}
+
+func buildNotify(c config.Config, s storage, messenger app.Messenger, logger *slog.Logger, budget time.Duration) *notify.Step {
+	return notify.New(notify.Deps{
+		Outbox:   s.outbox,
+		Jobs:     s.jobs,
+		Matches:  s.matches,
+		Notifier: messenger,
+		Clock:    clock{},
+		Log:      logger,
+	}, notify.Config{MaxMessages: c.Telegram.MaxMessagesPerTick, MessageBudget: budget})
 }
 
 func buildDiscovery(ctx context.Context, c config.Config, s storage) (*discovery.Step, error) {
@@ -245,6 +330,37 @@ func seedSources(ctx context.Context, s storage, c config.Config) error {
 		} else if err != nil {
 			return fmt.Errorf("seed source: %w", err)
 		}
+	}
+	return nil
+}
+
+func seedCandidate(ctx context.Context, s storage, c config.Config) error {
+	if c.Candidate.UserID == "" {
+		return nil
+	}
+	user := c.CandidateUser()
+	if _, err := s.matches.GetUser(ctx, user.UserID); errors.Is(err, app.ErrNotFound) {
+		if err := s.matches.PutUser(ctx, user, 0); err != nil {
+			return fmt.Errorf("seed candidate user: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("seed candidate user: %w", err)
+	}
+	profile := c.CandidateProfile()
+	if _, err := s.matches.GetProfile(ctx, profile.UserID); errors.Is(err, app.ErrNotFound) {
+		if err := s.matches.PutProfile(ctx, profile, 0); err != nil {
+			return fmt.Errorf("seed candidate profile: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("seed candidate profile: %w", err)
+	}
+	prefs := c.CandidatePreferences()
+	if _, err := s.matches.GetPreferences(ctx, prefs.UserID); errors.Is(err, app.ErrNotFound) {
+		if err := s.matches.PutPreferences(ctx, prefs, 0); err != nil {
+			return fmt.Errorf("seed candidate preferences: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("seed candidate preferences: %w", err)
 	}
 	return nil
 }

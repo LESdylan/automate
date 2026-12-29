@@ -1,0 +1,264 @@
+# Telegram runbook
+
+Operate the Telegram conversation layer: commands, buttons, application tracking, the notification
+layout and the two tick steps that use them. The bot polls inside the tick; no public HTTP ingress
+is required. Everything here runs against the mock Telegram server in the `development` Compose
+profile or against `api.telegram.org` with a real bot token.
+
+## Configuration
+
+The token is read only from the environment variable named by `telegram.token_env`. A `token` key
+in a configuration file is rejected as an unknown field. Without a token the `telegram` and `notify`
+steps are not registered and the binary still runs.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `telegram.token_env` | `JOBRADAR_TELEGRAM_TOKEN` | Name of the environment variable holding the bot token |
+| `telegram.api_base_url` | `https://api.telegram.org` | Bot API base URL; `http` is accepted only with `providers.allow_private_networks` |
+| `telegram.allowed_user_ids` | `[]` | Telegram user IDs allowed to act; an empty list authorises nobody |
+| `telegram.chat_id` | `0` | Chat for the emergency notice; `0` falls back to the first allowed user ID |
+| `telegram.max_messages_per_tick` | `10` | Upper bound on outbox sends in one tick |
+| `discovery.user_ids` | `[]` | Domain user IDs the bot resolves against the Telegram identity |
+| `discovery.notify_threshold` | `60` | Minimum match score that enqueues a notification |
+| `candidate.*` | empty | Candidate identity, profile and preferences seeded at start-up |
+
+`candidate.user_id` empty disables seeding. When it is set, `candidate.telegram_user_id` must be a
+positive integer string and the profile and preferences must pass the domain validators. Seeding is
+idempotent: an existing user, profile or preference item is left untouched. Null list fields stay
+unknown; an explicit `[]` is a known empty list and is treated as an explicit restriction by the
+matching engine.
+
+The candidate section exists because matching, enqueueing and the bot all need a stored user,
+profile and preferences, and no other provisioning path is built into this binary.
+
+| Environment variable | Effect |
+|---|---|
+| `JOBRADAR_TELEGRAM_TOKEN` | Bot token; empty disables both Telegram steps |
+| `JOBRADAR_TELEGRAM_API_BASE_URL` | Overrides the base URL |
+| `JOBRADAR_TELEGRAM_TOKEN_ENV` | Overrides which variable holds the token |
+| `JOBRADAR_TELEGRAM_ALLOWED_USER_IDS` | JSON array of user IDs |
+
+## Commands
+
+Each command answers with exactly one message. Arguments are data: they are validated, clipped to
+`ArgumentLimit` runes and escaped, never used as a format string. An unknown command, a plain text
+message or a command with a `@botname` suffix resolves to the help text.
+
+| Command | Answer | Writes |
+|---|---|---|
+| `/start`, `/help` | Command list | None |
+| `/latest` | 5 most recent matches, newest first | None |
+| `/top` | 5 highest scores among the scanned matches | None |
+| `/saved` | Up to 5 applications in state `saved` | None |
+| `/applied` | Up to 5 applications in state `applied` | None |
+| `/preferences` | Read-only preference summary; unset lists read `not stated` | None |
+| `/companies` | Enabled sources with company name and source ID | None |
+| `/addcompany <provider> <token> [name]` | Confirmation, or the validation rule that failed | Company if absent, source with a pending baseline |
+| `/removecompany <provider> <token>` | Confirmation | Source disabled, history kept |
+| `/sources` | Per source: state, baseline, last success, next attempt, failures | None |
+| `/stats` | Counts of jobs, matches, notifications, applications | None |
+| `/health` | Mode, pause flag, last heartbeat, breaker-open sources | None |
+| `/budget` | Per resource: used, claimed, limit, percentage; mode | None |
+| `/pause [reason]` | `Paused: <reason>` or the failure | Manual pause through the control port |
+| `/resume` | `Resumed.` or the failure | Manual release through the control port |
+
+`/addcompany` and `/removecompany` accept only `greenhouse`, `lever` and `ashby` and a token matching
+`^[A-Za-z0-9_-]{1,64}$`; the source ID is the lowercased `provider:token` pair. `/addcompany` never
+fetches: the first sync of the new source is a silent baseline. `/removecompany` sets `enabled` to
+false and the state to `disabled` and clears the next attempt; memberships, jobs and matches stay.
+
+`/stats` counts distinct active job IDs across source memberships. A `+` suffix means the scan hit
+its bound and the true count is higher. `/budget` shows `percentage = 100 × used / limit` to one
+decimal; `n/a` when the limit is zero. `/health` reads the `heartbeat` cursor written by the
+heartbeat step, so it reports the last completed tick without launching collection.
+
+## Buttons
+
+| Row | Button | Kind | Payload |
+|---|---|---|---|
+| 1 | Apply | URL | Application URL, omitted when it is not absolute `http` or `https` |
+| 1 | Save | Callback | `save:<job ID>` |
+| 1 | Ignore | Callback | `ignore:<job ID>` |
+| 2 | Mark as applied | Callback | `applied:<job ID>` |
+| 2 | More like this | Callback | `more:<job ID>` |
+| 2 | Less like this | Callback | `less:<job ID>` |
+
+Callback data is at most 64 bytes; a job ID longer than 56 bytes suppresses the callback buttons.
+Apply opens the original application URL, falling back to the canonical URL. No command and no
+button submits an application or contacts a recruiter.
+
+| Callback | Effect | Repeated press |
+|---|---|---|
+| `save`, `ignore`, `applied` | `applications.TransitionBy` then store; a missing application is created as `discovered` first | Same state is a no-op, acknowledged as `Already <state>.` |
+| `more`, `less` | One `UserFeedback` per user and job; the latest press wins | Same action ID is a no-op |
+| Forbidden transition | No write | Acknowledged with the reason |
+| Unknown or malformed data | No write | Acknowledged with an empty text |
+
+Every callback is answered with `Acknowledge`. The action ID is `telegram/<update ID>/<action>`, so
+a replayed update cannot append a second transition.
+
+## Notification layout
+
+`notify.Render` builds the text. The chat ID is filled by the caller. Values appear in this order
+and only when known; an unknown value is omitted, never invented.
+
+| Order | Label | Source | Unknown |
+|---|---|---|---|
+| 1 | `Title` | `job.Title` | Omitted |
+| 2 | `Company` | Company argument, else `job.CompanyName` | Omitted |
+| 3 | `Location` | `job.Location` | Omitted |
+| 4 | `Remote` | `job.RemotePolicy` | Omitted |
+| 5 | `Employment` | `job.EmploymentType` | Omitted |
+| 6 | `Match` | `match.Score` over 100 | Omitted when the match identifies no job |
+| 7 | `Skills` | `job.RequiredSkills` | Omitted |
+| 8 | `Experience` | `job.ExperienceMinYears`, `job.ExperienceMaxYears` | Omitted |
+| 9 | `Salary` | Disclosed salary components only | Omitted |
+| 10 | `Published` | `job.PublishedAt` | Omitted |
+| 11 | `Discovered` | `job.FirstObservedAt` and its age at `now` | Omitted when the observation time is zero |
+| 12 | `Why` | `match.Explanation` | Omitted |
+| 13 | `Gaps` | `match.MissingSkills` | Omitted |
+
+`publishedAt` carries verified provider publication only, so a nil pointer is the mark that the
+publication time is unknown. In practice only [Ashby `publishedAt`](https://developers.ashbyhq.com/docs/public-job-posting-api)
+supplies it; the [Greenhouse list](https://docs.greenhouse.io/job-board.html) and
+[Lever postings](https://github.com/lever/postings-api/blob/master/README.md) do not, and the
+provider update time is never shown as a publication time.
+
+Every job-derived string is escaped with `telegram.Escape` and length-limited: 160 runes per value,
+8 list items of 40 runes, 1200 runes of explanation. The explanation is trimmed first to keep the
+whole text at or below 4095 characters; only if the remaining lines still do not fit are trailing
+lines dropped. Trimming happens before escaping, so no entity is ever cut in half.
+
+## Delivery outcomes
+
+The `notify` step lists due outbox items, claims each one, renders from the stored job and match,
+and sends. The claim is the conditional in-flight mark; the outcome is written against the claimed
+version.
+
+| Send result | Store call | Notification status | Next attempt | Counter |
+|---|---|---|---|---|
+| Success | `Deliver` | `delivered` with `notifiedAt` | None, item deleted | `Sent` |
+| Retry-after or non-permanent error | `Retry` | `pending` | Backoff below | `Retried` |
+| Permanent error | `Fail` | `failed` with `notifiedAt` | None, item deleted | `Failed` |
+| Uncertain error | `MarkUncertain` | `uncertain` | None, held for review | `Uncertain` |
+| Job or match no longer stored | `Fail` | `failed` | None | `Failed` |
+
+A permanent failure is logged once with the notification ID, user ID, job ID and error, never with
+the message text, and appends no integration event. The intent stays on the match, so the job is
+never enqueued again. An uncertain send is never resent automatically.
+
+Backoff: `delay = min(max(base × 2^(attempts − 1), retry_after), cap)` with `base` 1 minute and
+`cap` 1 hour. The ladder is 1, 2, 4, 8, 16, 32, 60, 60 minutes. A `Retry-After` from
+[Telegram](https://core.telegram.org/bots/faq) raises the delay but cannot exceed the cap.
+
+## Pacing and budgets
+
+| Bound | Value | Behaviour |
+|---|---|---|
+| Per-tick messages | `telegram.max_messages_per_tick` | The step stops after that many sends |
+| Per-chat spacing | 1 second | An injected sleep waits out the remainder before the next send to the same chat |
+| Per-message budget | `discovery.source_budget` | The step stops when `run.Remaining()` is below it |
+| Operating mode | `CRITICAL` or `PAUSED` | No ordinary notification is sent; only the emergency notice from the control port goes out |
+
+The [Telegram guidance](https://core.telegram.org/bots/faq) is about one message per second per chat;
+excess returns 429, which the retry path handles. Each send counts in `run.Counters.Messages`, which
+the runtime commits against the `notifications` resource when that resource is configured.
+
+## Offset and replay
+
+The step reads the stored offset, calls `Poll` with it, handles each update in order and advances the
+stored offset to `update ID + 1` after each one. [An update is confirmed only when `getUpdates` is
+called with an offset higher than its `update_id`](https://core.telegram.org/bots/api), so a crash
+between handling and advancing replays the update. Every handler is idempotent: commands re-read
+state, transitions reuse the action ID, and feedback keeps one record per user and job.
+
+`getUpdates` returns at most 100 updates and keeps them for at most 24 hours. A poll error surfaces
+and the offset does not move. A reply that cannot be sent also leaves the offset untouched, so the
+command is answered again on the next tick.
+
+## Authorisation
+
+An update whose user ID is not in `telegram.allowed_user_ids` is skipped without any reply and
+without an acknowledgement; the offset still advances and the update is counted in
+`Result.Unauthorized`. An empty allowlist authorises nobody. The domain user for a command is
+resolved by matching the Telegram user ID against `discovery.user_ids`; when none matches, the
+commands that need a candidate answer `No candidate profile is linked to this Telegram user.`
+
+## Tick order
+
+| Position | Step | Control step | Runs while paused |
+|---|---|---|---|
+| 1 | `control` | Yes | Yes |
+| 2 | `telegram` | Yes | Yes |
+| 3 | `discovery` | No | No |
+| 4 | `notify` | No | No |
+| 5 | `heartbeat` | No | No |
+
+The `telegram` step is a control step so `/resume` works while the system is paused. The emergency
+notice is sent by the control port from the emergency pool, once per state change; when a token is
+configured it goes to the Telegram client, otherwise to the in-process notifier.
+
+## End-to-end check
+
+`make e2e` runs `scripts/e2e-compose.sh` with the `development` Compose profile and the mock. The
+script writes a configuration and a Compose override into a temporary directory, mounts the
+configuration at `/etc/jobradar-e2e`, and always runs `down -v` and removes the directory on exit,
+including on failure. It uses ports 18082 and 18083 so it cannot collide with `make smoke`.
+
+| Step | Check |
+|---|---|
+| 1 | `up -d --build --wait` reaches healthy |
+| 2 | Two ticks complete and the mock's sent list is empty, so the baseline of `greenhouse:orbit` stayed silent |
+| 3 | One new matching job is published with `PUT /_mock/jobs/greenhouse/orbit/3` |
+| 4 | Exactly one `sendMessage` appears in `/_mock/sent` within 420 s |
+| 5 | After `restart jobradar-dev` and five more ticks the count is still one |
+| 6 | `/pause` from user 1001 leaves `admin status` reporting `Paused:true` |
+| 7 | `/resume` from user 1001 leaves `admin status` reporting `Paused:false` |
+| 8 | `/help` from user 2002 produces no message to chat 2002 after three more ticks |
+| 9 | `/sources` from user 1001 reports `baseline: complete` for the seeded board |
+
+The step 4 timeout follows from the scheduler: the high tier base interval is 5 minutes with ±10%
+jitter, so the next sync of a seeded high-tier board lands at `5 min × 1.10 = 5.5 min = 330 s` at the
+latest. 420 s adds margin for the tick interval and the send. The whole run therefore takes about
+seven minutes. Steps 2 and 9 bracket the baseline: silence before the new job is published, and an
+explicit `baseline: complete` report afterwards, so no command reply pollutes the step 4 count.
+
+The fixture configures only the `scheduler_invocations` governor limit. The runtime reserves a
+worst-case cost of 1 for that resource and 0 for every other configured resource, and the governor
+latches a manual pause when a commit reports actual usage above the reservation. Adding a
+`jobs_processed`, `http_requests` or `notifications` limit to a configuration therefore pauses the
+system on the first tick that does any work.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No `telegram` or `notify` step in the tick report | The token variable is empty | Export the variable named by `telegram.token_env` |
+| Every update is ignored | `allowed_user_ids` is empty or does not contain the sender | Set the allowlist to the real Telegram user IDs |
+| Commands answer `No candidate profile is linked` | No `candidate` section, or `discovery.user_ids` does not include the seeded user | Set `candidate.user_id` and list it in `discovery.user_ids` |
+| A new board never notifies | Its first sync is a silent baseline | Wait for the baseline, then publish or change a job |
+| Nothing arrives for several minutes | The source is not due until its next attempt | `/sources` shows the next attempt; the high tier base is 5 minutes |
+| `429` in the logs | Per-chat pacing exceeded | The retry path honours `Retry-After`; lower `max_messages_per_tick` |
+| A notification is `uncertain` | The send outcome was ambiguous | Inspect the chat; uncertain items are never resent automatically |
+| `make e2e` fails at step 4 | The board was not seeded or the candidate does not match | Check the fixture configuration and `admin usage` before the teardown removes the stack |
+| Every tick reports `skipped_paused` with reason `reservation overrun for <resource>` | A governor limit was added for a resource whose worst-case reservation is 0 | Keep only `scheduler_invocations`, `ticks` and `heartbeats` as limits until the worst-case cost model reserves them |
+
+## Open assumptions
+
+Every row below is an Unverified assumption. Docker is not available in the authoring sandbox, so
+the Compose wrapper of `make e2e` was not executed. Every assertion the script makes was executed
+against the built binary and the mock server on the host instead, with the script's own fixture
+configuration: the silent baseline, one notification 299 s after publishing a new job, no resend
+after a process restart, `/pause`, `/resume`, no reply to an unauthorized user, the
+`baseline: complete` report, and the Save, repeated Save, malformed and unauthorized callbacks.
+`make gate` passes.
+
+| Assumption | Consequence if it does not hold |
+|---|---|
+| The per-tick message cap of 10, the list limit of 5, the scan bound of 200, the argument limit of 128 runes, the 1 minute backoff base and the 1 hour cap are workable policy values | They need measurement against a real workload; the message budget and retry delay are already listed as unvalidated in the algorithm design |
+| The per-message budget may reuse `discovery.source_budget` | A slow send could consume the slice intended for a fetch; give the notify step its own budget if measurements disagree |
+| Compose merges the override environment and appends the extra volume, and the container user can read the mounted temporary directory | `make e2e` fails at start-up; mount the configuration through `configs/` instead |
+| The mock's `PUT /_mock/jobs/...` fixture title `Junior Engineer` normalises to the `junior` seniority level | The seeded candidate with `accepted_seniority_levels: ["junior"]` scores `25 + 0.5 × 75 = 62.5`, rounded to 63; a different level would fall below the threshold of 60 and no notification would be enqueued |
+| `grep`, `sed`, `wc` and `curl` on the host behave as GNU/POSIX utilities | The parsing steps of `make e2e` fail |
+| Host ports 18082 and 18083 are free during `make e2e` | The stack cannot publish its ports |
+| Trimming the explanation before any other line preserves the useful part of a notification | Very long skill lists or titles could still push trailing lines out; measure with real board text |

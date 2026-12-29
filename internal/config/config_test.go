@@ -84,3 +84,83 @@ func TestPrecedence(t *testing.T) {
 		t.Fatal(c, err)
 	}
 }
+
+func TestTelegramTokenComesOnlyFromTheEnvironment(t *testing.T) {
+	t.Setenv("JOBRADAR_CONFIG", file(t.Context(), t, `{"telegram":{"token_env":"MY_TOKEN","chat_id":-100123,"max_messages_per_tick":4,"allowed_user_ids":[42]}}`))
+	t.Setenv("MY_TOKEN", "env-token")
+	c, err := Load(t.Context(), "")
+	if err != nil || c.Telegram.Token != "env-token" || c.Telegram.ChatID != -100123 || c.Telegram.MaxMessagesPerTick != 4 {
+		t.Fatal(c, err)
+	}
+	t.Setenv("MY_TOKEN", "")
+	if c, err = Load(t.Context(), ""); err != nil || c.Telegram.Token != "" {
+		t.Fatal(c, err)
+	}
+}
+
+func TestTelegramMessageCap(t *testing.T) {
+	t.Setenv("JOBRADAR_CONFIG", "")
+	for _, tc := range []struct {
+		name, data string
+		ok         bool
+	}{
+		{"default", `{}`, true},
+		{"explicit", `{"telegram":{"max_messages_per_tick":1}}`, true},
+		{"zero", `{"telegram":{"max_messages_per_tick":0}}`, false},
+		{"negative", `{"telegram":{"max_messages_per_tick":-1}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Load(t.Context(), file(t.Context(), t, tc.data))
+			if (err == nil) != tc.ok {
+				t.Fatal(c, err)
+			}
+			if tc.ok && c.Telegram.MaxMessagesPerTick <= 0 {
+				t.Fatal(c)
+			}
+		})
+	}
+}
+
+func TestCandidateValidation(t *testing.T) {
+	t.Setenv("JOBRADAR_CONFIG", "")
+	for _, tc := range []struct {
+		name, data string
+		ok         bool
+	}{
+		{"absent", `{}`, true},
+		{"identity", `{"candidate":{"user_id":"u1","telegram_user_id":"42"}}`, true},
+		{"no telegram identity", `{"candidate":{"user_id":"u1"}}`, false},
+		{"no user", `{"candidate":{"telegram_user_id":"42"}}`, false},
+		{"non numeric telegram identity", `{"candidate":{"user_id":"u1","telegram_user_id":"abc"}}`, false},
+		{"bad seniority", `{"candidate":{"user_id":"u1","telegram_user_id":"42","seniority":"wizard"}}`, false},
+		{"bad remote policy", `{"candidate":{"user_id":"u1","telegram_user_id":"42","remote_policies":["teleport"]}}`, false},
+		{"negative experience", `{"candidate":{"user_id":"u1","telegram_user_id":"42","experience_years":-1}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Load(t.Context(), file(t.Context(), t, tc.data))
+			if (err == nil) != tc.ok {
+				t.Fatal(c, err)
+			}
+		})
+	}
+}
+
+func TestCandidateConversion(t *testing.T) {
+	t.Setenv("JOBRADAR_CONFIG", file(t.Context(), t, `{"discovery":{"notify_threshold":70},"candidate":{"user_id":"u1","telegram_user_id":"42","chat_id":"42","enabled":true,"threshold":70,"accepted_seniority_levels":["junior"],"skills":["Go"],"locations":["paris"],"remote_policies":["remote"],"experience_years":1.5,"seniority":"junior"}}`))
+	c, err := Load(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := c.CandidateUser()
+	if user.UserID != "u1" || user.TelegramUserID != "42" || user.ChatID == nil || *user.ChatID != "42" || !user.Enabled {
+		t.Fatalf("user = %+v", user)
+	}
+	profile := c.CandidateProfile()
+	if profile.Skills == nil || len(*profile.Skills) != 1 || profile.ExperienceYears == nil || *profile.ExperienceYears != 1.5 || profile.Seniority == nil || *profile.Seniority != "junior" || profile.Categories != nil {
+		t.Fatalf("profile = %+v", profile)
+	}
+	prefs := c.CandidatePreferences()
+	if prefs.Threshold != 70 || !prefs.AlertsEnabled || prefs.Locations == nil || (*prefs.Locations)[0] != "paris" || prefs.EmploymentTypes != nil {
+		t.Fatalf("preferences = %+v", prefs)
+	}
+}

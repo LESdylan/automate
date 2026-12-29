@@ -774,8 +774,8 @@ func TestDeadlineDuringSyncKeepsCache(t *testing.T) {
 		}
 		return nil
 	}
-	if err := runStep(t, f); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected deadline, got %v", err)
+	if err := runStep(t, f); err != nil {
+		t.Fatalf("store timeout ended the step: %v", err)
 	}
 	after := storedSource(t, f.store, src.SourceID)
 	if after.Cache.SnapshotHash == nil || *after.Cache.SnapshotHash != *first.Cache.SnapshotHash {
@@ -786,6 +786,12 @@ func TestDeadlineDuringSyncKeepsCache(t *testing.T) {
 	}
 	if !after.SyncPending {
 		t.Fatal("partial run did not leave the sync pending")
+	}
+	if after.FailureCount != 1 || after.State != sources.Backoff {
+		t.Fatalf("store timeout not recorded as a source failure: %+v", after)
+	}
+	if got := sourceFailureKind(t, f.store, src.SourceID); got != "storage" {
+		t.Fatalf("failure kind: %q", got)
 	}
 }
 

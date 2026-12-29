@@ -30,6 +30,8 @@ const pageSize = 100
 
 const failureMargin = time.Second
 
+const defaultFetchBudget = 5 * time.Second
+
 var errSkipJob = errors.New("job delta conflicted twice")
 var errPersistSource = errors.New("persist source")
 
@@ -43,6 +45,11 @@ type fetchError struct{ cause error }
 func (e fetchError) Error() string { return e.cause.Error() }
 func (e fetchError) Unwrap() error { return e.cause }
 
+type unreportedError struct{ cause error }
+
+func (e unreportedError) Error() string { return e.cause.Error() }
+func (e unreportedError) Unwrap() error { return e.cause }
+
 func endsStep(err error) bool {
 	if errors.Is(err, errPersistSource) {
 		return true
@@ -50,6 +57,14 @@ func endsStep(err error) bool {
 	var fetch fetchError
 	if errors.As(err, &fetch) {
 		return false
+	}
+	var unreported unreportedError
+	if errors.As(err, &unreported) {
+		return false
+	}
+	var store storageError
+	if errors.As(err, &store) {
+		return errors.Is(err, context.Canceled)
 	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
@@ -76,6 +91,7 @@ type Config struct {
 	NotifyThreshold int
 	UserIDs         []string
 	SourceBudget    time.Duration
+	FetchBudget     time.Duration
 	MaxSources      int
 }
 
@@ -92,6 +108,9 @@ type Step struct {
 }
 
 func New(deps Deps, cfg Config) *Step {
+	if cfg.FetchBudget == 0 {
+		cfg.FetchBudget = defaultFetchBudget
+	}
 	deps.Providers = maps.Clone(deps.Providers)
 	cfg.UserIDs = slices.Clone(cfg.UserIDs)
 	cfg.Policy.Base = maps.Clone(cfg.Policy.Base)
@@ -117,31 +136,29 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 	}
 	now := s.deps.Clock.Now()
 	selected := scheduling.Select(s.cfg.Policy, all, mode, now, scheduling.Budget{MaxFetches: s.cfg.MaxSources})
-	var failures error
 	for _, src := range selected {
 		if err := ctx.Err(); err != nil {
-			return errors.Join(failures, err)
+			return err
 		}
 		if run.Remaining() < s.cfg.SourceBudget {
 			break
 		}
 		if err := s.process(ctx, run, src, mode); err != nil {
 			if ctx.Err() != nil {
-				return errors.Join(failures, ctx.Err())
+				return ctx.Err()
 			}
 			if endsStep(err) {
-				return errors.Join(failures, err)
+				return err
 			}
 			if failErr := s.fail(ctx, src, mode, s.deps.Clock.Now(), err); failErr != nil {
 				if endsStep(failErr) {
-					return errors.Join(failures, failErr)
+					return failErr
 				}
 				s.unreported.Add(1)
-				failures = errors.Join(failures, failErr)
 			}
 		}
 	}
-	return failures
+	return nil
 }
 
 func (s *Step) process(ctx context.Context, run *tick.Run, src sources.Source, mode scheduling.Mode) error {
@@ -177,7 +194,7 @@ func (s *Step) process(ctx context.Context, run *tick.Run, src sources.Source, m
 }
 
 func (s *Step) fetchContext(ctx context.Context, run *tick.Run) (context.Context, context.CancelFunc) {
-	budget := s.cfg.SourceBudget
+	budget := s.cfg.FetchBudget
 	if remaining := run.Remaining(); remaining > 0 {
 		available := remaining - failureMargin
 		if available <= 0 {
@@ -197,6 +214,7 @@ type syncState struct {
 	src             sources.Source
 	members         map[string]sources.Membership
 	present         map[string]bool
+	skippedMembers  map[string]bool
 	loadedPending   bool
 	started         bool
 	users           []matchContext
@@ -207,9 +225,10 @@ type syncState struct {
 	notifyWorthy    int
 }
 
-func (st *syncState) skipConflict() {
+func (st *syncState) skipConflict(externalID string) {
 	st.skipped++
 	st.conflictSkipped = true
+	st.skippedMembers[externalID] = true
 }
 
 func (st *syncState) loadUsers(ctx context.Context, s *Step) ([]matchContext, error) {
@@ -230,10 +249,11 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 		return err
 	}
 	st := &syncState{
-		src:           src,
-		members:       make(map[string]sources.Membership, len(members)),
-		present:       make(map[string]bool, len(postings)),
-		loadedPending: src.SyncPending,
+		src:            src,
+		members:        make(map[string]sources.Membership, len(members)),
+		present:        make(map[string]bool, len(postings)),
+		skippedMembers: make(map[string]bool),
+		loadedPending:  src.SyncPending,
 	}
 	for _, m := range members {
 		st.members[m.ExternalID] = m
@@ -253,6 +273,7 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 				return err
 			}
 			st.conflictSkipped = true
+			st.skippedMembers[m.ExternalID] = true
 		}
 	}
 	for _, posting := range postings {
@@ -268,6 +289,7 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 						return err
 					}
 					st.conflictSkipped = true
+					st.skippedMembers[posting.ExternalID] = true
 				}
 			}
 			continue
@@ -331,7 +353,7 @@ func (s *Step) applyPosting(ctx context.Context, st *syncState, job jobs.Job, no
 		}
 		if err := s.resume(ctx, st, member, now); err != nil {
 			if errors.Is(err, errSkipJob) {
-				st.skipConflict()
+				st.skipConflict(job.ExternalID)
 				return nil
 			}
 			return err
@@ -341,7 +363,7 @@ func (s *Step) applyPosting(ctx context.Context, st *syncState, job jobs.Job, no
 	kind, stored, err := s.applyJob(ctx, st, job, now)
 	if err != nil {
 		if errors.Is(err, errSkipJob) {
-			st.skipConflict()
+			st.skipConflict(job.ExternalID)
 			return nil
 		}
 		return err
@@ -357,7 +379,7 @@ func (s *Step) applyPosting(ctx context.Context, st *syncState, job jobs.Job, no
 	}
 	if err := s.decide(ctx, st, stored, member, member.Silent, event, now); err != nil {
 		if errors.Is(err, errSkipJob) {
-			st.skipConflict()
+			st.skipConflict(job.ExternalID)
 			return nil
 		}
 		return err
@@ -376,6 +398,7 @@ func (s *Step) reactivateUnchanged(ctx context.Context, st *syncState, member so
 func (s *Step) resume(ctx context.Context, st *syncState, member sources.Membership, now time.Time) error {
 	job, err := s.deps.Jobs.GetJob(ctx, member.JobID)
 	if errors.Is(err, app.ErrNotFound) {
+		st.skippedMembers[member.ExternalID] = true
 		return s.clearPending(ctx, st, member)
 	}
 	if err != nil {
@@ -796,7 +819,7 @@ func (s *Step) enqueue(ctx context.Context, u matchContext, job jobs.Job, match 
 func (s *Step) closeAbsent(ctx context.Context, st *syncState, members []sources.Membership, now time.Time) error {
 	for _, original := range members {
 		m := st.members[original.ExternalID]
-		if st.present[m.ExternalID] || m.State != "active" {
+		if st.present[m.ExternalID] || st.skippedMembers[m.ExternalID] || m.State != "active" {
 			continue
 		}
 		if err := s.beginSync(ctx, st); err != nil {
@@ -886,10 +909,13 @@ func (s *Step) fail(ctx context.Context, src sources.Source, mode scheduling.Mod
 		"kind":      kind,
 	})
 	if err != nil {
-		return fmt.Errorf("encode source failure: %w", err)
+		return unreportedError{cause: fmt.Errorf("encode source failure: %w", err)}
 	}
 	key := "source.failed/" + src.SourceID + "/" + now.UTC().Format("20060102150405.000000000")
-	return s.appendEvent(ctx, events.SourceFailed, key, src.SourceID, now, payload)
+	if err := s.appendEvent(ctx, events.SourceFailed, key, src.SourceID, now, payload); err != nil {
+		return unreportedError{cause: err}
+	}
+	return nil
 }
 
 func (s *Step) schedule(src sources.Source, mode scheduling.Mode, now time.Time) sources.Source {

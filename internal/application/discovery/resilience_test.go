@@ -3,6 +3,7 @@ package discovery_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -26,12 +27,59 @@ func (p *timeoutProvider) Fetch(_ context.Context, _ sources.Source, cache sourc
 	return nil, cache, false, app.FetchStats{}, &fetcherr.Error{Provider: "greenhouse", Kind: httpfetch.Canceled, Err: context.DeadlineExceeded}
 }
 
-type hangingProvider struct{ calls int }
+type delayedProvider struct {
+	delay    time.Duration
+	postings []jobs.Posting
+	calls    int
+	granted  time.Duration
+}
 
-func (p *hangingProvider) Fetch(ctx context.Context, _ sources.Source, cache sources.CacheState) ([]jobs.Posting, sources.CacheState, bool, app.FetchStats, error) {
+func (p *delayedProvider) Fetch(ctx context.Context, _ sources.Source, cache sources.CacheState) ([]jobs.Posting, sources.CacheState, bool, app.FetchStats, error) {
 	p.calls++
+	deadline, ok := ctx.Deadline()
+	if ok {
+		p.granted = time.Until(deadline)
+	}
+	if ok && p.granted >= p.delay {
+		return p.postings, sources.CacheState{SnapshotHash: ptr("snapshot")}, false, app.FetchStats{}, nil
+	}
 	<-ctx.Done()
 	return nil, cache, false, app.FetchStats{}, &fetcherr.Error{Provider: "greenhouse", Kind: httpfetch.Canceled, Err: ctx.Err()}
+}
+
+type probeStep struct{ ran bool }
+
+func (p *probeStep) Name() string { return "probe" }
+
+func (p *probeStep) Control() bool { return false }
+
+func (p *probeStep) Run(context.Context, *tick.Run) error {
+	p.ran = true
+	return nil
+}
+
+func runTick(t *testing.T, f fixture, deadline time.Duration, steps ...tick.Step) tick.Report {
+	t.Helper()
+	clock := memory.FixedClock{Time: f.now}
+	ledger := memstore.New()
+	governor, err := rg.New(ledger, clock.Now, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "day", Limit: 100}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := tick.Config{
+		Deadline:    deadline,
+		LeaseName:   "tick",
+		LeaseTTL:    time.Minute,
+		WorstCase:   rg.ResourceCost{"requests": 10},
+		ControlCost: rg.ResourceCost{"requests": 1},
+		Measure:     func(time.Duration, tick.Counters) rg.ResourceCost { return rg.ResourceCost{"requests": 1} },
+	}
+	deps := tick.Deps{Governor: governor, State: f.store, Reservations: ledger}
+	report, err := tick.New(cfg, deps, steps...).Execute(t.Context(), "slot", f.now)
+	if err != nil {
+		t.Fatalf("tick ended with %v (%s)", err, report.Outcome)
+	}
+	return report
 }
 
 type eventFailStore struct {
@@ -210,52 +258,83 @@ func TestProviderTimeoutFailsSourceAndContinues(t *testing.T) {
 	}
 }
 
-func TestSourceBudgetCutsHangingFetch(t *testing.T) {
+func TestFetchBudgetBoundsTheWholeFetch(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		deadline time.Duration
+		name        string
+		delay       time.Duration
+		fetchBudget time.Duration
+		wantBudget  time.Duration
+		wantSynced  bool
 	}{
-		{"margin reserved", 2 * time.Second},
-		{"margin larger than the run", 500 * time.Millisecond},
+		{"slow board inside the fetch budget", 3 * time.Second, 0, 5 * time.Second, true},
+		{"hanging board cut at the fetch budget", time.Hour, 20 * time.Millisecond, 20 * time.Millisecond, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			slow := &hangingProvider{}
-			ok := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", "https://jobs.example/1")}}
+			slow := &delayedProvider{delay: tc.delay, postings: []jobs.Posting{notifyPosting("1", "https://jobs.example/1")}}
+			ok := &fakeProvider{postings: []jobs.Posting{notifyPosting("2", "https://jobs.example/2")}}
 			f := newFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: slow, sources.Lever: ok}, notifyProfile(), notifyPrefs())
 			bad := seedSource(t, f.store, sources.Greenhouse, "a", true)
 			good := seedSource(t, f.store, sources.Lever, "b", true)
-			f.cfg.SourceBudget = 20 * time.Millisecond
-			clock := memory.FixedClock{Time: f.now}
-			ledger := memstore.New()
-			governor, err := rg.New(ledger, clock.Now, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "day", Limit: 100}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg := tick.Config{
-				Deadline:    tc.deadline,
-				LeaseName:   "tick",
-				LeaseTTL:    time.Minute,
-				WorstCase:   rg.ResourceCost{"requests": 10},
-				ControlCost: rg.ResourceCost{"requests": 1},
-				Measure:     func(time.Duration, tick.Counters) rg.ResourceCost { return rg.ResourceCost{"requests": 1} },
-			}
-			deps := tick.Deps{Governor: governor, State: f.store, Reservations: ledger}
-			report, err := tick.New(cfg, deps, discovery.New(f.deps, f.cfg)).Execute(t.Context(), "slot", f.now)
-			if err != nil {
-				t.Fatalf("hanging fetch ended the tick: %v (%s)", err, report.Outcome)
-			}
+			f.cfg.SourceBudget = 2 * time.Second
+			f.cfg.FetchBudget = tc.fetchBudget
+			runTick(t, f, 12*time.Second, discovery.New(f.deps, f.cfg))
 			if slow.calls != 1 {
-				t.Fatalf("hanging source fetched %d times", slow.calls)
+				t.Fatalf("slow source fetched %d times", slow.calls)
 			}
-			failed := storedSource(t, f.store, bad.SourceID)
-			if failed.FailureCount != 1 || failed.State != sources.Backoff {
-				t.Fatalf("hanging source not backed off: %+v", failed)
-			}
-			if failed.NextScheduledAt == nil || !failed.NextScheduledAt.After(f.now) {
-				t.Fatalf("hanging source not rescheduled: %+v", failed)
+			if slow.granted > tc.wantBudget || slow.granted < tc.wantBudget-100*time.Millisecond {
+				t.Fatalf("fetch budget %s, want %s", slow.granted, tc.wantBudget)
 			}
 			if len(memberJobIDs(t, f.store, good.SourceID)) != 1 {
-				t.Fatal("next source starved by the hanging board")
+				t.Fatal("next source starved by the slow board")
+			}
+			stored := storedSource(t, f.store, bad.SourceID)
+			if tc.wantSynced {
+				if stored.FailureCount != 0 || stored.State != sources.Active {
+					t.Fatalf("healthy board backed off: %+v", stored)
+				}
+				if len(memberJobIDs(t, f.store, bad.SourceID)) != 1 {
+					t.Fatal("slow board not synced")
+				}
+				if got := eventCount(t, f.store, events.SourceFailed); got != 0 {
+					t.Fatalf("source.failed events: %d", got)
+				}
+				return
+			}
+			if stored.FailureCount != 1 || stored.State != sources.Backoff {
+				t.Fatalf("hanging source not backed off: %+v", stored)
+			}
+			if stored.NextScheduledAt == nil || !stored.NextScheduledAt.After(f.now) {
+				t.Fatalf("hanging source not rescheduled: %+v", stored)
+			}
+			if got := sourceFailureKind(t, f.store, bad.SourceID); got != string(httpfetch.Canceled) {
+				t.Fatalf("failure kind: %q", got)
+			}
+		})
+	}
+}
+
+func TestRunRemainingCapsFetchBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		deadline time.Duration
+		want     time.Duration
+	}{
+		{"margin reserved", 2 * time.Second, time.Second},
+		{"margin larger than the run", 500 * time.Millisecond, 500 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slow := &delayedProvider{delay: 100 * time.Millisecond, postings: []jobs.Posting{notifyPosting("1", "https://jobs.example/1")}}
+			f := newFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: slow}, notifyProfile(), notifyPrefs())
+			src := seedSource(t, f.store, sources.Greenhouse, "a", true)
+			runTick(t, f, tc.deadline, discovery.New(f.deps, f.cfg))
+			if slow.granted > tc.want || slow.granted < tc.want-250*time.Millisecond {
+				t.Fatalf("fetch budget %s, want at most %s", slow.granted, tc.want)
+			}
+			if storedSource(t, f.store, src.SourceID).FailureCount != 0 {
+				t.Fatal("board cut by the run remaining")
+			}
+			if len(memberJobIDs(t, f.store, src.SourceID)) != 1 {
+				t.Fatal("board not synced")
 			}
 		})
 	}
@@ -416,19 +495,19 @@ func TestAbsentPendingMemberSkipDoesNotFailSource(t *testing.T) {
 	}
 }
 
-func TestUnreportedSourceFailureEndsStepAfterAllSources(t *testing.T) {
+func TestUnreportedSourceFailureDoesNotEndTheStep(t *testing.T) {
 	first := &fakeProvider{err: &fetcherr.Error{Provider: "greenhouse", Kind: httpfetch.Transient, Err: errors.New("boom")}}
 	second := &fakeProvider{err: &fetcherr.Error{Provider: "lever", Kind: httpfetch.Transient, Err: errors.New("boom")}}
 	log := newCallLog()
 	f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: first, sources.Lever: second}, log)
 	a := seedSource(t, f.store, sources.Greenhouse, "a", true)
 	b := seedSource(t, f.store, sources.Lever, "b", true)
-	down := errors.New("event store down")
-	f.deps.Events = &eventFailStore{guardedStore: f.deps.Events.(*guardedStore), kind: events.SourceFailed, err: down}
+	f.deps.Events = &eventFailStore{guardedStore: f.deps.Events.(*guardedStore), kind: events.SourceFailed, err: errors.New("event store down")}
 	step := discovery.New(f.deps, f.cfg)
-	err := step.Run(t.Context(), &tick.Run{Mode: rg.Normal})
-	if !errors.Is(err, down) {
-		t.Fatalf("dropped source.failed not returned: %v", err)
+	probe := &probeStep{}
+	runTick(t, f, 12*time.Second, step, probe)
+	if !probe.ran {
+		t.Fatal("dropped source.failed stopped the steps after discovery")
 	}
 	if got := step.Result().UnreportedFailures; got != 2 {
 		t.Fatalf("unreported failures: %d", got)
@@ -438,5 +517,89 @@ func TestUnreportedSourceFailureEndsStepAfterAllSources(t *testing.T) {
 		if s.FailureCount != 1 || s.State != sources.Backoff {
 			t.Fatalf("source %s not backed off: %+v", id, s)
 		}
+	}
+}
+
+func TestSkippedAbsentMemberIsNotClosedInTheSameRun(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		method string
+		err    error
+	}{
+		{"conflict", "Enqueue", app.ErrConflict},
+		{"job not found", "GetJob", app.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", "https://jobs.example/1")}}
+			log := newCallLog()
+			f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: provider}, log)
+			src := seedSource(t, f.store, sources.Greenhouse, "a", true)
+			jobID := jobs.NewID(src.SourceID, "1")
+			log.hook = func(method string, _ int) error {
+				if method == "GetMatchByJob" {
+					return errInterrupted
+				}
+				return nil
+			}
+			if err := runStep(t, f); !errors.Is(err, errInterrupted) {
+				t.Fatalf("expected interruption, got %v", err)
+			}
+			provider.postings = nil
+			redue(t, f.store, src.SourceID, f.now)
+			log.hook = func(method string, _ int) error {
+				if method == tc.method {
+					return tc.err
+				}
+				return nil
+			}
+			if err := runStep(t, f); err != nil {
+				t.Fatalf("skipped absent member ended the step: %v", err)
+			}
+			if member := membership(t, f.store, src.SourceID, "1"); member.State != "active" {
+				t.Fatalf("skipped member closed in the same run: %+v", member)
+			}
+			if job, err := f.store.GetJob(t.Context(), jobID); err != nil || job.Status != jobs.Active {
+				t.Fatalf("skipped member's job expired: %+v %v", job, err)
+			}
+			if got := eventCount(t, f.store, events.JobExpired); got != 0 {
+				t.Fatalf("expired events: %d", got)
+			}
+			log.hook = nil
+			redue(t, f.store, src.SourceID, f.now)
+			if err := runStep(t, f); err != nil {
+				t.Fatal(err)
+			}
+			if member := membership(t, f.store, src.SourceID, "1"); member.State != "expired" {
+				t.Fatalf("member not closed on the next run: %+v", member)
+			}
+		})
+	}
+}
+
+func TestStoreTimeoutIsSourceFailure(t *testing.T) {
+	badProvider := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", "https://jobs.example/1")}}
+	goodProvider := &fakeProvider{postings: []jobs.Posting{notifyPosting("2", "https://jobs.example/2")}}
+	log := newCallLog()
+	f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: badProvider, sources.Lever: goodProvider}, log)
+	bad := seedSource(t, f.store, sources.Greenhouse, "a", true)
+	good := seedSource(t, f.store, sources.Lever, "b", true)
+	log.hook = func(method string, _ int) error {
+		if method == "ListMemberships("+bad.SourceID+")" {
+			return fmt.Errorf("store timeout: %w", context.DeadlineExceeded)
+		}
+		return nil
+	}
+	if err := runStep(t, f); err != nil {
+		t.Fatalf("store timeout ended the step: %v", err)
+	}
+	failed := storedSource(t, f.store, bad.SourceID)
+	if failed.FailureCount != 1 || failed.State != sources.Backoff {
+		t.Fatalf("store timeout not recorded as a source failure: %+v", failed)
+	}
+	if got := sourceFailureKind(t, f.store, bad.SourceID); got != "storage" {
+		t.Fatalf("failure kind: %q", got)
+	}
+	if len(memberJobIDs(t, f.store, good.SourceID)) != 1 {
+		t.Fatal("later source not processed")
 	}
 }

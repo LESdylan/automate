@@ -23,6 +23,7 @@ type Policy struct {
 	Limits                                                                      []Limit
 	RequireSnapshot                                                             bool
 	SnapshotSoftAge, SnapshotHardAge, ProviderLag, RecoveryHold, ReservationTTL time.Duration
+	MaxClockAdvance                                                             time.Duration
 }
 
 func (p Policy) normalized() Policy {
@@ -56,7 +57,7 @@ func (p Policy) normalized() Policy {
 
 func (p Policy) Validate() error {
 	p = p.normalized()
-	if len(p.Limits) == 0 || p.ProviderLag < 0 || p.SnapshotSoftAge < 0 || p.SnapshotHardAge < p.SnapshotSoftAge || p.RecoveryHold < 0 || p.ReservationTTL < 0 {
+	if len(p.Limits) == 0 || p.ProviderLag < 0 || p.SnapshotSoftAge < 0 || p.SnapshotHardAge < p.SnapshotSoftAge || p.RecoveryHold < 0 || p.ReservationTTL < 0 || p.MaxClockAdvance < 0 {
 		return fmt.Errorf("%w: limits or durations", ErrInvalid)
 	}
 	seen := make(map[string]bool)

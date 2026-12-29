@@ -102,6 +102,7 @@ func (s *State) updateMode(now time.Time, hold time.Duration, target OperatingMo
 	} else if s.MarginSince.IsZero() || now.Before(s.MarginSince) {
 		s.MarginSince = now
 	} else if now.Sub(s.MarginSince) >= hold {
+		s.LastRecovery = Recovery{At: now, From: s.Mode}
 		s.Mode = []OperatingMode{Normal, Optimized, Restricted, Critical, Paused}[rank(s.Mode)-1]
 		s.Reason = "recovering"
 		s.MarginSince = now

@@ -78,16 +78,24 @@ type PauseState struct {
 	ChangedAt      time.Time
 }
 
+type Recovery struct {
+	At   time.Time
+	From OperatingMode
+}
+
 type State struct {
-	resetClock    bool
-	OpenedPeriods map[string]bool
-	LastActedAt   time.Time
-	Version       int64
-	Mode          OperatingMode
-	Reason        string
-	MarginSince   time.Time
-	Pause         PauseState
-	Snapshot      UsageSnapshot
+	resetClock      bool
+	skipMaintenance bool
+	LastRecovery    Recovery
+	LatestLedgerDay time.Time
+	OpenedPeriods   map[string]bool
+	LastActedAt     time.Time
+	Version         int64
+	Mode            OperatingMode
+	Reason          string
+	MarginSince     time.Time
+	Pause           PauseState
+	Snapshot        UsageSnapshot
 }
 
 type Counters struct {

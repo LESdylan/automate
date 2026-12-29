@@ -40,6 +40,7 @@ func (g *Governor) stale(ctx context.Context, version int64, err error) bool {
 
 func (g *Governor) failClosed(ctx context.Context, now time.Time, s State, cause error) error {
 	if s.Mode != Paused || !s.MarginSince.IsZero() {
+		s.advance(now)
 		s.updateMode(now, g.policy.RecoveryHold, Paused, ErrUnreliable.Error())
 		if err := g.store.SaveState(ctx, s); err != nil {
 			return unreliable(errors.Join(cause, err))
@@ -48,33 +49,49 @@ func (g *Governor) failClosed(ctx context.Context, now time.Time, s State, cause
 	return unreliable(cause)
 }
 
-func (s State) checkClock(now time.Time) error {
-	if s.LastActedAt.Sub(now) > time.Minute {
+func (g *Governor) checkClock(s State, now time.Time, allowRollback bool) error {
+	if s.LastActedAt.IsZero() {
+		return nil
+	}
+	if bound := g.policy.MaxClockAdvance; bound > 0 && now.After(s.LastActedAt.Add(bound)) {
+		return fmt.Errorf("%w: clock advanced beyond policy", ErrUnreliable)
+	}
+	if !allowRollback && s.LastActedAt.Sub(now) > time.Minute {
 		return fmt.Errorf("%w: clock moved backwards", ErrUnreliable)
 	}
 	return nil
 }
 
 func (s *State) advance(now time.Time) {
-	if now.After(s.LastActedAt) {
-		s.LastActedAt = now
+	if now.Before(s.LastActedAt) {
+		s.skipMaintenance = true
+		return
 	}
+	s.LastActedAt = now
 }
 
 func (g *Governor) read(ctx context.Context, at time.Time, snapshot *UsageSnapshot) (reading, error) {
-	for {
+	var firstVersion int64
+	for attempt := 0; ; attempt++ {
 		s, err := g.load(ctx)
 		if err != nil {
 			return reading{}, err
 		}
-		if err := s.checkClock(at); err != nil {
+		if attempt == 0 {
+			firstVersion = s.Version
+		}
+		s.skipMaintenance = s.Version != firstVersion
+		if err := g.checkClock(s, at, false); err != nil {
 			return reading{}, err
 		}
-		now := at
-		if s.LastActedAt.After(now) {
-			now = s.LastActedAt
+		if snapshot != nil {
+			if err := g.validateSnapshot(*snapshot, at); err != nil {
+				return reading{}, err
+			}
 		}
-		if err := g.settleExpired(ctx, now); err != nil {
+		s.advance(at)
+		now := s.LastActedAt
+		if err := g.settleExpired(ctx, now, firstVersion); err != nil {
 			return reading{}, g.failClosed(ctx, now, s, err)
 		}
 		sample := s.Snapshot
@@ -92,15 +109,15 @@ func (g *Governor) read(ctx context.Context, at time.Time, snapshot *UsageSnapsh
 		if current.Version != s.Version {
 			continue
 		}
+		current.skipMaintenance = s.skipMaintenance
 		if snapshot != nil {
-			if s.Snapshot.SampledAt.After(snapshot.SampledAt) {
+			if !s.Snapshot.SampledAt.After(now) && s.Snapshot.SampledAt.After(snapshot.SampledAt) {
 				return reading{}, fmt.Errorf("%w: older snapshot", ErrConflict)
 			}
 			if snapshot.Period == s.Snapshot.Period && !snapshot.covers(s.Snapshot) {
 				return reading{}, fmt.Errorf("%w: partial snapshot", ErrInvalid)
 			}
 			s.Snapshot = *snapshot
-			s.advance(now)
 		}
 		usage, err := g.measure(now, &s, ledger)
 		if err != nil {
@@ -118,8 +135,8 @@ func (g *Governor) read(ctx context.Context, at time.Time, snapshot *UsageSnapsh
 				return reading{}, unreliable(err)
 			}
 			s.Version++
+			s.skipMaintenance = true
 		}
-		s.advance(now)
 		return reading{state: s, ledger: ledger, usage: usage}, nil
 	}
 }
@@ -138,11 +155,7 @@ func (g *Governor) GetOperatingMode(ctx context.Context) (OperatingMode, error) 
 }
 
 func (g *Governor) Reconcile(ctx context.Context, snapshot UsageSnapshot) error {
-	now := g.clock().UTC()
-	if err := g.validateSnapshot(snapshot, now); err != nil {
-		return err
-	}
-	_, err := g.read(ctx, now, &snapshot)
+	_, err := g.read(ctx, g.clock().UTC(), &snapshot)
 	return err
 }
 
@@ -151,19 +164,29 @@ func (g *Governor) PauseState(ctx context.Context) (PauseState, error) {
 	if err != nil {
 		return PauseState{Paused: true, Reason: err.Error()}, err
 	}
-	if err := s.checkClock(g.clock().UTC()); err != nil {
+	if err := g.checkClock(s, g.clock().UTC(), false); err != nil {
 		return PauseState{Paused: true, Reason: err.Error()}, err
 	}
 	return s.Pause, nil
 }
 
 func (g *Governor) ResetClock(ctx context.Context, now time.Time, actor, reason string) error {
-	if strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "" {
-		return fmt.Errorf("%w: missing reset actor or reason", ErrInvalid)
+	if now.IsZero() || strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "" {
+		return fmt.Errorf("%w: missing reset time, actor or reason", ErrInvalid)
 	}
 	s, err := g.load(ctx)
 	if err != nil {
 		return err
+	}
+	if s.LastRecovery.At.After(now) {
+		if rank(s.LastRecovery.From) > rank(s.Mode) {
+			s.Mode, s.Reason = s.LastRecovery.From, "clock reset"
+			s.MarginSince = time.Time{}
+		}
+		s.LastRecovery = Recovery{}
+	}
+	if s.MarginSince.After(now) {
+		s.MarginSince = time.Time{}
 	}
 	s.LastActedAt = now.UTC()
 	s.resetClock = true
@@ -183,10 +206,14 @@ func (g *Governor) Pause(ctx context.Context, reason, actor string) error {
 		if err != nil {
 			return err
 		}
-		if s.Pause.Manual {
-			return s.checkClock(g.clock().UTC())
+		now := g.clock().UTC()
+		if err := g.checkClock(s, now, !s.Pause.Manual); err != nil {
+			return err
 		}
-		s.advance(g.clock().UTC())
+		if s.Pause.Manual {
+			return nil
+		}
+		s.advance(now)
 		s.Pause = PauseState{Paused: true, Manual: true, Actor: actor, Reason: reason, ChangedAt: s.LastActedAt}
 		if err := g.store.SaveState(ctx, s); err != nil {
 			if g.stale(ctx, s.Version, err) {

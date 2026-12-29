@@ -73,8 +73,20 @@ func (s *Store) checkState(state rg.State) error {
 }
 
 func (s *Store) save(state rg.State, periods ...string) {
-	state.PreserveAccounting(s.state, periods...)
-	if state.PrunePeriods() {
+	cutoff := state.PreserveAccounting(s.state, periods...)
+	if !cutoff.IsZero() {
+		for id, r := range s.reservations {
+			if r.RetentionExpired(cutoff) {
+				delete(s.reservations, id)
+			}
+		}
+		for day := range s.ledger {
+			if !day.AddDate(0, 13, 0).After(cutoff) {
+				delete(s.ledger, day)
+			}
+		}
+	}
+	if state.PrunePeriods(cutoff) {
 		for _, r := range s.reservations {
 			if r.State == rg.Open {
 				for _, key := range r.Periods {
@@ -130,8 +142,10 @@ func (s *Store) LoadCounters(ctx context.Context, periods []string, now, start t
 		}
 		l.Periods[key] = c
 	}
-	for day := l.FirstDay(); !day.After(now); day = day.Add(24 * time.Hour) {
-		entry := s.ledger[day]
+	for day, entry := range s.ledger {
+		if day.Before(l.FirstDay()) {
+			continue
+		}
 		for _, bucket := range entry.buckets {
 			if err := l.AddBucket(bucket.Last, bucket.Cost); err != nil {
 				return rg.Ledger{}, err
@@ -252,6 +266,7 @@ func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, st
 			}
 			entry.total = total
 			s.ledger[day] = entry
+			state.RecordLedgerDay(day)
 		}
 		maps.Copy(s.counters, pending)
 	}
@@ -261,23 +276,15 @@ func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, st
 }
 
 func (s *Store) ListExpired(ctx context.Context, now time.Time) ([]rg.Reservation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	var expired []rg.Reservation
-	for id, r := range s.reservations {
+	for _, r := range s.reservations {
 		if r.State == rg.Open && !r.ValidUntil.After(now) {
 			expired = append(expired, clone(r))
-		}
-		if r.RetentionExpired(now) {
-			delete(s.reservations, id)
-		}
-	}
-	for day := range s.ledger {
-		if !day.AddDate(0, 13, 0).After(now) {
-			delete(s.ledger, day)
 		}
 	}
 	return expired, nil

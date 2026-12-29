@@ -3,11 +3,17 @@ package resourcegovernor
 import (
 	"fmt"
 	"maps"
-	"slices"
+	"strings"
 	"time"
 )
 
-func (s *State) PreserveAccounting(current State, periods ...string) {
+func (s *State) PreserveAccounting(current State, periods ...string) time.Time {
+	cutoff := current.LastActedAt
+	if s.resetClock || s.skipMaintenance {
+		cutoff = time.Time{}
+	}
+	s.skipMaintenance = false
+	s.RecordLedgerDay(current.LatestLedgerDay)
 	if !s.resetClock && current.LastActedAt.After(s.LastActedAt) {
 		s.LastActedAt = current.LastActedAt
 	}
@@ -19,20 +25,35 @@ func (s *State) PreserveAccounting(current State, periods ...string) {
 		opened[key] = true
 	}
 	s.OpenedPeriods = opened
+	return cutoff
 }
 
-func (s *State) PrunePeriods() bool {
-	now := s.LastActedAt.UTC()
-	if now.IsZero() {
+func (s *State) RecordLedgerDay(at time.Time) {
+	day := at.UTC().Truncate(24 * time.Hour)
+	if day.After(s.LatestLedgerDay) {
+		s.LatestLedgerDay = day
+	}
+}
+
+func (s State) LedgerThrough(now time.Time) time.Time {
+	if s.LatestLedgerDay.After(now) {
+		return s.LatestLedgerDay
+	}
+	return now
+}
+
+func (s *State) PrunePeriods(cutoff time.Time) bool {
+	if cutoff.IsZero() {
 		return false
 	}
+	now := cutoff.UTC()
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-	keep := []string{
-		month.Format("M#2006-01"), month.AddDate(0, -1, 0).Format("M#2006-01"),
-		now.Format("D#2006-01-02"), now.AddDate(0, 0, -1).Format("D#2006-01-02"), now.AddDate(0, 0, -2).Format("D#2006-01-02"),
-	}
+	firstMonth := month.AddDate(0, -1, 0).Format("M#2006-01")
+	firstDay := now.AddDate(0, 0, -2).Format("D#2006-01-02")
 	before := len(s.OpenedPeriods)
-	maps.DeleteFunc(s.OpenedPeriods, func(key string, _ bool) bool { return !slices.Contains(keep, key) })
+	maps.DeleteFunc(s.OpenedPeriods, func(key string, _ bool) bool {
+		return strings.HasPrefix(key, "M#") && key < firstMonth || strings.HasPrefix(key, "D#") && key < firstDay
+	})
 	return len(s.OpenedPeriods) < before
 }
 

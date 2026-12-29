@@ -11,6 +11,7 @@ import (
 
 type Storage struct {
 	rg.Store
+	Dump        func(context.Context) (string, error)
 	DropCounter func(context.Context, string) error
 	Buckets     func(context.Context, time.Time) (int, error)
 	Capacity    func() (float64, float64)
@@ -18,6 +19,8 @@ type Storage struct {
 
 func RunStorage(t *testing.T, fresh func(*testing.T) Storage) {
 	t.Helper()
+	clockSafety(t, fresh)
+	boundedClock(t, fresh)
 	for _, period := range []string{"M#2026-01", "D#2026-01-01"} {
 		t.Run("lost "+period, func(t *testing.T) {
 			ctx, s := t.Context(), fresh(t)
@@ -65,6 +68,12 @@ func RunStorage(t *testing.T, fresh func(*testing.T) Storage) {
 			now = now.AddDate(0, 2, 0)
 			expect(t, g.Pause(ctx, "maintenance", "operator"), nil)
 			state, err := s.LoadState(ctx)
+			expect(t, err, nil)
+			if !state.OpenedPeriods[period] {
+				t.Fatal(state)
+			}
+			expect(t, g.Resume(ctx, "operator"), nil)
+			state, err = s.LoadState(ctx)
 			expect(t, err, nil)
 			if state.OpenedPeriods[period] {
 				t.Fatal(state)

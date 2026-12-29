@@ -10,18 +10,18 @@ import (
 )
 
 func (g *Governor) MarkStarted(ctx context.Context, id string) error {
-	return g.change(ctx, id, Open, nil, time.Time{})
+	return g.change(ctx, id, Open, nil, nil)
 }
 
 func (g *Governor) Commit(ctx context.Context, id string, actual ResourceCost) error {
 	if err := g.validate(actual); err != nil {
 		return err
 	}
-	return g.change(ctx, id, Committed, actual, time.Time{})
+	return g.change(ctx, id, Committed, actual, nil)
 }
 
 func (g *Governor) Release(ctx context.Context, id string) error {
-	return g.change(ctx, id, Released, nil, time.Time{})
+	return g.change(ctx, id, Released, nil, nil)
 }
 
 func (g *Governor) SettleExpired(ctx context.Context, now time.Time) error {
@@ -29,46 +29,52 @@ func (g *Governor) SettleExpired(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if err := s.checkClock(now); err != nil {
+	if err := g.checkClock(s, now, false); err != nil {
 		return err
 	}
 	s.advance(now.UTC())
-	return g.settleExpired(ctx, s.LastActedAt)
+	return g.settleExpired(ctx, s.LastActedAt, s.Version)
 }
 
-func (g *Governor) settleExpired(ctx context.Context, now time.Time) error {
+type sweep struct {
+	at           time.Time
+	firstVersion int64
+}
+
+func (g *Governor) settleExpired(ctx context.Context, now time.Time, firstVersion int64) error {
 	expired, err := g.store.ListExpired(ctx, now.UTC())
 	if err != nil {
 		return unreliable(err)
 	}
 	for _, r := range expired {
-		if err := g.change(ctx, r.ID, Settled, nil, now.UTC()); err != nil {
+		if err := g.change(ctx, r.ID, Settled, nil, &sweep{now.UTC(), firstVersion}); err != nil {
 			return fmt.Errorf("expire %s: %w", r.ID, err)
 		}
 	}
 	return nil
 }
 
-func (g *Governor) change(ctx context.Context, id, action string, actual ResourceCost, now time.Time) error {
+func (g *Governor) change(ctx context.Context, id, action string, actual ResourceCost, expiry *sweep) error {
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("%w: missing id", ErrInvalid)
 	}
 	for {
-		if action != Settled {
-			now = g.clock().UTC()
-		}
 		s, err := g.load(ctx)
 		if err != nil {
 			return err
 		}
-		if action == Open {
-			if err := s.checkClock(now); err != nil {
-				return err
-			}
+		var requested time.Time
+		if expiry != nil {
+			requested = expiry.at
+			s.skipMaintenance = s.Version != expiry.firstVersion
+		} else {
+			requested = g.clock().UTC()
 		}
-		requested := now
-		s.advance(now)
-		now = s.LastActedAt
+		if err := g.checkClock(s, requested, action == Committed || action == Released); err != nil {
+			return err
+		}
+		s.advance(requested)
+		now := s.LastActedAt
 		r, err := g.store.Get(ctx, id)
 		if err != nil {
 			return fmt.Errorf("reservation %s: %w", id, err)
@@ -83,7 +89,7 @@ func (g *Governor) change(ctx context.Context, id, action string, actual Resourc
 				return fmt.Errorf("%w: reservation %s", ErrNotFound, id)
 			}
 			if action == Settled || r.State == action && maps.Equal(r.Actual, charge) {
-				return s.checkClock(requested)
+				return g.checkClock(s, requested, false)
 			}
 			if r.State != Settled || action != Committed || !actual.exceeds(r.Actual) {
 				return fmt.Errorf("%w: %s already %s", ErrConflict, id, r.State)
@@ -91,7 +97,7 @@ func (g *Governor) change(ctx context.Context, id, action string, actual Resourc
 		}
 		next := r
 		next.State = action
-		if !now.Before(r.ValidUntil) {
+		if r.State == Settled || !now.Before(r.ValidUntil) {
 			next.State = Settled
 			next.Actual = maps.Clone(r.Reserved)
 			if r.State == Settled {

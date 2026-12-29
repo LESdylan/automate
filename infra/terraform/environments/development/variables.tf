@@ -52,8 +52,8 @@ variable "telegram_token_param" {
 }
 
 variable "config" {
-  description = "Non-secret runtime settings encoded as JOBRADAR_CONFIG_JSON."
-  type        = map(string)
+  description = "Non-secret runtime settings encoded as JOBRADAR_CONFIG_JSON. Nested objects and booleans are preserved."
+  type        = any
   default     = {}
 }
 
@@ -89,6 +89,12 @@ variable "usage_limit" {
 variable "usage_unit" {
   description = "Reviewed unit of the monitored usage dimension. Confirm against the account before apply."
   type        = string
+}
+
+variable "usage_budget_enabled" {
+  description = "Create the usage budget only when true. Its usage-type filter is not verified against a real account."
+  type        = bool
+  default     = false
 }
 
 variable "cutoff" {

@@ -16,13 +16,17 @@ An independent library, `pkg/resourcegovernor`, that never imports `internal/` a
 |---|---|
 | Resource | A named counter with a unit, a period (month or day), a limit, a class (billing quota, service limit, local limit, application limit, external API limit) and a safety cutoff |
 | Cutoff | Default 90% of the limit; an emergency pool reaches 95% |
-| Period item | Stores `claimed` (used plus outstanding reservations) and `used` per resource |
-| `Reserve(id, cost)` | One transaction: create reservation `id` if absent, add `cost` to `claimed` under the condition `claimed <= cutoff - cost` for every resource; the same `id` returns the existing reservation |
-| `Commit(id, actual)` | One transaction: reservation open to committed, `claimed += actual - reserved`, `used += actual` |
+| Period item | `claimed = used + outstanding reservations`. The state row records opened periods. A missing counter means zero only for an unopened period. |
+| Admission clock | Use the later of UTC now and the last recorded action. Refuse admission with `ErrUnreliable` if the clock has moved back by more than one minute. |
+| `Reserve(id, cost)` | Atomically create the hold and increase each claim if `claimed <= cutoff - cost` and effective usage leaves enough capacity. Replaying the same request returns the existing hold. |
+| `MarkStarted(id)` | Refuse to start after a UTC day or month rollover. The hold remains charged to its original periods. |
+| `Commit(id, actual)` | Before expiry, a missing amount defaults to the reserved amount for started work and zero otherwise. An explicit zero stays zero. Apply `claimed += charge - reserved` and `used += charge` atomically. |
 | `Release(id)` | Allowed only for a reservation whose work provably never started |
-| Expiry | Expired open reservations are settled as fully used; a crash never returns capacity |
-| Account-wide usage | `effective = max(local used this month, provider actual + local used in the last 24 h)` |
-| Mode | Worst of utilization and forecast, where `forecast = used + recent velocity x time left` |
+| Expiry | At or after expiry, charge `max(reserved, actual)` per resource. After automatic settlement, add only any increase. An overrun triggers a manual pause. |
+| DynamoDB recovery | Query open holds in `RSV#OPEN`. Settlement removes that copy atomically and retains the reservation by ID for seven days. |
+| Ledger | Aggregate nonzero commits by UTC hour, with at most `24 h / 1 h = 24` buckets per day. |
+| Account-wide usage | `effective = max(local used this month, provider actual + local usage since window start)`. Round `min(now - 24 h, sampled at - provider lag)` down to the UTC hour. The default lag is 24 h. |
+| Mode | Use the worst utilization or forecast including outstanding claims. The local forecast is `effective + ceil(usage in the last 24 h × time left / 24 h)`. |
 | Staleness | Provider usage older than 36 h caps the mode at RESTRICTED; older than 72 h forces PAUSED |
 | Fail closed | Ledger unreadable forces PAUSED; a manual pause stays until `/resume` |
 
@@ -36,7 +40,7 @@ The kill switch is checked first in every tick and before every reservation. `SY
 |---|---|
 | Positive | Capacity is claimed before work starts, so a crash or a timeout cannot overspend |
 | Positive | Idempotent reservations make duplicate invocations and retries harmless |
-| Positive | The `max` rule over-counts on purpose and never double-counts more than one day |
+| Positive | The overlap covers delayed provider data. At the hard age limit the default window covers `72 h + 24 h = 96 h`, plus any rounding to the start of the hour. |
 | Positive | The library is reusable outside this application because it depends on no domain type |
 | Negative | Pessimism reduces coverage: a refused reservation means fewer sources fetched this tick |
 | Negative | A crash consumes the full reserved amount even when no work happened, which is the intended direction of the error |

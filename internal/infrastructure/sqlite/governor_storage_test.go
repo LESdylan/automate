@@ -15,7 +15,24 @@ import (
 func TestStorage(t *testing.T) {
 	storetest.RunStorage(t, func(t *testing.T) storetest.Storage {
 		db, _ := openInternal(t, ":memory:")
-		return storetest.Storage{Store: db.Governor(), DropCounter: func(ctx context.Context, key string) error {
+		return storetest.Storage{Store: db.Governor(), Dump: func(ctx context.Context) (string, error) {
+			conn, err := db.handle.Conn(ctx)
+			if err != nil {
+				return "", err
+			}
+			defer func() { _ = conn.Close() }()
+			var data []byte
+			err = conn.Raw(func(driver any) error {
+				serializer, ok := driver.(interface{ Serialize() ([]byte, error) })
+				if !ok {
+					return errors.New("sqlite serialization unavailable")
+				}
+				var err error
+				data, err = serializer.Serialize()
+				return err
+			})
+			return string(data), err
+		}, DropCounter: func(ctx context.Context, key string) error {
 			_, err := db.handle.ExecContext(ctx, "DELETE FROM resource_quotas WHERE period_key = ?", key)
 			return err
 		}, Buckets: func(ctx context.Context, day time.Time) (int, error) {
@@ -57,6 +74,8 @@ func TestGovernorUpgrade(t *testing.T) {
 			}
 			for _, q := range []string{
 				"ALTER TABLE resource_reservations DROP COLUMN start_blocked",
+				"ALTER TABLE governor_state DROP COLUMN latest_ledger_day",
+				"ALTER TABLE governor_state DROP COLUMN last_recovery",
 				"DELETE FROM schema_version WHERE version > 3",
 				"UPDATE governor_state SET opened_periods = NULL",
 			} {
@@ -99,6 +118,12 @@ func TestGovernorLedgerRetention(t *testing.T) {
 	} {
 		now = day.Add(tc.age)
 		if _, err := s.ListExpired(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Pause(ctx, "maintenance", "operator"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Resume(ctx, "operator"); err != nil {
 			t.Fatal(err)
 		}
 		var buckets sql.NullString

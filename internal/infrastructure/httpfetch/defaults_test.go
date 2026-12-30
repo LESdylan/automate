@@ -11,56 +11,68 @@ import (
 )
 
 func TestSleepContext(t *testing.T) {
-	t.Run("elapses", func(t *testing.T) {
-		start := time.Now()
-		if err := sleepContext(context.Background(), time.Millisecond); err != nil {
-			t.Fatalf("sleepContext: %v", err)
+	t.Run("elapses", testSleepContextElapses)
+	t.Run("non positive duration", testSleepContextNonPositive)
+	t.Run("already canceled", testSleepContextAlreadyCanceled)
+	t.Run("canceled while waiting", testSleepContextCanceledWhileWaiting)
+}
+
+func testSleepContextElapses(t *testing.T) {
+	t.Helper()
+	start := time.Now()
+	if err := sleepContext(context.Background(), time.Millisecond); err != nil {
+		t.Fatalf("sleepContext: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < time.Millisecond {
+		t.Errorf("returned after %v, want at least 1ms", elapsed)
+	}
+}
+
+func testSleepContextNonPositive(t *testing.T) {
+	t.Helper()
+	if err := sleepContext(context.Background(), 0); err != nil {
+		t.Errorf("sleepContext(0) = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if !errors.Is(sleepContext(ctx, 0), context.Canceled) {
+		t.Error("sleepContext(0) lost the cancellation")
+	}
+}
+
+func testSleepContextAlreadyCanceled(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if !errors.Is(sleepContext(ctx, time.Minute), context.Canceled) {
+		t.Error("sleepContext did not report cancellation")
+	}
+	if time.Since(start) > time.Second {
+		t.Error("sleepContext waited despite a canceled context")
+	}
+}
+
+func testSleepContextCanceledWhileWaiting(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- sleepContext(ctx, time.Minute) }()
+	time.Sleep(5 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("sleepContext = %v, want context.Canceled", err)
 		}
-		if elapsed := time.Since(start); elapsed < time.Millisecond {
-			t.Errorf("returned after %v, want at least 1ms", elapsed)
-		}
-	})
-	t.Run("non positive duration", func(t *testing.T) {
-		if err := sleepContext(context.Background(), 0); err != nil {
-			t.Errorf("sleepContext(0) = %v", err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		if !errors.Is(sleepContext(ctx, 0), context.Canceled) {
-			t.Error("sleepContext(0) lost the cancellation")
-		}
-	})
-	t.Run("already canceled", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		start := time.Now()
-		if !errors.Is(sleepContext(ctx, time.Minute), context.Canceled) {
-			t.Error("sleepContext did not report cancellation")
-		}
-		if time.Since(start) > time.Second {
-			t.Error("sleepContext waited despite a canceled context")
-		}
-	})
-	t.Run("canceled while waiting", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- sleepContext(ctx, time.Minute) }()
-		time.Sleep(5 * time.Millisecond)
-		cancel()
-		select {
-		case err := <-done:
-			if !errors.Is(err, context.Canceled) {
-				t.Errorf("sleepContext = %v, want context.Canceled", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("sleepContext ignored cancellation")
-		}
-	})
+	case <-time.After(5 * time.Second):
+		t.Fatal("sleepContext ignored cancellation")
+	}
 }
 
 func TestRandomJitter(t *testing.T) {
-	for _, max := range []time.Duration{
+	for _, limit := range []time.Duration{
 		0,
 		-time.Second,
 		time.Nanosecond,
@@ -72,17 +84,17 @@ func TestRandomJitter(t *testing.T) {
 	} {
 		seen := make(map[time.Duration]struct{})
 		for range 200 {
-			got := randomJitter(max)
-			if got < 0 || (max > 0 && got > max) {
-				t.Fatalf("randomJitter(%v) = %v, out of range", max, got)
+			got := randomJitter(limit)
+			if got < 0 || (limit > 0 && got > limit) {
+				t.Fatalf("randomJitter(%v) = %v, out of range", limit, got)
 			}
 			seen[got] = struct{}{}
 		}
-		if max > time.Microsecond && len(seen) < 2 {
-			t.Errorf("randomJitter(%v) is constant", max)
+		if limit > time.Microsecond && len(seen) < 2 {
+			t.Errorf("randomJitter(%v) is constant", limit)
 		}
-		if max <= 0 && len(seen) != 1 {
-			t.Errorf("randomJitter(%v) returned %d distinct values, want only 0", max, len(seen))
+		if limit <= 0 && len(seen) != 1 {
+			t.Errorf("randomJitter(%v) returned %d distinct values, want only 0", limit, len(seen))
 		}
 	}
 }

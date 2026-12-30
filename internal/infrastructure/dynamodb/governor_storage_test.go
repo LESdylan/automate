@@ -89,13 +89,13 @@ func TestLedgerEncoding(t *testing.T) {
 	}
 }
 
-func testGovernorUsageReads(t *testing.T, g *rg.Governor, s *Store, now time.Time) {
+func testGovernorUsageReads(t *testing.T, g *rg.Governor, s *Store, now *time.Time) {
 	t.Helper()
 	ctx := t.Context()
 	meter := s.Meter()
 	meter.Reset()
 	for range 100 {
-		now = now.Add(time.Minute)
+		*now = now.Add(time.Minute)
 		_, err := g.GetUsage(ctx)
 		check(t, err, nil)
 	}
@@ -104,7 +104,7 @@ func testGovernorUsageReads(t *testing.T, g *rg.Governor, s *Store, now time.Tim
 	}
 }
 
-func testGovernorDailyCommits(t *testing.T, g *rg.Governor, s *Store, now time.Time) {
+func testGovernorDailyCommits(t *testing.T, g *rg.Governor, s *Store, now *time.Time) {
 	t.Helper()
 	ctx := t.Context()
 	meter := s.Meter()
@@ -121,7 +121,7 @@ func testGovernorDailyCommits(t *testing.T, g *rg.Governor, s *Store, now time.T
 		if i == 400 && (writes <= 0 || writes > tenth) {
 			t.Fatalf("commit 10 used %g writes, commit 400 used %g", tenth, writes)
 		}
-		now = now.AddDate(0, 0, 1)
+		*now = now.AddDate(0, 0, 1)
 	}
 }
 
@@ -133,10 +133,10 @@ func TestGovernorCapacity(t *testing.T) {
 			g, err := rg.New(s, func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 1000}}})
 			check(t, err, nil)
 			if operation == "usage reads" {
-				testGovernorUsageReads(t, g, s, now)
+				testGovernorUsageReads(t, g, s, &now)
 				return
 			}
-			testGovernorDailyCommits(t, g, s, now)
+			testGovernorDailyCommits(t, g, s, &now)
 		})
 	}
 }

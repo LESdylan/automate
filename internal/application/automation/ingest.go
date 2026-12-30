@@ -88,8 +88,13 @@ func (s *Service) ingestOne(ctx context.Context, users []matchContext, source so
 		item.Reason = new(string(outcome.Kind))
 		return item, false, nil
 	}
+	return s.applyIngestedJob(ctx, users, source, job, member, outcome, key, now, item)
+}
+
+func (s *Service) applyIngestedJob(ctx context.Context, users []matchContext, source sources.Source, job jobs.Job, member sources.Membership, outcome dedup.Outcome, key string, now time.Time, item IngestResultItem) (IngestResultItem, bool, error) {
 	created := outcome.Kind == dedup.New
 	var previous *jobs.Job
+	add, remove := dedupKeys(job), []jobs.DedupKey(nil)
 	if !created {
 		old, err := s.deps.Jobs.GetJob(ctx, outcome.Of)
 		if err != nil {
@@ -100,16 +105,9 @@ func (s *Service) ingestOne(ctx context.Context, users []matchContext, source so
 		job.FirstObservedAt = old.FirstObservedAt
 		job.RepostOf, job.PossibleDuplicateOf = old.RepostOf, old.PossibleDuplicateOf
 		previous = &old
-	}
-	job.LastObservedAt, job.LastUpdatedAt = now, now
-	add, remove := dedupKeys(job), []jobs.DedupKey(nil)
-	if !created {
-		old, err := s.deps.Jobs.GetJob(ctx, job.JobID)
-		if err != nil {
-			return item, false, fmt.Errorf("reload job keys: %w", err)
-		}
 		add, remove = diffKeys(dedupKeys(old), dedupKeys(job))
 	}
+	job.LastObservedAt, job.LastUpdatedAt = now, now
 	member.SourceID, member.ExternalID, member.JobID = source.SourceID, job.ExternalID, job.JobID
 	member.ContentHash, member.State, member.PendingMatch = job.ContentHash, "active", true
 	delta := app.JobDelta{Member: member, Job: job, Add: add, Remove: remove}
@@ -119,19 +117,14 @@ func (s *Service) ingestOne(ctx context.Context, users []matchContext, source so
 	if err := s.storeMatches(ctx, users, job, now); err != nil {
 		return item, false, err
 	}
-	kind := events.JobDiscovered
+	kind, status := events.JobDiscovered, "created"
 	if !created {
-		kind = events.JobUpdated
+		kind, status = events.JobUpdated, "updated"
 	}
 	if err := s.appendJobEvent(ctx, kind, job, previous, key, now); err != nil {
 		return item, false, err
 	}
-	item.JobID = new(job.JobID)
-	if created {
-		item.Status = "created"
-	} else {
-		item.Status = "updated"
-	}
+	item.JobID, item.Status = new(job.JobID), status
 	return item, true, nil
 }
 
@@ -175,50 +168,65 @@ func toPosting(p IngestPosting) (jobs.Posting, error) {
 func (s *Service) knownFor(ctx context.Context, job jobs.Job) ([]dedup.Known, sources.Membership, error) {
 	seen := make(map[string]bool)
 	var known []dedup.Known
-	var member sources.Membership
-	add := func(id string) error {
-		if id == "" || seen[id] {
-			return nil
-		}
-		seen[id] = true
-		stored, err := s.deps.Jobs.GetJob(ctx, id)
-		if errors.Is(err, app.ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		known = append(known, knownOf(stored))
-		return nil
+	if err := s.appendKnownJob(ctx, job.JobID, seen, &known); err != nil {
+		return nil, sources.Membership{}, err
 	}
-	if err := add(job.JobID); err != nil {
+	member, err := s.findMembership(ctx, job)
+	if err != nil {
 		return nil, member, err
-	}
-	page, err := s.deps.Jobs.ListJobMemberships(ctx, job.JobID, 100, "")
-	if err != nil && !errors.Is(err, app.ErrNotFound) {
-		return nil, member, fmt.Errorf("list memberships: %w", err)
-	}
-	for _, m := range page.Items {
-		if m.SourceID == job.SourceID && m.ExternalID == job.ExternalID {
-			member = m
-		}
 	}
 	keys := dedup.KeysOf(job)
 	for _, key := range []struct{ kind, hash string }{{"U", keys.URLKey}, {"K", keys.IdentityKey}} {
-		if key.hash == "" {
-			continue
-		}
-		dedupPage, err := s.deps.Jobs.ListDedup(ctx, key.kind, key.hash, 100, "")
-		if err != nil {
-			return nil, member, fmt.Errorf("list dedup: %w", err)
-		}
-		for _, k := range dedupPage.Items {
-			if err := add(k.JobID); err != nil {
-				return nil, member, err
-			}
+		if err := s.collectDedupKnown(ctx, key.kind, key.hash, seen, &known); err != nil {
+			return nil, member, err
 		}
 	}
 	return known, member, nil
+}
+
+func (s *Service) appendKnownJob(ctx context.Context, id string, seen map[string]bool, known *[]dedup.Known) error {
+	if id == "" || seen[id] {
+		return nil
+	}
+	seen[id] = true
+	stored, err := s.deps.Jobs.GetJob(ctx, id)
+	if errors.Is(err, app.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	*known = append(*known, knownOf(stored))
+	return nil
+}
+
+func (s *Service) findMembership(ctx context.Context, job jobs.Job) (sources.Membership, error) {
+	page, err := s.deps.Jobs.ListJobMemberships(ctx, job.JobID, 100, "")
+	if err != nil && !errors.Is(err, app.ErrNotFound) {
+		return sources.Membership{}, fmt.Errorf("list memberships: %w", err)
+	}
+	for _, m := range page.Items {
+		if m.SourceID == job.SourceID && m.ExternalID == job.ExternalID {
+			return m, nil
+		}
+	}
+	return sources.Membership{}, nil
+}
+
+func (s *Service) collectDedupKnown(ctx context.Context, kind, hash string, seen map[string]bool, known *[]dedup.Known) error {
+	if hash == "" {
+		return nil
+	}
+	dedupPage, err := s.deps.Jobs.ListDedup(ctx, kind, hash, 100, "")
+	if err != nil {
+		return fmt.Errorf("list dedup: %w", err)
+	}
+	for _, k := range dedupPage.Items {
+		if err := s.appendKnownJob(ctx, k.JobID, seen, known); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) storeMatches(ctx context.Context, users []matchContext, job jobs.Job, now time.Time) error {

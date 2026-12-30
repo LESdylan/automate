@@ -18,6 +18,8 @@ import (
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
+const automationPrefix = "automation/"
+
 func (s *Service) ProposeSourceCandidates(ctx context.Context, key string, req SourceCandidatesRequest) (SourceCandidatesResult, error) {
 	if err := validateCandidates(req); err != nil {
 		return SourceCandidatesResult{}, err
@@ -74,7 +76,7 @@ func (s *Service) appendSourceEvent(ctx context.Context, source sources.Source, 
 	idempotencyKey := "source.discovered/" + source.SourceID
 	envelope, err := events.NewEnvelope(events.Envelope{
 		ID: eventID(now, idempotencyKey), Type: events.SourceDiscovered, SchemaVersion: 1, OccurredAt: now,
-		CorrelationID: clip("automation/"+key, 128), IdempotencyKey: idempotencyKey, Payload: payload,
+		CorrelationID: clip(automationPrefix+key, 128), IdempotencyKey: idempotencyKey, Payload: payload,
 	})
 	if err != nil {
 		return fmt.Errorf("build source event: %w", err)
@@ -94,84 +96,114 @@ func (s *Service) RecordApplicationStatus(ctx context.Context, key string, req A
 		return ApplicationStatusResult{}, err
 	}
 	return idempotent(ctx, s, "application", key, req, rg.ResourceCost{ResourceReads: 2, ResourceWrites: 2}, func(ctx context.Context) (ApplicationStatusResult, rg.ResourceCost, error) {
-		actual := rg.ResourceCost{ResourceReads: 1}
-		if _, err := s.deps.Jobs.GetJob(ctx, req.JobID); err != nil {
-			if errors.Is(err, app.ErrNotFound) {
-				return ApplicationStatusResult{}, actual, &Error{Code: CodeNotFound, Message: "job not found"}
-			}
-			return ApplicationStatusResult{}, actual, fmt.Errorf("load job: %w", err)
-		}
-		current, err := s.deps.Applications.GetApplication(ctx, userID, req.JobID)
-		existed := err == nil
-		if err != nil && !errors.Is(err, app.ErrNotFound) {
-			return ApplicationStatusResult{}, actual, fmt.Errorf("load application: %w", err)
-		}
-		now := s.now()
-		actionID := clip("automation/"+key, 256)
-		if !existed {
-			initial, err := applications.NewApplication(userID, req.JobID, now, req.Actor, clip(actionID+"/discovered", 256))
-			if err != nil {
-				return ApplicationStatusResult{}, actual, fmt.Errorf("new application: %w", err)
-			}
-			if err := s.deps.Applications.PutApplication(ctx, initial, 0); err != nil && !errors.Is(err, app.ErrConflict) {
-				return ApplicationStatusResult{}, actual, fmt.Errorf("create application: %w", err)
-			}
-			actual[ResourceWrites]++
-			current, err = s.deps.Applications.GetApplication(ctx, userID, req.JobID)
-			if err != nil {
-				return ApplicationStatusResult{}, actual, fmt.Errorf("reload application: %w", err)
-			}
-			if err := s.appendApplicationEvent(ctx, events.ApplicationCreated, userID, req.JobID, nil, applications.Discovered, req.Actor, actionID, now, nil); err != nil {
-				return ApplicationStatusResult{}, actual, err
-			}
-		}
-		from := current.State
-		updated, err := applications.TransitionBy(current, applications.State(req.To), now, req.Actor, actionID)
-		if err != nil {
-			if strings.Contains(err.Error(), "forbidden transition") {
-				return ApplicationStatusResult{}, actual, &Error{Code: CodeForbiddenTransition, Message: err.Error()}
-			}
-			return ApplicationStatusResult{}, actual, fmt.Errorf("transition: %w", err)
-		}
-		if updated.State == current.State {
-			return applicationResult(updated), actual, nil
-		}
-		if err := s.deps.Applications.PutApplication(ctx, updated, current.Version); err != nil {
-			return ApplicationStatusResult{}, actual, fmt.Errorf("store application: %w", err)
-		}
-		actual[ResourceWrites]++
-		if err := s.appendApplicationEvent(ctx, events.ApplicationStatusChanged, userID, req.JobID, &from, updated.State, req.Actor, actionID, now, req.Note); err != nil {
-			return ApplicationStatusResult{}, actual, err
-		}
-		return applicationResult(updated), actual, nil
+		return s.recordApplicationStatus(ctx, userID, key, req)
 	})
+}
+
+func (s *Service) recordApplicationStatus(ctx context.Context, userID, key string, req ApplicationStatusRequest) (ApplicationStatusResult, rg.ResourceCost, error) {
+	actual := rg.ResourceCost{ResourceReads: 1}
+	if _, err := s.deps.Jobs.GetJob(ctx, req.JobID); err != nil {
+		if errors.Is(err, app.ErrNotFound) {
+			return ApplicationStatusResult{}, actual, &Error{Code: CodeNotFound, Message: "job not found"}
+		}
+		return ApplicationStatusResult{}, actual, fmt.Errorf("load job: %w", err)
+	}
+	now := s.now()
+	actionID := clip(automationPrefix+key, 256)
+	current, err := s.ensureApplication(ctx, userID, req, actionID, now, &actual)
+	if err != nil {
+		return ApplicationStatusResult{}, actual, err
+	}
+	return s.transitionApplication(ctx, current, userID, req, actionID, now, &actual)
+}
+
+func (s *Service) ensureApplication(ctx context.Context, userID string, req ApplicationStatusRequest, actionID string, now time.Time, actual *rg.ResourceCost) (applications.Application, error) {
+	current, err := s.deps.Applications.GetApplication(ctx, userID, req.JobID)
+	if err == nil {
+		return current, nil
+	}
+	if !errors.Is(err, app.ErrNotFound) {
+		return applications.Application{}, fmt.Errorf("load application: %w", err)
+	}
+	initial, err := applications.NewApplication(userID, req.JobID, now, req.Actor, clip(actionID+"/discovered", 256))
+	if err != nil {
+		return applications.Application{}, fmt.Errorf("new application: %w", err)
+	}
+	if err := s.deps.Applications.PutApplication(ctx, initial, 0); err != nil && !errors.Is(err, app.ErrConflict) {
+		return applications.Application{}, fmt.Errorf("create application: %w", err)
+	}
+	(*actual)[ResourceWrites]++
+	current, err = s.deps.Applications.GetApplication(ctx, userID, req.JobID)
+	if err != nil {
+		return applications.Application{}, fmt.Errorf("reload application: %w", err)
+	}
+	ev := applicationEvent{kind: events.ApplicationCreated, userID: userID, jobID: req.JobID, to: applications.Discovered, actor: req.Actor, actionID: actionID, now: now}
+	if err := s.appendApplicationEvent(ctx, ev); err != nil {
+		return applications.Application{}, err
+	}
+	return current, nil
+}
+
+func (s *Service) transitionApplication(ctx context.Context, current applications.Application, userID string, req ApplicationStatusRequest, actionID string, now time.Time, actual *rg.ResourceCost) (ApplicationStatusResult, rg.ResourceCost, error) {
+	from := current.State
+	updated, err := applications.TransitionBy(current, applications.State(req.To), now, req.Actor, actionID)
+	if err != nil {
+		if strings.Contains(err.Error(), "forbidden transition") {
+			return ApplicationStatusResult{}, *actual, &Error{Code: CodeForbiddenTransition, Message: err.Error()}
+		}
+		return ApplicationStatusResult{}, *actual, fmt.Errorf("transition: %w", err)
+	}
+	if updated.State == current.State {
+		return applicationResult(updated), *actual, nil
+	}
+	if err := s.deps.Applications.PutApplication(ctx, updated, current.Version); err != nil {
+		return ApplicationStatusResult{}, *actual, fmt.Errorf("store application: %w", err)
+	}
+	(*actual)[ResourceWrites]++
+	ev := applicationEvent{kind: events.ApplicationStatusChanged, userID: userID, jobID: req.JobID, from: &from, to: updated.State, actor: req.Actor, actionID: actionID, now: now, note: req.Note}
+	if err := s.appendApplicationEvent(ctx, ev); err != nil {
+		return ApplicationStatusResult{}, *actual, err
+	}
+	return applicationResult(updated), *actual, nil
 }
 
 func applicationResult(a applications.Application) ApplicationStatusResult {
 	return ApplicationStatusResult{UserID: a.UserID, JobID: a.JobID, State: string(a.State), ChangedAt: a.ChangedAt.UTC()}
 }
 
-func (s *Service) appendApplicationEvent(ctx context.Context, kind events.Type, userID, jobID string, from *applications.State, to applications.State, actor, actionID string, now time.Time, note *string) error {
+type applicationEvent struct {
+	kind     events.Type
+	userID   string
+	jobID    string
+	from     *applications.State
+	to       applications.State
+	actor    string
+	actionID string
+	now      time.Time
+	note     *string
+}
+
+func (s *Service) appendApplicationEvent(ctx context.Context, ev applicationEvent) error {
 	var payload map[string]any
-	if kind == events.ApplicationCreated {
+	if ev.kind == events.ApplicationCreated {
 		payload = map[string]any{
-			"job_id": jobID, "state": string(to), "origin": "automation",
-			"changed_at": now.UTC().Format(time.RFC3339Nano), "external_ref": nil,
+			"job_id": ev.jobID, "state": string(ev.to), "origin": "automation",
+			"changed_at": ev.now.UTC().Format(time.RFC3339Nano), "external_ref": nil,
 		}
 	} else {
 		payload = map[string]any{
-			"job_id": jobID, "from": string(*from), "to": string(to), "actor": actor,
-			"changed_at": now.UTC().Format(time.RFC3339Nano), "note": note,
+			"job_id": ev.jobID, "from": string(*ev.from), "to": string(ev.to), "actor": ev.actor,
+			"changed_at": ev.now.UTC().Format(time.RFC3339Nano), "note": ev.note,
 		}
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode application event: %w", err)
 	}
-	idempotencyKey := string(kind) + "/" + userID + "/" + jobID + "/" + actionID
+	idempotencyKey := string(ev.kind) + "/" + ev.userID + "/" + ev.jobID + "/" + ev.actionID
 	envelope, err := events.NewEnvelope(events.Envelope{
-		ID: eventID(now, idempotencyKey), Type: kind, SchemaVersion: 1, OccurredAt: now,
-		CorrelationID: clip("automation/"+actionID, 128), UserID: new(userID), IdempotencyKey: clip(idempotencyKey, 256), Payload: raw,
+		ID: eventID(ev.now, idempotencyKey), Type: ev.kind, SchemaVersion: 1, OccurredAt: ev.now,
+		CorrelationID: clip(automationPrefix+ev.actionID, 128), UserID: new(ev.userID), IdempotencyKey: clip(idempotencyKey, 256), Payload: raw,
 	})
 	if err != nil {
 		return fmt.Errorf("build application event: %w", err)
@@ -187,44 +219,55 @@ func (s *Service) SubmitEnrichment(ctx context.Context, key string, req Enrichme
 		return EnrichmentResult{}, err
 	}
 	return idempotent(ctx, s, "enrichment", key, req, rg.ResourceCost{ResourceReads: 1, ResourceWrites: 1}, func(ctx context.Context) (EnrichmentResult, rg.ResourceCost, error) {
-		actual := rg.ResourceCost{ResourceReads: 1}
-		job, err := s.deps.Jobs.GetJob(ctx, req.JobID)
-		if err != nil {
-			if errors.Is(err, app.ErrNotFound) {
-				return EnrichmentResult{}, actual, &Error{Code: CodeNotFound, Message: "job not found"}
-			}
-			return EnrichmentResult{}, actual, fmt.Errorf("load job: %w", err)
-		}
-		enrichmentKey := req.JobID + "/" + req.Model + "/" + strconv.Itoa(req.SchemaVersion)
-		fp := fingerprint(req.Fields)
-		s.mu.Lock()
-		previous, seen := s.enriched[enrichmentKey]
-		s.mu.Unlock()
-		if seen {
-			if previous == fp {
-				return EnrichmentResult{JobID: req.JobID, Status: "skipped", Reason: new("already enriched for this model and schema version")}, actual, nil
-			}
-			return EnrichmentResult{}, actual, &Error{Code: CodeAlreadyEnriched, Message: "job already enriched for this model and schema version"}
-		}
-		updated := applyFields(job, req.Fields)
-		updated.ContentHash = jobs.ContentHash(updated)
-		updated.LastUpdatedAt = s.now()
-		if err := s.deps.Jobs.PutJob(ctx, updated, job.Version); err != nil {
-			return EnrichmentResult{}, actual, fmt.Errorf("store enriched job: %w", err)
-		}
-		actual[ResourceWrites]++
-		users, err := s.matchContexts(ctx)
-		if err != nil {
-			return EnrichmentResult{}, actual, err
-		}
-		if err := s.storeMatches(ctx, users, updated, s.now()); err != nil {
-			return EnrichmentResult{}, actual, err
-		}
-		s.mu.Lock()
-		s.enriched[enrichmentKey] = fp
-		s.mu.Unlock()
-		return EnrichmentResult{JobID: req.JobID, Status: "applied"}, actual, nil
+		return s.submitEnrichment(ctx, req)
 	})
+}
+
+func (s *Service) submitEnrichment(ctx context.Context, req EnrichmentRequest) (EnrichmentResult, rg.ResourceCost, error) {
+	actual := rg.ResourceCost{ResourceReads: 1}
+	job, err := s.deps.Jobs.GetJob(ctx, req.JobID)
+	if err != nil {
+		if errors.Is(err, app.ErrNotFound) {
+			return EnrichmentResult{}, actual, &Error{Code: CodeNotFound, Message: "job not found"}
+		}
+		return EnrichmentResult{}, actual, fmt.Errorf("load job: %w", err)
+	}
+	enrichmentKey := req.JobID + "/" + req.Model + "/" + strconv.Itoa(req.SchemaVersion)
+	fp := fingerprint(req.Fields)
+	if result, done, err := s.checkExistingEnrichment(req.JobID, enrichmentKey, fp); done {
+		return result, actual, err
+	}
+	updated := applyFields(job, req.Fields)
+	updated.ContentHash = jobs.ContentHash(updated)
+	updated.LastUpdatedAt = s.now()
+	if err := s.deps.Jobs.PutJob(ctx, updated, job.Version); err != nil {
+		return EnrichmentResult{}, actual, fmt.Errorf("store enriched job: %w", err)
+	}
+	actual[ResourceWrites]++
+	users, err := s.matchContexts(ctx)
+	if err != nil {
+		return EnrichmentResult{}, actual, err
+	}
+	if err := s.storeMatches(ctx, users, updated, s.now()); err != nil {
+		return EnrichmentResult{}, actual, err
+	}
+	s.mu.Lock()
+	s.enriched[enrichmentKey] = fp
+	s.mu.Unlock()
+	return EnrichmentResult{JobID: req.JobID, Status: "applied"}, actual, nil
+}
+
+func (s *Service) checkExistingEnrichment(jobID, enrichmentKey, fp string) (EnrichmentResult, bool, error) {
+	s.mu.Lock()
+	previous, seen := s.enriched[enrichmentKey]
+	s.mu.Unlock()
+	if !seen {
+		return EnrichmentResult{}, false, nil
+	}
+	if previous == fp {
+		return EnrichmentResult{JobID: jobID, Status: "skipped", Reason: new("already enriched for this model and schema version")}, true, nil
+	}
+	return EnrichmentResult{}, true, &Error{Code: CodeAlreadyEnriched, Message: "job already enriched for this model and schema version"}
 }
 
 func applyFields(job jobs.Job, f EnrichmentFields) jobs.Job {

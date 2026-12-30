@@ -281,26 +281,27 @@ func preferSeniority(candidate, current termMatch) bool {
 	return candidate.order < current.order
 }
 
-func matchStructuredTerm(raw *string, langs map[string]Language, pick func(Language) []Terms) (string, bool) {
+func structuredTermValues(raw *string, langs map[string]Language, pick func(Language) []Terms) []string {
 	if raw == nil {
-		return "", false
+		return nil
 	}
+	var values []string
 	value := Text(*raw)
 	for _, code := range langCodes(langs) {
 		for _, t := range pick(langs[code]) {
 			for _, w := range t.Words {
 				if Text(w) == value {
-					return t.Value, true
+					values = append(values, t.Value)
 				}
 			}
 		}
 	}
-	return "", false
+	return values
 }
 
 func employment(structured *string, text string, langs map[string]Language) *jobs.EmploymentType {
-	if value, ok := matchStructuredTerm(structured, langs, func(l Language) []Terms { return l.Employment }); ok {
-		return new(jobs.EmploymentType(value))
+	if values := structuredTermValues(structured, langs, func(l Language) []Terms { return l.Employment }); len(values) > 0 {
+		return new(jobs.EmploymentType(values[0]))
 	}
 	matches := findTerms(text, langs, func(l Language) []Terms { return l.Employment })
 	if len(matches) == 0 {
@@ -332,7 +333,7 @@ func remotePolicy(remote *bool, workplace *string, text string, langs map[string
 
 func structuredRemotePolicy(remote *bool, workplace *string, langs map[string]Language) (*jobs.RemotePolicy, bool) {
 	var evidence []jobs.RemotePolicy
-	if value, ok := matchStructuredTerm(workplace, langs, func(l Language) []Terms { return l.Remote }); ok {
+	for _, value := range structuredTermValues(workplace, langs, func(l Language) []Terms { return l.Remote }) {
 		evidence = append(evidence, jobs.RemotePolicy(value))
 	}
 	if remote != nil && *remote {

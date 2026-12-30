@@ -131,36 +131,50 @@ func items(d *xml.Decoder, name string, project func(*xml.Decoder, xml.StartElem
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Local != name {
-				if err := d.Skip(); err != nil {
-					return nil, parseError(err)
-				}
-				continue
-			}
-			if read == maxItems {
-				return nil, &fetcherr.Error{
-					Provider: "rss",
-					Kind:     httpfetch.TooLarge,
-					Err:      fmt.Errorf("feed carries more than %d items", maxItems),
-				}
-			}
-			read++
-			posting, err := project(d, t)
+			posting, ok, err := decodeItem(d, t, name, &read, project)
 			if err != nil {
 				return nil, err
 			}
-			if posting.ExternalID == "" {
-				continue
+			if ok {
+				postings = appendUniquePosting(postings, seen, posting)
 			}
-			if _, duplicate := seen[posting.ExternalID]; duplicate {
-				continue
-			}
-			seen[posting.ExternalID] = struct{}{}
-			postings = append(postings, posting)
 		case xml.EndElement:
 			return postings, nil
 		}
 	}
+}
+
+func decodeItem(d *xml.Decoder, start xml.StartElement, name string, read *int, project func(*xml.Decoder, xml.StartElement) (jobs.Posting, error)) (jobs.Posting, bool, error) {
+	if start.Name.Local != name {
+		if err := d.Skip(); err != nil {
+			return jobs.Posting{}, false, parseError(err)
+		}
+		return jobs.Posting{}, false, nil
+	}
+	if *read == maxItems {
+		return jobs.Posting{}, false, &fetcherr.Error{
+			Provider: "rss",
+			Kind:     httpfetch.TooLarge,
+			Err:      fmt.Errorf("feed carries more than %d items", maxItems),
+		}
+	}
+	*read++
+	posting, err := project(d, start)
+	if err != nil {
+		return jobs.Posting{}, false, err
+	}
+	return posting, true, nil
+}
+
+func appendUniquePosting(postings []jobs.Posting, seen map[string]struct{}, posting jobs.Posting) []jobs.Posting {
+	if posting.ExternalID == "" {
+		return postings
+	}
+	if _, duplicate := seen[posting.ExternalID]; duplicate {
+		return postings
+	}
+	seen[posting.ExternalID] = struct{}{}
+	return append(postings, posting)
 }
 
 func projectRSS(d *xml.Decoder, start xml.StartElement) (jobs.Posting, error) {

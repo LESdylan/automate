@@ -160,6 +160,31 @@ func TestDecodeAtomDescription(t *testing.T) {
 	}
 }
 
+func assertUninterpretedPosting(t *testing.T, body []byte, wantTitle, wantDescrip string) {
+	t.Helper()
+	posting := decodeOne(t, body)
+	if posting.Title == nil || *posting.Title != wantTitle {
+		t.Errorf("Title = %v, want %q", posting.Title, wantTitle)
+	}
+	if wantDescrip == "" {
+		if posting.Description != nil {
+			t.Errorf("Description = %v, want unknown", posting.Description)
+		}
+	} else if posting.Description == nil || *posting.Description != wantDescrip {
+		t.Errorf("Description = %v, want %q", posting.Description, wantDescrip)
+	}
+	assertNoInferredFields(t, posting)
+}
+
+func assertNoInferredFields(t *testing.T, posting jobs.Posting) {
+	t.Helper()
+	if posting.Locations != nil || posting.Compensation != nil || posting.ApplyURL != nil ||
+		posting.Remote != nil || posting.Listed != nil || posting.WorkplaceType != nil ||
+		posting.EmploymentType != nil || posting.Language != nil || posting.RelocationSupport != nil {
+		t.Errorf("posting carries inferred fields: %+v", posting)
+	}
+}
+
 func TestDecodeTextIsNotInterpreted(t *testing.T) {
 	for _, c := range []struct {
 		name        string
@@ -193,22 +218,7 @@ func TestDecodeTextIsNotInterpreted(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			posting := decodeOne(t, c.body)
-			if posting.Title == nil || *posting.Title != c.wantTitle {
-				t.Errorf("Title = %v, want %q", posting.Title, c.wantTitle)
-			}
-			if c.wantDescrip == "" {
-				if posting.Description != nil {
-					t.Errorf("Description = %v, want unknown", posting.Description)
-				}
-			} else if posting.Description == nil || *posting.Description != c.wantDescrip {
-				t.Errorf("Description = %v, want %q", posting.Description, c.wantDescrip)
-			}
-			if posting.Locations != nil || posting.Compensation != nil || posting.ApplyURL != nil ||
-				posting.Remote != nil || posting.Listed != nil || posting.WorkplaceType != nil ||
-				posting.EmploymentType != nil || posting.Language != nil || posting.RelocationSupport != nil {
-				t.Errorf("posting carries inferred fields: %+v", posting)
-			}
+			assertUninterpretedPosting(t, c.body, c.wantTitle, c.wantDescrip)
 		})
 	}
 }

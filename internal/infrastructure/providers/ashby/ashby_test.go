@@ -180,6 +180,39 @@ func TestFetchEmptyBoard(t *testing.T) {
 	}
 }
 
+func assertFailedFetch(t *testing.T, srv *httptest.Server, wantKind string) (application.FetchStats, error) {
+	t.Helper()
+	a := New(testClient(t, srv.URL, nil), srv.URL)
+	prior := sources.CacheState{
+		Pages:        map[string]sources.PageCache{pageKey(srv.URL, "lumenforge"): {ETag: new(`"v1"`)}},
+		SnapshotHash: new("prior"),
+	}
+	postings, next, notModified, stats, err := a.Fetch(context.Background(), sourceFor("lumenforge"), prior)
+	if err == nil {
+		t.Fatalf("Fetch succeeded, want %s error", wantKind)
+	}
+	if kind := string(classification(t, err).Kind); kind != wantKind {
+		t.Errorf("kind = %q, want %q", kind, wantKind)
+	}
+	if postings != nil || notModified || !reflect.DeepEqual(next, prior) {
+		t.Errorf("postings = %+v, notModified = %v, cache = %+v; want none, false, preserved baseline", postings, notModified, next)
+	}
+	return stats, err
+}
+
+func assertRetryClassification(t *testing.T, err error, wantKind string, wantRetry time.Duration) {
+	t.Helper()
+	if !strings.Contains(err.Error(), wantKind) {
+		t.Errorf("error %q does not name the classification", err)
+	}
+	if got := fetcherr.RetryAfter(err); got != wantRetry {
+		t.Errorf("cooldown = %v, want %v", got, wantRetry)
+	}
+	if got := transportError(t, err).RetryAfter; got != wantRetry {
+		t.Errorf("Retry-After = %v, want %v", got, wantRetry)
+	}
+}
+
 func TestFetchMalformedBody(t *testing.T) {
 	for _, c := range []struct{ name, body string }{
 		{"fixture", string(fixture(t, "malformed.json"))},
@@ -200,27 +233,7 @@ func TestFetchMalformedBody(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, c.body) })
-			a := New(testClient(t, srv.URL, nil), srv.URL)
-			prior := sources.CacheState{
-				Pages:        map[string]sources.PageCache{pageKey(srv.URL, "lumenforge"): {ETag: new(`"v1"`)}},
-				SnapshotHash: new("prior"),
-			}
-			postings, next, notModified, stats, err := a.Fetch(context.Background(), sourceFor("lumenforge"), prior)
-			if err == nil {
-				t.Fatal("Fetch accepted a malformed board")
-			}
-			if kind := string(classification(t, err).Kind); kind != "malformed" {
-				t.Errorf("kind = %q, want malformed", kind)
-			}
-			if postings != nil {
-				t.Errorf("postings = %+v, want none", postings)
-			}
-			if notModified {
-				t.Error("notModified = true on a failure")
-			}
-			if !reflect.DeepEqual(next, prior) {
-				t.Errorf("cache = %+v, want the preserved baseline %+v", next, prior)
-			}
+			stats, _ := assertFailedFetch(t, srv, "malformed")
 			if stats.Requests != 1 {
 				t.Errorf("stats = %+v, want the request counted", stats)
 			}
@@ -250,31 +263,8 @@ func TestFetchStatusClassification(t *testing.T) {
 				}
 				w.WriteHeader(c.status)
 			})
-			a := New(testClient(t, srv.URL, nil), srv.URL)
-			prior := sources.CacheState{
-				Pages:        map[string]sources.PageCache{pageKey(srv.URL, "lumenforge"): {ETag: new(`"v1"`)}},
-				SnapshotHash: new("prior"),
-			}
-			postings, next, notModified, _, err := a.Fetch(context.Background(), sourceFor("lumenforge"), prior)
-			if err == nil {
-				t.Fatalf("Fetch accepted status %d", c.status)
-			}
-			failure := classification(t, err)
-			if string(failure.Kind) != c.wantKind {
-				t.Errorf("kind = %q, want %q", string(failure.Kind), c.wantKind)
-			}
-			if !strings.Contains(err.Error(), c.wantKind) {
-				t.Errorf("error %q does not name the classification", err)
-			}
-			if got := fetcherr.RetryAfter(err); got != c.wantRetry {
-				t.Errorf("cooldown = %v, want %v", got, c.wantRetry)
-			}
-			if got := transportError(t, err).RetryAfter; got != c.wantRetry {
-				t.Errorf("Retry-After = %v, want %v", got, c.wantRetry)
-			}
-			if postings != nil || notModified || !reflect.DeepEqual(next, prior) {
-				t.Errorf("postings = %+v, notModified = %v, cache = %+v; want none, false, preserved baseline", postings, notModified, next)
-			}
+			_, err := assertFailedFetch(t, srv, c.wantKind)
+			assertRetryClassification(t, err, c.wantKind, c.wantRetry)
 		})
 	}
 }
@@ -349,6 +339,27 @@ func TestFetchNotModified(t *testing.T) {
 	}
 }
 
+func assertPageBodyHash(t *testing.T, page sources.PageCache, body []byte) {
+	t.Helper()
+	if page.ETag != nil || page.LastModified != nil {
+		t.Errorf("page = %+v, want no validators stored", page)
+	}
+	if page.BodyHash == nil || *page.BodyHash != hashOf(body) {
+		t.Fatalf("page = %+v, want the body hash", page)
+	}
+}
+
+func assertNoConditionalHeaders(t *testing.T, mu *sync.Mutex, headers []string) {
+	t.Helper()
+	mu.Lock()
+	defer mu.Unlock()
+	for _, sent := range headers {
+		if sent != "" {
+			t.Errorf("conditional headers %q sent without server validators", sent)
+		}
+	}
+}
+
 func TestFetchBodyHashFallback(t *testing.T) {
 	var mu sync.Mutex
 	body := fixture(t, "board.json")
@@ -370,13 +381,7 @@ func TestFetchBodyHashFallback(t *testing.T) {
 	if notModified || len(postings) != 2 {
 		t.Fatalf("notModified = %v, postings = %d; want false and 2", notModified, len(postings))
 	}
-	page := first.Pages[key]
-	if page.ETag != nil || page.LastModified != nil {
-		t.Errorf("page = %+v, want no validators stored", page)
-	}
-	if page.BodyHash == nil || *page.BodyHash != hashOf(body) {
-		t.Fatalf("page = %+v, want the body hash", page)
-	}
+	assertPageBodyHash(t, first.Pages[key], body)
 
 	again, second, notModified, _, err := a.Fetch(context.Background(), sourceFor("lumenforge"), first)
 	if err != nil {
@@ -400,16 +405,8 @@ func TestFetchBodyHashFallback(t *testing.T) {
 	if notModified || len(third) != 0 {
 		t.Errorf("notModified = %v, postings = %d; want false and an empty snapshot", notModified, len(third))
 	}
-	if page := next.Pages[key]; page.BodyHash == nil || *page.BodyHash != hashOf(changed) {
-		t.Errorf("page = %+v, want the new body hash", page)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for _, sent := range conditional {
-		if sent != "" {
-			t.Errorf("conditional headers %q sent without server validators", sent)
-		}
-	}
+	assertPageBodyHash(t, next.Pages[key], changed)
+	assertNoConditionalHeaders(t, &mu, conditional)
 }
 
 func TestFetchRejectsInvalidSource(t *testing.T) {

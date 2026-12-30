@@ -40,35 +40,17 @@ func Recognize(raw string) (sources.Provider, string, error) {
 			return provider, strings.ToLower(token), nil
 		}
 	}
+	return recognizeURL(candidate)
+}
+
+func recognizeURL(candidate string) (sources.Provider, string, error) {
 	u, err := url.Parse(candidate)
 	if err != nil {
 		return "", "", fmt.Errorf("parse candidate: %w", err)
 	}
-	if u.Scheme != "https" {
-		return "", "", errors.New("candidate must use https")
-	}
-	if u.User != nil {
-		return "", "", errors.New("candidate must not carry user info")
-	}
-	if u.Port() != "" {
-		return "", "", errors.New("candidate must not carry a port")
-	}
-	host := strings.ToLower(u.Hostname())
-	if net.ParseIP(host) != nil {
-		return "", "", errors.New("candidate must not be an IP literal")
-	}
-	if strings.Contains(u.Host, "%") {
-		return "", "", errors.New("candidate host must not be percent-encoded")
-	}
-	board, ok := boardHosts[host]
-	if !ok {
-		return "", "", fmt.Errorf("host %q is not a supported board", host)
-	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return "", "", errors.New("candidate must not carry a query or fragment")
-	}
-	if strings.Contains(u.EscapedPath(), "%") {
-		return "", "", errors.New("candidate path must not be percent-encoded")
+	board, host, err := validateBoardURL(u)
+	if err != nil {
+		return "", "", err
 	}
 	if !strings.HasPrefix(u.Path, board.prefix) {
 		return "", "", fmt.Errorf("candidate path does not match host %q", host)
@@ -81,6 +63,36 @@ func Recognize(raw string) (sources.Provider, string, error) {
 		return "", "", fmt.Errorf("candidate identity: %w", err)
 	}
 	return board.provider, strings.ToLower(token), nil
+}
+
+func validateBoardURL(u *url.URL) (boardHost, string, error) {
+	if u.Scheme != "https" {
+		return boardHost{}, "", errors.New("candidate must use https")
+	}
+	if u.User != nil {
+		return boardHost{}, "", errors.New("candidate must not carry user info")
+	}
+	if u.Port() != "" {
+		return boardHost{}, "", errors.New("candidate must not carry a port")
+	}
+	host := strings.ToLower(u.Hostname())
+	if net.ParseIP(host) != nil {
+		return boardHost{}, "", errors.New("candidate must not be an IP literal")
+	}
+	if strings.Contains(u.Host, "%") {
+		return boardHost{}, "", errors.New("candidate host must not be percent-encoded")
+	}
+	board, ok := boardHosts[host]
+	if !ok {
+		return boardHost{}, "", fmt.Errorf("host %q is not a supported board", host)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return boardHost{}, "", errors.New("candidate must not carry a query or fragment")
+	}
+	if strings.Contains(u.EscapedPath(), "%") {
+		return boardHost{}, "", errors.New("candidate path must not be percent-encoded")
+	}
+	return board, host, nil
 }
 
 func splitProviderToken(candidate string) (sources.Provider, string, bool) {

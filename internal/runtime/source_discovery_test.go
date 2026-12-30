@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/tick"
 	"github.com/LESdylan/automate/internal/config"
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
@@ -48,52 +49,72 @@ func TestSourceDiscoveryStepOrderAndValidation(t *testing.T) {
 	defer srv.Close()
 	for _, auto := range []bool{false, true} {
 		t.Run(fmt.Sprintf("auto_activate=%v", auto), func(t *testing.T) {
-			c := sourceDiscoveryConfig(t, srv.URL, auto)
-			r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = r.Close() })
-			if _, err := r.sources.GetSource(t.Context(), "greenhouse:orbit"); !errors.Is(err, app.ErrNotFound) {
-				t.Fatalf("startup stored the candidate before any tick: %v", err)
-			}
-			report, err := r.Run(t.Context())
-			if err != nil || report.Outcome != "completed" {
-				t.Fatal(report, err)
-			}
-			var names []string
-			for _, step := range report.Steps {
-				names = append(names, step.Name)
-			}
-			collection, discovery := slices.Index(names, "discovery"), slices.Index(names, "source-discovery")
-			if collection < 0 || discovery < 0 || discovery <= collection {
-				t.Fatalf("step order = %v, want source-discovery after discovery", names)
-			}
-			src, err := r.sources.GetSource(t.Context(), "greenhouse:orbit")
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := sources.Validated
-			if auto {
-				want = sources.Active
-			}
-			if src.State != want {
-				t.Fatalf("candidate = %+v, want %s", src, want)
-			}
-			if auto && (!src.Enabled || src.BaselineComplete || src.Priority != sources.Normal) {
-				t.Fatalf("activated source = %+v, want enabled normal with a silent baseline", src)
-			}
-			usage, err := r.Governor.GetUsage(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if usage.Used["source_validation_requests"] != 1 {
-				t.Fatalf("dedicated usage = %d, want 1", usage.Used["source_validation_requests"])
-			}
-			if usage.Used["http_requests"] != 0 {
-				t.Fatalf("validation spent the collection allowance: %d", usage.Used["http_requests"])
-			}
+			assertSourceDiscoveryCase(t, srv.URL, auto)
 		})
+	}
+}
+
+func assertSourceDiscoveryCase(t *testing.T, srvURL string, auto bool) {
+	t.Helper()
+	c := sourceDiscoveryConfig(t, srvURL, auto)
+	r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	if _, err := r.sources.GetSource(t.Context(), "greenhouse:orbit"); !errors.Is(err, app.ErrNotFound) {
+		t.Fatalf("startup stored the candidate before any tick: %v", err)
+	}
+	report, err := r.Run(t.Context())
+	if err != nil || report.Outcome != "completed" {
+		t.Fatal(report, err)
+	}
+	assertDiscoveryStepOrder(t, report.Steps)
+	assertValidatedCandidate(t, r, auto)
+	assertSourceDiscoveryUsage(t, r)
+}
+
+func assertDiscoveryStepOrder(t *testing.T, steps []tick.StepReport) {
+	t.Helper()
+	var names []string
+	for _, step := range steps {
+		names = append(names, step.Name)
+	}
+	collection, discovery := slices.Index(names, "discovery"), slices.Index(names, "source-discovery")
+	if collection < 0 || discovery < 0 || discovery <= collection {
+		t.Fatalf("step order = %v, want source-discovery after discovery", names)
+	}
+}
+
+func assertValidatedCandidate(t *testing.T, r *Runtime, auto bool) {
+	t.Helper()
+	src, err := r.sources.GetSource(t.Context(), "greenhouse:orbit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sources.Validated
+	if auto {
+		want = sources.Active
+	}
+	if src.State != want {
+		t.Fatalf("candidate = %+v, want %s", src, want)
+	}
+	if auto && (!src.Enabled || src.BaselineComplete || src.Priority != sources.Normal) {
+		t.Fatalf("activated source = %+v, want enabled normal with a silent baseline", src)
+	}
+}
+
+func assertSourceDiscoveryUsage(t *testing.T, r *Runtime) {
+	t.Helper()
+	usage, err := r.Governor.GetUsage(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.Used["source_validation_requests"] != 1 {
+		t.Fatalf("dedicated usage = %d, want 1", usage.Used["source_validation_requests"])
+	}
+	if usage.Used["http_requests"] != 0 {
+		t.Fatalf("validation spent the collection allowance: %d", usage.Used["http_requests"])
 	}
 }
 

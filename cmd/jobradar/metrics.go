@@ -24,7 +24,7 @@ const (
 func startMetrics(ctx context.Context, c config.Config, r *runtime.Runtime, logger *slog.Logger) (func(), error) {
 	handler := r.MetricsHandler()
 	if handler == nil {
-		return func() {}, nil
+		return nil, nil
 	}
 	var lc net.ListenConfig
 	l, err := lc.Listen(ctx, "tcp", c.Metrics.Listen)

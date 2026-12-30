@@ -12,21 +12,10 @@ import (
 )
 
 func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedAt time.Time) (jobs.Job, error) {
-	if err := posting.Validate(); err != nil {
-		return jobs.Job{}, fmt.Errorf("normalize posting: %w", err)
+	if err := validateJobInput(source, posting, observedAt); err != nil {
+		return jobs.Job{}, err
 	}
-	if strings.TrimSpace(source.SourceID) == "" || strings.TrimSpace(source.CompanyID) == "" {
-		return jobs.Job{}, errors.New("normalize: missing source or company ID")
-	}
-	if observedAt.IsZero() {
-		return jobs.Job{}, errors.New("normalize: missing observation time")
-	}
-	langs := lexicon.Languages
-	if posting.Language != nil {
-		if lang, ok := langs[languageCode(*posting.Language)]; ok {
-			langs = map[string]Language{languageCode(*posting.Language): lang}
-		}
-	}
+	langs := selectLanguages(lexicon, posting.Language)
 	j := jobs.Job{
 		JobID:             jobs.NewID(source.SourceID, posting.ExternalID),
 		ExternalID:        posting.ExternalID,
@@ -39,10 +28,44 @@ func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedA
 		Status:            jobs.Active,
 		PublishedAt:       posting.PublishedAt,
 		ProviderUpdatedAt: posting.ProviderUpdatedAt,
+		Title:             optionalText(posting.Title),
+		Location:          normalizedLocations(posting.Locations),
+		Category:          optionalText(posting.Department),
 	}
-	j.Title = optionalText(posting.Title)
-	j.Location = normalizedLocations(posting.Locations)
-	j.Category = optionalText(posting.Department)
+	if err := applyJobURLs(&j, posting); err != nil {
+		return jobs.Job{}, err
+	}
+	applyExtractedFields(&j, lexicon, langs, posting)
+	j.Salary = salary(posting.Compensation)
+	j.ContentHash = jobs.ContentHash(j)
+	return j, nil
+}
+
+func validateJobInput(source sources.Source, posting jobs.Posting, observedAt time.Time) error {
+	if err := posting.Validate(); err != nil {
+		return fmt.Errorf("normalize posting: %w", err)
+	}
+	if strings.TrimSpace(source.SourceID) == "" || strings.TrimSpace(source.CompanyID) == "" {
+		return errors.New("normalize: missing source or company ID")
+	}
+	if observedAt.IsZero() {
+		return errors.New("normalize: missing observation time")
+	}
+	return nil
+}
+
+func selectLanguages(lexicon Lexicon, raw *string) map[string]Language {
+	if raw == nil {
+		return lexicon.Languages
+	}
+	code := languageCode(*raw)
+	if lang, ok := lexicon.Languages[code]; ok {
+		return map[string]Language{code: lang}
+	}
+	return lexicon.Languages
+}
+
+func applyJobURLs(j *jobs.Job, posting jobs.Posting) error {
 	original := posting.ApplyURL
 	if original == nil {
 		original = posting.ListingURL
@@ -51,14 +74,19 @@ func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedA
 	if listed == nil {
 		listed = original
 	}
-	if original != nil {
-		canonical, err := CanonicalURL(*listed)
-		if err != nil {
-			return jobs.Job{}, fmt.Errorf("normalize application URL: %w", err)
-		}
-		j.OriginalApplicationURL = original
-		j.CanonicalURL = new(canonical)
+	if original == nil {
+		return nil
 	}
+	canonical, err := CanonicalURL(*listed)
+	if err != nil {
+		return fmt.Errorf("normalize application URL: %w", err)
+	}
+	j.OriginalApplicationURL = original
+	j.CanonicalURL = new(canonical)
+	return nil
+}
+
+func applyExtractedFields(j *jobs.Job, lexicon Lexicon, langs map[string]Language, posting jobs.Posting) {
 	title, desc := "", ""
 	if j.Title != nil {
 		title = *j.Title
@@ -90,9 +118,6 @@ func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedA
 	if j.Country == nil {
 		j.Country = country(strings.TrimSpace(title + " " + locationText))
 	}
-	j.Salary = salary(posting.Compensation)
-	j.ContentHash = jobs.ContentHash(j)
-	return j, nil
 }
 
 func languageCode(raw string) string {

@@ -88,7 +88,10 @@ func TestMetricsListenerDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stop()
+	if stop != nil {
+		defer stop()
+		t.Fatal("a disabled registry must not return a stop function")
+	}
 	dialer := &net.Dialer{Timeout: time.Second}
 	conn, err := dialer.DialContext(t.Context(), "tcp", c.Metrics.Listen)
 	if err == nil {

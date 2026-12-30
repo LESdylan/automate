@@ -152,15 +152,8 @@ func (s Salary) Validate() error {
 }
 
 func (j Job) Validate() error {
-	for _, id := range []string{j.JobID, j.ExternalID, j.SourceID, j.CompanyID, j.ContentHash} {
-		if strings.TrimSpace(id) == "" {
-			return errors.New("missing job identity or hash")
-		}
-	}
-	for _, id := range []*string{j.RepostOf, j.PossibleDuplicateOf} {
-		if id != nil && strings.TrimSpace(*id) == "" {
-			return errors.New("empty related job ID")
-		}
+	if err := validateJobIDs(j); err != nil {
+		return err
 	}
 	if j.FirstObservedAt.IsZero() || j.LastObservedAt.Before(j.FirstObservedAt) || j.LastUpdatedAt.Before(j.FirstObservedAt) {
 		return errors.New("invalid observation or update time")
@@ -171,6 +164,35 @@ func (j Job) Validate() error {
 	if j.Excerpt != nil && len(*j.Excerpt) > 1024 {
 		return errors.New("excerpt exceeds 1 KB")
 	}
+	if err := validateJobEnums(j); err != nil {
+		return err
+	}
+	if err := validateJobExperience(j.ExperienceMinYears, j.ExperienceMaxYears); err != nil {
+		return err
+	}
+	for _, raw := range []*string{j.OriginalApplicationURL, j.CanonicalURL} {
+		if err := validateURL(raw); err != nil {
+			return fmt.Errorf("application: %w", err)
+		}
+	}
+	return j.Salary.Validate()
+}
+
+func validateJobIDs(j Job) error {
+	for _, id := range []string{j.JobID, j.ExternalID, j.SourceID, j.CompanyID, j.ContentHash} {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("missing job identity or hash")
+		}
+	}
+	for _, id := range []*string{j.RepostOf, j.PossibleDuplicateOf} {
+		if id != nil && strings.TrimSpace(*id) == "" {
+			return errors.New("empty related job ID")
+		}
+	}
+	return nil
+}
+
+func validateJobEnums(j Job) error {
 	if j.EmploymentType != nil {
 		switch *j.EmploymentType {
 		case FullTime, PartTime, Contract, Temporary, Internship, Apprenticeship:
@@ -192,18 +214,17 @@ func (j Job) Validate() error {
 			return errors.New("invalid seniority")
 		}
 	}
-	for _, years := range []*float64{j.ExperienceMinYears, j.ExperienceMaxYears} {
+	return nil
+}
+
+func validateJobExperience(minYears, maxYears *float64) error {
+	for _, years := range []*float64{minYears, maxYears} {
 		if years != nil && (*years < 0 || math.IsNaN(*years) || math.IsInf(*years, 0)) {
 			return errors.New("invalid experience")
 		}
 	}
-	if j.ExperienceMinYears != nil && j.ExperienceMaxYears != nil && *j.ExperienceMinYears > *j.ExperienceMaxYears {
+	if minYears != nil && maxYears != nil && *minYears > *maxYears {
 		return errors.New("experience maximum below minimum")
 	}
-	for _, raw := range []*string{j.OriginalApplicationURL, j.CanonicalURL} {
-		if err := validateURL(raw); err != nil {
-			return fmt.Errorf("application: %w", err)
-		}
-	}
-	return j.Salary.Validate()
+	return nil
 }

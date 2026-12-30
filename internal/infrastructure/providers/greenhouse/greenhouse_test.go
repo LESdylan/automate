@@ -141,6 +141,37 @@ func TestNewBaseURL(t *testing.T) {
 	}
 }
 
+func mustParseRFC3339(t *testing.T, raw string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed
+}
+
+func assertBoardRequest(t *testing.T, r *http.Request) {
+	t.Helper()
+	if r.Method != http.MethodGet {
+		t.Errorf("method = %q, want GET", r.Method)
+	}
+	if r.URL.Path != "/v1/boards/orbit/jobs" {
+		t.Errorf("path = %q", r.URL.Path)
+	}
+	if r.URL.RawQuery != "content=true" {
+		t.Errorf("query = %q", r.URL.RawQuery)
+	}
+}
+
+func assertNoUndocumentedFields(t *testing.T, postings []jobs.Posting) {
+	t.Helper()
+	for _, p := range postings {
+		if p.Remote != nil || p.Listed != nil || p.WorkplaceType != nil || p.EmploymentType != nil || p.Compensation != nil {
+			t.Errorf("posting %s carries undocumented fields: %+v", p.ExternalID, p)
+		}
+	}
+}
+
 func TestFetchMapsBoard(t *testing.T) {
 	body, err := os.ReadFile("testdata/board.json")
 	if err != nil {
@@ -149,15 +180,7 @@ func TestFetchMapsBoard(t *testing.T) {
 	var hits atomic.Int64
 	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		if r.Method != http.MethodGet {
-			t.Errorf("method = %q, want GET", r.Method)
-		}
-		if r.URL.Path != "/v1/boards/orbit/jobs" {
-			t.Errorf("path = %q", r.URL.Path)
-		}
-		if r.URL.RawQuery != "content=true" {
-			t.Errorf("query = %q", r.URL.RawQuery)
-		}
+		assertBoardRequest(t, r)
 		w.Header().Set("ETag", `"board-v1"`)
 		w.Header().Set("Last-Modified", "Wed, 31 Dec 2025 23:59:59 GMT")
 		_, _ = w.Write(body)
@@ -175,15 +198,9 @@ func TestFetchMapsBoard(t *testing.T) {
 		t.Errorf("server hits = %d, want 1", hits.Load())
 	}
 	updated1 := time.Date(2026, 1, 15, 9, 30, 0, 0, time.UTC)
-	updated2, err := time.Parse(time.RFC3339, "2026-02-01T14:00:00-05:00")
-	if err != nil {
-		t.Fatal(err)
-	}
+	updated2 := mustParseRFC3339(t, "2026-02-01T14:00:00-05:00")
 	published1 := time.Date(2026, 1, 10, 8, 0, 0, 0, time.UTC)
-	published2, err := time.Parse(time.RFC3339, "2026-01-20T09:00:00-05:00")
-	if err != nil {
-		t.Fatal(err)
-	}
+	published2 := mustParseRFC3339(t, "2026-01-20T09:00:00-05:00")
 	want := []jobs.Posting{
 		{
 			ExternalID:        "4001",
@@ -213,11 +230,7 @@ func TestFetchMapsBoard(t *testing.T) {
 	if !postingsEqual(postings, want) {
 		t.Errorf("postings = %+v, want %+v", postings, want)
 	}
-	for _, p := range postings {
-		if p.Remote != nil || p.Listed != nil || p.WorkplaceType != nil || p.EmploymentType != nil || p.Compensation != nil {
-			t.Errorf("posting %s carries undocumented fields: %+v", p.ExternalID, p)
-		}
-	}
+	assertNoUndocumentedFields(t, postings)
 	requestURL := srv.URL + "/v1/boards/orbit/jobs?content=true"
 	wantStats := application.FetchStats{
 		Requests: 1,
@@ -298,6 +311,41 @@ func TestFetchMissingOptionalFields(t *testing.T) {
 	}
 }
 
+func fetchSingleJobField(t *testing.T, fieldName, raw string, omit bool) jobs.Posting {
+	t.Helper()
+	field := ""
+	if !omit {
+		field = fmt.Sprintf(`,"%s":%s`, fieldName, raw)
+	}
+	payload := fmt.Sprintf(`{"jobs":[{"id":1,"title":"T","absolute_url":"https://orbit.example/jobs/1"%s}]}`, field)
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, payload)
+	})
+	a := New(newClient(t, clientConfig(t, srv.URL)), srv.URL)
+	postings, _, _, _, err := a.Fetch(context.Background(), testSource(t, "orbit"), sources.CacheState{})
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(postings) != 1 {
+		t.Fatalf("postings = %d, want 1", len(postings))
+	}
+	return postings[0]
+}
+
+func assertOptionalTimestamp(t *testing.T, got *time.Time, wantRFC string) {
+	t.Helper()
+	if wantRFC == "" {
+		if got != nil {
+			t.Errorf("timestamp = %v, want unknown", got)
+		}
+		return
+	}
+	want := mustParseRFC3339(t, wantRFC)
+	if got == nil || !got.Equal(want) {
+		t.Errorf("timestamp = %v, want %v", got, want)
+	}
+}
+
 func TestFetchTimestampStrictness(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -314,36 +362,8 @@ func TestFetchTimestampStrictness(t *testing.T) {
 		{"absent", ``, true, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			field := ""
-			if !c.omit {
-				field = fmt.Sprintf(`,"updated_at":%s`, c.raw)
-			}
-			payload := fmt.Sprintf(`{"jobs":[{"id":1,"title":"T","absolute_url":"https://orbit.example/jobs/1"%s}]}`, field)
-			srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.WriteString(w, payload)
-			})
-			a := New(newClient(t, clientConfig(t, srv.URL)), srv.URL)
-			postings, _, _, _, err := a.Fetch(context.Background(), testSource(t, "orbit"), sources.CacheState{})
-			if err != nil {
-				t.Fatalf("Fetch: %v", err)
-			}
-			if len(postings) != 1 {
-				t.Fatalf("postings = %d, want 1", len(postings))
-			}
-			got := postings[0].ProviderUpdatedAt
-			if c.wantRFC == "" {
-				if got != nil {
-					t.Errorf("ProviderUpdatedAt = %v, want unknown", got)
-				}
-				return
-			}
-			want, err := time.Parse(time.RFC3339, c.wantRFC)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got == nil || !got.Equal(want) {
-				t.Errorf("ProviderUpdatedAt = %v, want %v", got, want)
-			}
+			p := fetchSingleJobField(t, "updated_at", c.raw, c.omit)
+			assertOptionalTimestamp(t, p.ProviderUpdatedAt, c.wantRFC)
 		})
 	}
 }
@@ -454,36 +474,8 @@ func TestFetchFirstPublished(t *testing.T) {
 		{"absent", ``, true, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			field := ""
-			if !c.omit {
-				field = fmt.Sprintf(`,"first_published":%s`, c.raw)
-			}
-			payload := fmt.Sprintf(`{"jobs":[{"id":1,"title":"T","absolute_url":"https://orbit.example/jobs/1"%s}]}`, field)
-			srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.WriteString(w, payload)
-			})
-			a := New(newClient(t, clientConfig(t, srv.URL)), srv.URL)
-			postings, _, _, _, err := a.Fetch(context.Background(), testSource(t, "orbit"), sources.CacheState{})
-			if err != nil {
-				t.Fatalf("Fetch: %v", err)
-			}
-			if len(postings) != 1 {
-				t.Fatalf("postings = %d, want 1", len(postings))
-			}
-			got := postings[0].PublishedAt
-			if c.wantRFC == "" {
-				if got != nil {
-					t.Errorf("PublishedAt = %v, want unknown", got)
-				}
-				return
-			}
-			want, err := time.Parse(time.RFC3339, c.wantRFC)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got == nil || !got.Equal(want) {
-				t.Errorf("PublishedAt = %v, want %v", got, want)
-			}
+			p := fetchSingleJobField(t, "first_published", c.raw, c.omit)
+			assertOptionalTimestamp(t, p.PublishedAt, c.wantRFC)
 		})
 	}
 }
@@ -549,6 +541,26 @@ func TestFetchNotFound(t *testing.T) {
 	}
 }
 
+func assertRateLimitedError(t *testing.T, err error, wantDelay time.Duration) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if kind := kindOf(t, err); kind != "rate_limited" {
+		t.Errorf("kind = %s, want rate_limited", kind)
+	}
+	var fe httpfetch.Error
+	if !errors.As(err, &fe) {
+		t.Fatalf("httpfetch error lost from the chain: %v", err)
+	}
+	if fe.RetryAfter != wantDelay {
+		t.Errorf("RetryAfter = %v, want %v", fe.RetryAfter, wantDelay)
+	}
+	if got := fetcherr.RetryAfter(err); got != wantDelay {
+		t.Errorf("cooldown = %v, want %v", got, wantDelay)
+	}
+}
+
 func TestFetchRateLimited(t *testing.T) {
 	for _, c := range []struct {
 		name       string
@@ -568,22 +580,7 @@ func TestFetchRateLimited(t *testing.T) {
 			a := New(newClient(t, clientConfig(t, srv.URL)), srv.URL)
 			prior := sources.CacheState{SnapshotHash: sp("keep")}
 			postings, next, notModified, _, err := a.Fetch(context.Background(), testSource(t, "orbit"), prior)
-			if err == nil {
-				t.Fatal("expected an error")
-			}
-			if kind := kindOf(t, err); kind != "rate_limited" {
-				t.Errorf("kind = %s, want rate_limited", kind)
-			}
-			var fe httpfetch.Error
-			if !errors.As(err, &fe) {
-				t.Fatalf("httpfetch error lost from the chain: %v", err)
-			}
-			if fe.RetryAfter != c.wantDelay {
-				t.Errorf("RetryAfter = %v, want %v", fe.RetryAfter, c.wantDelay)
-			}
-			if got := fetcherr.RetryAfter(err); got != c.wantDelay {
-				t.Errorf("cooldown = %v, want %v", got, c.wantDelay)
-			}
+			assertRateLimitedError(t, err, c.wantDelay)
 			if postings != nil || notModified || !reflect.DeepEqual(next, prior) {
 				t.Errorf("postings = %+v, notModified = %v, cache = %+v", postings, notModified, next)
 			}
@@ -656,6 +653,27 @@ func TestFetchNotModified(t *testing.T) {
 	}
 }
 
+func assertPageBodyHash(t *testing.T, page sources.PageCache, payload string) {
+	t.Helper()
+	if page.ETag != nil || page.LastModified != nil {
+		t.Errorf("validators stored without server validators: %+v", page)
+	}
+	if page.BodyHash == nil || *page.BodyHash != hashOf([]byte(payload)) {
+		t.Errorf("BodyHash = %v, want %s", page.BodyHash, hashOf([]byte(payload)))
+	}
+}
+
+func assertNoConditionalHeaders(t *testing.T, mu *sync.Mutex, conditional []string) {
+	t.Helper()
+	mu.Lock()
+	defer mu.Unlock()
+	for _, c := range conditional {
+		if c != "|" {
+			t.Errorf("conditional headers sent without validators: %q", c)
+		}
+	}
+}
+
 func TestFetchBodyHashFallback(t *testing.T) {
 	payloads := []string{
 		`{"jobs":[],"meta":{"total":0}}`,
@@ -685,13 +703,7 @@ func TestFetchBodyHashFallback(t *testing.T) {
 	if mod1 || len(postings1) != 0 {
 		t.Errorf("mod = %v, postings = %+v", mod1, postings1)
 	}
-	page := cache1.Pages[requestURL]
-	if page.ETag != nil || page.LastModified != nil {
-		t.Errorf("validators stored without server validators: %+v", page)
-	}
-	if page.BodyHash == nil || *page.BodyHash != hashOf([]byte(payloads[0])) {
-		t.Errorf("BodyHash = %v, want %s", page.BodyHash, hashOf([]byte(payloads[0])))
-	}
+	assertPageBodyHash(t, cache1.Pages[requestURL], payloads[0])
 	if cache1.SnapshotHash == nil || *cache1.SnapshotHash != hashOf([]byte(payloads[0])) {
 		t.Errorf("SnapshotHash = %v", cache1.SnapshotHash)
 	}
@@ -714,17 +726,8 @@ func TestFetchBodyHashFallback(t *testing.T) {
 	if mod3 || len(postings3) != 1 {
 		t.Errorf("mod = %v, postings = %+v, want changed", mod3, postings3)
 	}
-	if page3 := cache3.Pages[requestURL]; page3.BodyHash == nil || *page3.BodyHash != hashOf([]byte(payloads[2])) {
-		t.Errorf("BodyHash = %v, want %s", page3.BodyHash, hashOf([]byte(payloads[2])))
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	for _, c := range conditional {
-		if c != "|" {
-			t.Errorf("conditional headers sent without validators: %q", c)
-		}
-	}
+	assertPageBodyHash(t, cache3.Pages[requestURL], payloads[2])
+	assertNoConditionalHeaders(t, &mu, conditional)
 }
 
 func TestFetchOversizedBody(t *testing.T) {
@@ -779,6 +782,23 @@ func TestFetchRequestShape(t *testing.T) {
 	}
 }
 
+func assertInvalidSourceRejected(t *testing.T, a *Adapter, source sources.Source) {
+	t.Helper()
+	postings, next, notModified, _, err := a.Fetch(context.Background(), source, sources.CacheState{})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if kind := kindOf(t, err); kind != "forbidden" {
+		t.Errorf("kind = %s, want forbidden", kind)
+	}
+	if postings != nil || notModified {
+		t.Errorf("postings = %+v, notModified = %v", postings, notModified)
+	}
+	if next.Pages != nil || next.SnapshotHash != nil {
+		t.Errorf("cache = %+v, want unchanged empty", next)
+	}
+}
+
 func TestFetchInvalidSource(t *testing.T) {
 	var hits atomic.Int64
 	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -800,19 +820,7 @@ func TestFetchInvalidSource(t *testing.T) {
 		{"wrong provider", sources.Source{SourceID: "lever:orbit", Provider: sources.Lever, Token: "orbit", CompanyID: "co"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			postings, next, notModified, _, err := a.Fetch(context.Background(), c.source, sources.CacheState{})
-			if err == nil {
-				t.Fatal("expected an error")
-			}
-			if kind := kindOf(t, err); kind != "forbidden" {
-				t.Errorf("kind = %s, want forbidden", kind)
-			}
-			if postings != nil || notModified {
-				t.Errorf("postings = %+v, notModified = %v", postings, notModified)
-			}
-			if next.Pages != nil || next.SnapshotHash != nil {
-				t.Errorf("cache = %+v, want unchanged empty", next)
-			}
+			assertInvalidSourceRejected(t, a, c.source)
 		})
 	}
 	if hits.Load() != 0 {

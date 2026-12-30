@@ -41,15 +41,15 @@ func Text(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func Excerpt(s string, max int) string {
-	if max <= 0 {
-		max = DefaultExcerptLimit
+func Excerpt(s string, limit int) string {
+	if limit <= 0 {
+		limit = DefaultExcerptLimit
 	}
 	t := Text(s)
-	if len(t) <= max {
+	if len(t) <= limit {
 		return t
 	}
-	cut := max
+	cut := limit
 	for cut > 0 && !utf8.RuneStart(t[cut]) {
 		cut--
 	}

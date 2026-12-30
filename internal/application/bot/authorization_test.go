@@ -153,13 +153,13 @@ func TestRolesAreEnforced(t *testing.T) {
 			text := "/" + name + commandArguments(name)
 			before := f.shared(t)
 			reply := f.send(t, 30, memberTelegram, text)
-			if refused := reply == adminRefusal; refused != (role == "admin") {
+			if (reply == adminRefusal) != (role == "admin") {
 				t.Errorf("member reply = %q for role %s", reply, role)
 			}
 			if role == "admin" && f.shared(t) != before {
 				t.Error("a refused command changed shared state")
 			}
-			if reply := f.send(t, 31, allowedUser, text); reply == adminRefusal {
+			if f.send(t, 31, allowedUser, text) == adminRefusal {
 				t.Error("an admin was refused")
 			}
 		})
@@ -182,19 +182,7 @@ func TestMemberCannotReachAdminCommandsByVariation(t *testing.T) {
 func TestCommandsNeverTouchAnotherUser(t *testing.T) {
 	for name := range expectedCommandRoles() {
 		t.Run(name, func(t *testing.T) {
-			f := sharedFixture(t)
-			before := f.personal(t, domainUser)
-			for i, args := range []string{commandArguments(name), " " + domainUser, " " + jobA} {
-				reply := f.send(t, int64(30+i), memberTelegram, "/"+name+args)
-				for _, private := range []string{"Backend Engineer", "Platform Engineer", jobA, jobB, "paris", "1001"} {
-					if strings.Contains(reply, private) {
-						t.Errorf("reply to %q exposes %q: %s", args, private, reply)
-					}
-				}
-			}
-			if f.personal(t, domainUser) != before {
-				t.Error("another user's records changed")
-			}
+			assertCommandExposesNothing(t, sharedFixture(t), name)
 		})
 	}
 	f := sharedFixture(t)
@@ -203,39 +191,59 @@ func TestCommandsNeverTouchAnotherUser(t *testing.T) {
 	}
 }
 
+func assertCommandExposesNothing(t *testing.T, f botFixture, name string) {
+	t.Helper()
+	before := f.personal(t, domainUser)
+	for i, args := range []string{commandArguments(name), " " + domainUser, " " + jobA} {
+		reply := f.send(t, int64(30+i), memberTelegram, "/"+name+args)
+		for _, private := range []string{"Backend Engineer", "Platform Engineer", jobA, jobB, "paris", "1001"} {
+			if strings.Contains(reply, private) {
+				t.Errorf("reply to %q exposes %q: %s", args, private, reply)
+			}
+		}
+	}
+	if f.personal(t, domainUser) != before {
+		t.Error("another user's records changed")
+	}
+}
+
 func TestForgedCallbacksNeverTouchAnotherUser(t *testing.T) {
 	for action := range expectedCallbackRoles() {
 		t.Run(action, func(t *testing.T) {
-			f := sharedFixture(t)
-			if err := f.store.PutFeedback(t.Context(), candidates.UserFeedback{
-				UserID: domainUser, JobID: jobA, Preference: candidates.More, ChangedAt: epoch(), ActionID: "seed",
-			}, 0); err != nil {
-				t.Fatal(err)
-			}
-			before := f.personal(t, domainUser)
-			for i, target := range []string{
-				jobA, jobB, domainUser, "notice-" + jobA, domainUser + "/" + jobA, domainUser + "#" + jobA,
-				domainUser + ":" + jobA, "../" + domainUser + "/" + jobA,
-			} {
-				f.pressAs(t, int64(30+i), memberTelegram, action+":"+target)
-				if f.personal(t, domainUser) != before {
-					t.Fatalf("%s:%s changed another user's records", action, target)
-				}
-			}
-			if action == "more" || action == "less" {
-				if _, err := f.store.GetFeedback(t.Context(), memberUser, jobA); err != nil {
-					t.Errorf("the sender's own feedback is missing: %v", err)
-				}
-				return
-			}
-			own, err := f.store.GetApplication(t.Context(), memberUser, jobA)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if own.UserID != memberUser || own.History[len(own.History)-1].Actor != strconv.FormatInt(memberTelegram, 10) {
-				t.Errorf("own application = %+v", own)
-			}
+			assertForgedCallback(t, sharedFixture(t), action)
 		})
+	}
+}
+
+func assertForgedCallback(t *testing.T, f botFixture, action string) {
+	t.Helper()
+	if err := f.store.PutFeedback(t.Context(), candidates.UserFeedback{
+		UserID: domainUser, JobID: jobA, Preference: candidates.More, ChangedAt: epoch(), ActionID: "seed",
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	before := f.personal(t, domainUser)
+	for i, target := range []string{
+		jobA, jobB, domainUser, "notice-" + jobA, domainUser + "/" + jobA, domainUser + "#" + jobA,
+		domainUser + ":" + jobA, "../" + domainUser + "/" + jobA,
+	} {
+		f.pressAs(t, int64(30+i), memberTelegram, action+":"+target)
+		if f.personal(t, domainUser) != before {
+			t.Fatalf("%s:%s changed another user's records", action, target)
+		}
+	}
+	if action == "more" || action == "less" {
+		if _, err := f.store.GetFeedback(t.Context(), memberUser, jobA); err != nil {
+			t.Errorf("the sender's own feedback is missing: %v", err)
+		}
+		return
+	}
+	own, err := f.store.GetApplication(t.Context(), memberUser, jobA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own.UserID != memberUser || own.History[len(own.History)-1].Actor != strconv.FormatInt(memberTelegram, 10) {
+		t.Errorf("own application = %+v", own)
 	}
 }
 
@@ -256,35 +264,40 @@ func TestSharedChatIDNeverSelectsAnotherAccount(t *testing.T) {
 
 func TestDisabledAccountsAreRefusedEverything(t *testing.T) {
 	for telegram, id := range map[int64]string{memberTelegram: memberUser, allowedUser: domainUser} {
-		f := sharedFixture(t)
-		user, err := f.store.GetUser(t.Context(), id)
-		if err != nil {
-			t.Fatal(err)
+		assertDisabledAccountRefused(t, telegram, id)
+	}
+}
+
+func assertDisabledAccountRefused(t *testing.T, telegram int64, id string) {
+	t.Helper()
+	f := sharedFixture(t)
+	user, err := f.store.GetUser(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user.Enabled = false
+	if err := f.store.PutUser(t.Context(), user, user.Version); err != nil {
+		t.Fatal(err)
+	}
+	before, own := f.shared(t), f.personal(t, id)
+	update := int64(30)
+	for name := range expectedCommandRoles() {
+		if reply := f.send(t, update, telegram, "/"+name+commandArguments(name)); reply != disabledReply {
+			t.Errorf("%s /%s: reply = %q", id, name, reply)
 		}
-		user.Enabled = false
-		if err := f.store.PutUser(t.Context(), user, user.Version); err != nil {
-			t.Fatal(err)
+		update++
+	}
+	if reply := f.send(t, update, telegram, "/unknown"); reply != disabledReply {
+		t.Errorf("%s /unknown: reply = %q", id, reply)
+	}
+	for action := range expectedCallbackRoles() {
+		update++
+		if ack := f.pressAs(t, update, telegram, action+":"+jobC); ack != disabledReply {
+			t.Errorf("%s %s: ack = %q", id, action, ack)
 		}
-		before, own := f.shared(t), f.personal(t, id)
-		update := int64(30)
-		for name := range expectedCommandRoles() {
-			if reply := f.send(t, update, telegram, "/"+name+commandArguments(name)); reply != disabledReply {
-				t.Errorf("%s /%s: reply = %q", id, name, reply)
-			}
-			update++
-		}
-		if reply := f.send(t, update, telegram, "/unknown"); reply != disabledReply {
-			t.Errorf("%s /unknown: reply = %q", id, reply)
-		}
-		for action := range expectedCallbackRoles() {
-			update++
-			if ack := f.pressAs(t, update, telegram, action+":"+jobC); ack != disabledReply {
-				t.Errorf("%s %s: ack = %q", id, action, ack)
-			}
-		}
-		if f.shared(t) != before || f.personal(t, id) != own {
-			t.Errorf("%s: a disabled account changed records", id)
-		}
+	}
+	if f.shared(t) != before || f.personal(t, id) != own {
+		t.Errorf("%s: a disabled account changed records", id)
 	}
 }
 

@@ -10,6 +10,28 @@ import (
 	"time"
 )
 
+func assertHandlerMethodResponse(t *testing.T, method string, wantStatus int, wantAllow string) {
+	t.Helper()
+	r := NewRegistry()
+	rec := httptest.NewRecorder()
+	r.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, "/metrics", nil))
+	if rec.Code != wantStatus {
+		t.Fatalf("status %d, want %d", rec.Code, wantStatus)
+	}
+	if got := rec.Header().Get("Allow"); got != wantAllow {
+		t.Fatalf("Allow %q, want %q", got, wantAllow)
+	}
+	if wantStatus != http.StatusOK {
+		return
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/plain; version=0.0.4; charset=utf-8" {
+		t.Fatalf("Content-Type %q", got)
+	}
+	if rec.Body.String() != exposition(t, r) {
+		t.Fatalf("body differs from WriteTo:\n%s", rec.Body.String())
+	}
+}
+
 func TestHandlerMethod(t *testing.T) {
 	for _, c := range []struct {
 		method     string
@@ -25,23 +47,7 @@ func TestHandlerMethod(t *testing.T) {
 		{method: http.MethodOptions, wantStatus: http.StatusMethodNotAllowed, wantAllow: http.MethodGet},
 	} {
 		t.Run(c.method, func(t *testing.T) {
-			r := NewRegistry()
-			rec := httptest.NewRecorder()
-			r.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), c.method, "/metrics", nil))
-			if rec.Code != c.wantStatus {
-				t.Fatalf("status %d, want %d", rec.Code, c.wantStatus)
-			}
-			if got := rec.Header().Get("Allow"); got != c.wantAllow {
-				t.Fatalf("Allow %q, want %q", got, c.wantAllow)
-			}
-			if c.wantStatus == http.StatusOK {
-				if got := rec.Header().Get("Content-Type"); got != "text/plain; version=0.0.4; charset=utf-8" {
-					t.Fatalf("Content-Type %q", got)
-				}
-				if rec.Body.String() != exposition(t, r) {
-					t.Fatalf("body differs from WriteTo:\n%s", rec.Body.String())
-				}
-			}
+			assertHandlerMethodResponse(t, c.method, c.wantStatus, c.wantAllow)
 		})
 	}
 }

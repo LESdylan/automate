@@ -102,24 +102,8 @@ func (s *Step) collect(ctx context.Context, now time.Time) ([]*recipient, error)
 		if err != nil {
 			return nil, fmt.Errorf("list due notifications: %w", err)
 		}
-		for _, item := range page.Items {
-			r, ok := known[item.UserID]
-			if !ok {
-				if r, err = s.recipient(ctx, item.UserID, now); err != nil {
-					return nil, err
-				}
-				known[item.UserID] = r
-				if r.blocked && slices.Contains(s.cfg.UserIDs, item.UserID) {
-					settled++
-				}
-			}
-			if r.blocked || len(r.queue) >= s.cfg.MaxMessages {
-				continue
-			}
-			r.queue = append(r.queue, item)
-			if len(r.queue) == s.cfg.MaxMessages {
-				settled++
-			}
+		if err := s.collectPage(ctx, page.Items, known, &settled, now); err != nil {
+			return nil, err
 		}
 		if page.Cursor == "" || len(s.cfg.UserIDs) > 0 && settled >= len(s.cfg.UserIDs) {
 			break
@@ -129,6 +113,34 @@ func (s *Step) collect(ctx context.Context, now time.Time) ([]*recipient, error)
 		}
 		cursor = page.Cursor
 	}
+	return sortedRecipients(known), nil
+}
+
+func (s *Step) collectPage(ctx context.Context, items []candidates.NotificationOutbox, known map[string]*recipient, settled *int, now time.Time) error {
+	for _, item := range items {
+		r, ok := known[item.UserID]
+		if !ok {
+			var err error
+			if r, err = s.recipient(ctx, item.UserID, now); err != nil {
+				return err
+			}
+			known[item.UserID] = r
+			if r.blocked && slices.Contains(s.cfg.UserIDs, item.UserID) {
+				*settled++
+			}
+		}
+		if r.blocked || len(r.queue) >= s.cfg.MaxMessages {
+			continue
+		}
+		r.queue = append(r.queue, item)
+		if len(r.queue) == s.cfg.MaxMessages {
+			*settled++
+		}
+	}
+	return nil
+}
+
+func sortedRecipients(known map[string]*recipient) []*recipient {
 	var out []*recipient
 	for _, r := range known {
 		if len(r.queue) > 0 {
@@ -136,7 +148,7 @@ func (s *Step) collect(ctx context.Context, now time.Time) ([]*recipient, error)
 		}
 	}
 	slices.SortFunc(out, func(a, b *recipient) int { return strings.Compare(a.userID, b.userID) })
-	return out, nil
+	return out
 }
 
 func (s *Step) rotates() bool {

@@ -48,11 +48,11 @@ func (r *recorder) sleep(ctx context.Context, d time.Duration) error {
 	return nil
 }
 
-func (r *recorder) jitter(max time.Duration) time.Duration {
+func (r *recorder) jitter(limit time.Duration) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.jitters = append(r.jitters, max)
-	return max
+	r.jitters = append(r.jitters, limit)
+	return limit
 }
 
 func (r *recorder) advance(d time.Duration) {
@@ -245,16 +245,18 @@ func TestGetUserAgent(t *testing.T) {
 	}
 }
 
+type conditionalGetCase struct {
+	name             string
+	etag, lastMod    string
+	responseETag     string
+	wantNotModified  bool
+	wantETag         string
+	wantLastModified string
+	wantBody         string
+}
+
 func TestConditionalGet(t *testing.T) {
-	for _, c := range []struct {
-		name             string
-		etag, lastMod    string
-		responseETag     string
-		wantNotModified  bool
-		wantETag         string
-		wantLastModified string
-		wantBody         string
-	}{
+	for _, c := range []conditionalGetCase{
 		{
 			name:             "304 keeps previous validators",
 			etag:             `"v1"`,
@@ -278,39 +280,44 @@ func TestConditionalGet(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var gotETag, gotLastMod atomic.Value
-			gotETag.Store("")
-			gotLastMod.Store("")
-			srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
-				gotETag.Store(r.Header.Get("If-None-Match"))
-				gotLastMod.Store(r.Header.Get("If-Modified-Since"))
-				if c.responseETag != "" {
-					w.Header().Set("ETag", c.responseETag)
-				}
-				if r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "" {
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-				_, _ = io.WriteString(w, "fresh")
-			})
-			cl := newTestClient(t, serverConfig(t, srv.URL), newRecorder())
-			got, err := cl.Get(context.Background(), Request{URL: srv.URL + "/", ETag: c.etag, LastModified: c.lastMod})
-			if err != nil {
-				t.Fatalf("Get: %v", err)
-			}
-			if got.NotModified != c.wantNotModified || string(got.Body) != c.wantBody {
-				t.Errorf("NotModified = %v, body = %q", got.NotModified, got.Body)
-			}
-			if got.ETag != c.wantETag || got.LastModified != c.wantLastModified {
-				t.Errorf("validators = %q %q, want %q %q", got.ETag, got.LastModified, c.wantETag, c.wantLastModified)
-			}
-			if gotETag.Load() != c.etag || gotLastMod.Load() != c.lastMod {
-				t.Errorf("sent validators %v %v, want %q %q", gotETag.Load(), gotLastMod.Load(), c.etag, c.lastMod)
-			}
-			if got.NotModified && got.Bytes != 0 {
-				t.Errorf("Bytes = %d on 304", got.Bytes)
-			}
+			runConditionalGetCase(t, c)
 		})
+	}
+}
+
+func runConditionalGetCase(t *testing.T, c conditionalGetCase) {
+	t.Helper()
+	var gotETag, gotLastMod atomic.Value
+	gotETag.Store("")
+	gotLastMod.Store("")
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotETag.Store(r.Header.Get("If-None-Match"))
+		gotLastMod.Store(r.Header.Get("If-Modified-Since"))
+		if c.responseETag != "" {
+			w.Header().Set("ETag", c.responseETag)
+		}
+		if r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = io.WriteString(w, "fresh")
+	})
+	cl := newTestClient(t, serverConfig(t, srv.URL), newRecorder())
+	got, err := cl.Get(context.Background(), Request{URL: srv.URL + "/", ETag: c.etag, LastModified: c.lastMod})
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.NotModified != c.wantNotModified || string(got.Body) != c.wantBody {
+		t.Errorf("NotModified = %v, body = %q", got.NotModified, got.Body)
+	}
+	if got.ETag != c.wantETag || got.LastModified != c.wantLastModified {
+		t.Errorf("validators = %q %q, want %q %q", got.ETag, got.LastModified, c.wantETag, c.wantLastModified)
+	}
+	if gotETag.Load() != c.etag || gotLastMod.Load() != c.lastMod {
+		t.Errorf("sent validators %v %v, want %q %q", gotETag.Load(), gotLastMod.Load(), c.etag, c.lastMod)
+	}
+	if got.NotModified && got.Bytes != 0 {
+		t.Errorf("Bytes = %d on 304", got.Bytes)
 	}
 }
 
@@ -392,15 +399,17 @@ func TestReadCappedNeverExceedsCapPlusOne(t *testing.T) {
 	}
 }
 
+type retryCase struct {
+	name        string
+	statuses    []int
+	maxRetries  int
+	wantKind    Kind
+	wantAttempt int
+	wantSleeps  []time.Duration
+}
+
 func TestRetries(t *testing.T) {
-	for _, c := range []struct {
-		name        string
-		statuses    []int
-		maxRetries  int
-		wantKind    Kind
-		wantAttempt int
-		wantSleeps  []time.Duration
-	}{
+	for _, c := range []retryCase{
 		{
 			name:        "one transient then success",
 			statuses:    []int{500, 200},
@@ -454,48 +463,58 @@ func TestRetries(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var hits atomic.Int64
-			srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
-				n := int(hits.Add(1)) - 1
-				status := c.statuses[min(n, len(c.statuses)-1)]
-				w.WriteHeader(status)
-				if status == http.StatusOK {
-					_, _ = io.WriteString(w, "ok")
-				}
-			})
-			cfg := serverConfig(t, srv.URL)
-			if c.maxRetries != 0 {
-				cfg.MaxRetries = c.maxRetries
-			}
-			r := newRecorder()
-			cl := newTestClient(t, cfg, r)
-			got, err := cl.Get(context.Background(), Request{URL: srv.URL + "/"})
-			if int(hits.Load()) != c.wantAttempt {
-				t.Errorf("server hits = %d, want %d", hits.Load(), c.wantAttempt)
-			}
-			if c.wantKind == "" {
-				if err != nil {
-					t.Fatalf("Get: %v", err)
-				}
-				if got.Attempts != c.wantAttempt || string(got.Body) != "ok" {
-					t.Errorf("Attempts = %d, body = %q", got.Attempts, got.Body)
-				}
-			} else {
-				fe := errorOf(t, err)
-				if fe.Kind != c.wantKind {
-					t.Errorf("kind = %v, want %v", fe.Kind, c.wantKind)
-				}
-				if fe.Status != c.statuses[len(c.statuses)-1] {
-					t.Errorf("status = %d", fe.Status)
-				}
-			}
-			if sleeps := r.recordedSleeps(); !slices.Equal(sleeps, c.wantSleeps) {
-				t.Errorf("sleeps = %v, want %v", sleeps, c.wantSleeps)
-			}
-			if jitters := r.recordedJitters(); len(jitters) != len(c.wantSleeps) {
-				t.Errorf("jitters = %v, want %d calls", jitters, len(c.wantSleeps))
-			}
+			runRetryCase(t, c)
 		})
+	}
+}
+
+func runRetryCase(t *testing.T, c retryCase) {
+	t.Helper()
+	var hits atomic.Int64
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		n := int(hits.Add(1)) - 1
+		status := c.statuses[min(n, len(c.statuses)-1)]
+		w.WriteHeader(status)
+		if status == http.StatusOK {
+			_, _ = io.WriteString(w, "ok")
+		}
+	})
+	cfg := serverConfig(t, srv.URL)
+	if c.maxRetries != 0 {
+		cfg.MaxRetries = c.maxRetries
+	}
+	r := newRecorder()
+	cl := newTestClient(t, cfg, r)
+	got, err := cl.Get(context.Background(), Request{URL: srv.URL + "/"})
+	if int(hits.Load()) != c.wantAttempt {
+		t.Errorf("server hits = %d, want %d", hits.Load(), c.wantAttempt)
+	}
+	assertRetryOutcome(t, got, err, c)
+	if sleeps := r.recordedSleeps(); !slices.Equal(sleeps, c.wantSleeps) {
+		t.Errorf("sleeps = %v, want %v", sleeps, c.wantSleeps)
+	}
+	if jitters := r.recordedJitters(); len(jitters) != len(c.wantSleeps) {
+		t.Errorf("jitters = %v, want %d calls", jitters, len(c.wantSleeps))
+	}
+}
+
+func assertRetryOutcome(t *testing.T, got Response, err error, c retryCase) {
+	t.Helper()
+	if c.wantKind == "" {
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if got.Attempts != c.wantAttempt || string(got.Body) != "ok" {
+			t.Errorf("Attempts = %d, body = %q", got.Attempts, got.Body)
+		}
+		return
+	}
+	fe := errorOf(t, err)
+	if fe.Kind != c.wantKind {
+		t.Errorf("kind = %v, want %v", fe.Kind, c.wantKind)
+	}
+	if fe.Status != c.statuses[len(c.statuses)-1] {
+		t.Errorf("status = %d", fe.Status)
 	}
 }
 
@@ -655,7 +674,7 @@ func TestCanceledDuringBackoff(t *testing.T) {
 		return ctx.Err()
 	}
 	cfg := serverConfig(t, srv.URL)
-	cl, err := New(cfg, epoch, sleep, func(max time.Duration) time.Duration { return max })
+	cl, err := New(cfg, epoch, sleep, func(limit time.Duration) time.Duration { return limit })
 	if err != nil {
 		t.Fatal(err)
 	}

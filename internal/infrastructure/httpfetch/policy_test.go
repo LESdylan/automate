@@ -194,54 +194,61 @@ func TestGetOverHTTPS(t *testing.T) {
 	}
 }
 
+type redirectLimitCase struct {
+	name         string
+	steps        int
+	maxRedirects int
+	wantKind     Kind
+	wantHits     int
+}
+
 func TestRedirectLimits(t *testing.T) {
-	for _, c := range []struct {
-		name         string
-		steps        int
-		maxRedirects int
-		wantKind     Kind
-		wantHits     int
-	}{
+	for _, c := range []redirectLimitCase{
 		{"within the limit", 3, 3, "", 4},
 		{"one over the limit", 3, 2, Blocked, 3},
 		{"single redirect", 1, 1, "", 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var hits atomic.Int64
-			srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
-				hits.Add(1)
-				n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/r"))
-				if err != nil {
-					t.Errorf("path %q: %v", r.URL.Path, err)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				if n >= c.steps {
-					_, _ = io.WriteString(w, "done")
-					return
-				}
-				http.Redirect(w, r, fmt.Sprintf("/r%d", n+1), http.StatusFound)
-			})
-			cfg := serverConfig(t, srv.URL)
-			cfg.MaxRedirects = c.maxRedirects
-			cl := newTestClient(t, cfg, newRecorder())
-			got, err := cl.Get(context.Background(), Request{URL: srv.URL + "/r0"})
-			if int(hits.Load()) != c.wantHits {
-				t.Errorf("server hits = %d, want %d", hits.Load(), c.wantHits)
-			}
-			if c.wantKind == "" {
-				if err != nil {
-					t.Fatalf("Get: %v", err)
-				}
-				if string(got.Body) != "done" {
-					t.Errorf("body = %q", got.Body)
-				}
-				return
-			}
-			if errorOf(t, err).Kind != c.wantKind {
-				t.Errorf("kind = %v, want %v", errorOf(t, err).Kind, c.wantKind)
-			}
+			runRedirectLimitCase(t, c)
 		})
+	}
+}
+
+func runRedirectLimitCase(t *testing.T, c redirectLimitCase) {
+	t.Helper()
+	var hits atomic.Int64
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/r"))
+		if err != nil {
+			t.Errorf("path %q: %v", r.URL.Path, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if n >= c.steps {
+			_, _ = io.WriteString(w, "done")
+			return
+		}
+		http.Redirect(w, r, fmt.Sprintf("/r%d", n+1), http.StatusFound)
+	})
+	cfg := serverConfig(t, srv.URL)
+	cfg.MaxRedirects = c.maxRedirects
+	cl := newTestClient(t, cfg, newRecorder())
+	got, err := cl.Get(context.Background(), Request{URL: srv.URL + "/r0"})
+	if int(hits.Load()) != c.wantHits {
+		t.Errorf("server hits = %d, want %d", hits.Load(), c.wantHits)
+	}
+	if c.wantKind == "" {
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if string(got.Body) != "done" {
+			t.Errorf("body = %q", got.Body)
+		}
+		return
+	}
+	if errorOf(t, err).Kind != c.wantKind {
+		t.Errorf("kind = %v, want %v", errorOf(t, err).Kind, c.wantKind)
 	}
 }
 

@@ -69,30 +69,41 @@ func (a Application) Validate() error {
 	if !a.State.valid() || a.ChangedAt.IsZero() {
 		return errors.New("invalid application state or change time")
 	}
-	seen := make(map[string]bool, len(a.History))
-	for i, h := range a.History {
-		if strings.TrimSpace(h.Actor) == "" || strings.TrimSpace(h.ActionID) == "" || seen[h.ActionID] || h.At.IsZero() {
-			return fmt.Errorf("invalid or repeated action at index %d", i)
+	return validateHistory(a.History, a.State, a.ChangedAt)
+}
+
+func validateHistory(history []RecordedTransition, state State, changedAt time.Time) error {
+	seen := make(map[string]bool, len(history))
+	for i, h := range history {
+		if err := validateHistoryEntry(i, h, history, seen); err != nil {
+			return err
 		}
 		seen[h.ActionID] = true
-		if h.From == nil {
-			if i != 0 || h.To != Discovered {
-				return errors.New("invalid initial discovery")
-			}
-		} else if !allowed(*h.From, h.To) {
-			return fmt.Errorf("invalid recorded change %s to %s", *h.From, h.To)
-		}
-		if i > 0 {
-			prev := a.History[i-1]
-			if h.From == nil || *h.From != prev.To || h.At.Before(prev.At) {
-				return errors.New("inconsistent application history")
-			}
+	}
+	if n := len(history); n > 0 {
+		last := history[n-1]
+		if last.To != state || !last.At.Equal(changedAt) {
+			return errors.New("stale application state")
 		}
 	}
-	if n := len(a.History); n > 0 {
-		last := a.History[n-1]
-		if last.To != a.State || !last.At.Equal(a.ChangedAt) {
-			return errors.New("stale application state")
+	return nil
+}
+
+func validateHistoryEntry(i int, h RecordedTransition, history []RecordedTransition, seen map[string]bool) error {
+	if strings.TrimSpace(h.Actor) == "" || strings.TrimSpace(h.ActionID) == "" || seen[h.ActionID] || h.At.IsZero() {
+		return fmt.Errorf("invalid or repeated action at index %d", i)
+	}
+	if h.From == nil {
+		if i != 0 || h.To != Discovered {
+			return errors.New("invalid initial discovery")
+		}
+	} else if !allowed(*h.From, h.To) {
+		return fmt.Errorf("invalid recorded change %s to %s", *h.From, h.To)
+	}
+	if i > 0 {
+		prev := history[i-1]
+		if h.From == nil || *h.From != prev.To || h.At.Before(prev.At) {
+			return errors.New("inconsistent application history")
 		}
 	}
 	return nil

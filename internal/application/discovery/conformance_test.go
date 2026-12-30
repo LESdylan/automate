@@ -103,51 +103,60 @@ func TestJobLifecycleEventsConform(t *testing.T) {
 func TestReactivationEventsConform(t *testing.T) {
 	for name, alias := range map[string]bool{"unchanged member": false, "reappearing alias": true} {
 		t.Run(name, func(t *testing.T) {
-			posting := notifyPosting("1", "https://jobs.example/1")
-			first := &fakeProvider{postings: []jobs.Posting{posting}}
-			second := &fakeProvider{}
-			if alias {
-				second.postings = []jobs.Posting{posting}
-			}
-			f := newFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: first, sources.Lever: second}, notifyProfile(), notifyPrefs())
-			a := seedSource(t, f.store, sources.Greenhouse, "a", true)
-			b := seedSource(t, f.store, sources.Lever, "b", true)
-			run := func() {
-				f.run(t, rg.Normal)
-				redue(t, f.store, a.SourceID, f.now)
-				redue(t, f.store, b.SourceID, f.now)
-			}
-			run()
-			jobID := jobs.NewID(a.SourceID, "1")
-			if alias {
-				first.postings, second.postings = nil, nil
-				run()
-				second.postings = []jobs.Posting{posting}
-			} else {
-				job, err := f.store.GetJob(t.Context(), jobID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				job.Status, job.ExpiredAt = jobs.Expired, &f.now
-				if err := f.store.PutJob(t.Context(), job, job.Version); err != nil {
-					t.Fatal(err)
-				}
-				src, err := f.store.GetSource(t.Context(), a.SourceID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				src.SyncPending = true
-				if err := f.store.PutSource(t.Context(), src, src.Version); err != nil {
-					t.Fatal(err)
-				}
-			}
-			run()
-			updated := emitted(t, f, events.JobUpdated)
-			schematest.Check(t, updated...)
-			if !slices.Equal(changedFields(t, updated[0]), []string{"status"}) {
-				t.Fatalf("payload = %s", updated[0].Payload)
-			}
+			assertReactivationConforms(t, alias)
 		})
+	}
+}
+
+func assertReactivationConforms(t *testing.T, alias bool) {
+	t.Helper()
+	posting := notifyPosting("1", "https://jobs.example/1")
+	first := &fakeProvider{postings: []jobs.Posting{posting}}
+	second := &fakeProvider{}
+	if alias {
+		second.postings = []jobs.Posting{posting}
+	}
+	f := newFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: first, sources.Lever: second}, notifyProfile(), notifyPrefs())
+	a := seedSource(t, f.store, sources.Greenhouse, "a", true)
+	b := seedSource(t, f.store, sources.Lever, "b", true)
+	run := func() {
+		f.run(t, rg.Normal)
+		redue(t, f.store, a.SourceID, f.now)
+		redue(t, f.store, b.SourceID, f.now)
+	}
+	run()
+	if alias {
+		first.postings, second.postings = nil, nil
+		run()
+		second.postings = []jobs.Posting{posting}
+	} else {
+		expireAndMarkPending(t, f, a.SourceID, jobs.NewID(a.SourceID, "1"))
+	}
+	run()
+	updated := emitted(t, f, events.JobUpdated)
+	schematest.Check(t, updated...)
+	if !slices.Equal(changedFields(t, updated[0]), []string{"status"}) {
+		t.Fatalf("payload = %s", updated[0].Payload)
+	}
+}
+
+func expireAndMarkPending(t *testing.T, f fixture, sourceID, jobID string) {
+	t.Helper()
+	job, err := f.store.GetJob(t.Context(), jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Status, job.ExpiredAt = jobs.Expired, &f.now
+	if err := f.store.PutJob(t.Context(), job, job.Version); err != nil {
+		t.Fatal(err)
+	}
+	src, err := f.store.GetSource(t.Context(), sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.SyncPending = true
+	if err := f.store.PutSource(t.Context(), src, src.Version); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -169,41 +178,50 @@ func TestJobEventWithoutHonestValuesIsNotEmitted(t *testing.T) {
 func TestResumedMatchEvents(t *testing.T) {
 	for name, version := range map[string]int{"first version is discovered": 1, "lost previous version emits nothing": 2} {
 		t.Run(name, func(t *testing.T) {
-			posting := notifyPosting("1", "https://jobs.example/1")
-			provider := &fakeProvider{postings: []jobs.Posting{posting}}
-			f := newFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: provider}, notifyProfile(), notifyPrefs())
-			src := seedSource(t, f.store, sources.Greenhouse, "a", false)
-			f.run(t, rg.Normal)
-			redue(t, f.store, src.SourceID, f.now)
-			jobID := jobs.NewID(src.SourceID, "1")
-			if version > 1 {
-				job, err := f.store.GetJob(t.Context(), jobID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				title := "Revised title"
-				job.Title = &title
-				if err := f.store.PutJob(t.Context(), job, job.Version); err != nil {
-					t.Fatal(err)
-				}
-			}
-			member := membership(t, f.store, src.SourceID, "1")
-			member.PendingMatch, member.Silent = true, false
-			if err := f.store.PutMembership(t.Context(), member, member.Version); err != nil {
-				t.Fatal(err)
-			}
-			f.run(t, rg.Normal)
-			discovered, updated := emitted(t, f, events.JobDiscovered), emitted(t, f, events.JobUpdated)
-			if len(discovered) != 2-version || len(updated) != 0 {
-				t.Fatalf("discovered %d, updated %d", len(discovered), len(updated))
-			}
-			if version == 1 {
-				schematest.Check(t, discovered...)
-			}
-			if membership(t, f.store, src.SourceID, "1").PendingMatch {
-				t.Fatal("membership left pending")
-			}
+			assertResumedMatchEvents(t, version)
 		})
+	}
+}
+
+func assertResumedMatchEvents(t *testing.T, version int) {
+	t.Helper()
+	posting := notifyPosting("1", "https://jobs.example/1")
+	provider := &fakeProvider{postings: []jobs.Posting{posting}}
+	f := newFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: provider}, notifyProfile(), notifyPrefs())
+	src := seedSource(t, f.store, sources.Greenhouse, "a", false)
+	f.run(t, rg.Normal)
+	redue(t, f.store, src.SourceID, f.now)
+	jobID := jobs.NewID(src.SourceID, "1")
+	if version > 1 {
+		retitleStoredJob(t, f, jobID, "Revised title")
+	}
+	member := membership(t, f.store, src.SourceID, "1")
+	member.PendingMatch, member.Silent = true, false
+	if err := f.store.PutMembership(t.Context(), member, member.Version); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, rg.Normal)
+	discovered, updated := emitted(t, f, events.JobDiscovered), emitted(t, f, events.JobUpdated)
+	if len(discovered) != 2-version || len(updated) != 0 {
+		t.Fatalf("discovered %d, updated %d", len(discovered), len(updated))
+	}
+	if version == 1 {
+		schematest.Check(t, discovered...)
+	}
+	if membership(t, f.store, src.SourceID, "1").PendingMatch {
+		t.Fatal("membership left pending")
+	}
+}
+
+func retitleStoredJob(t *testing.T, f fixture, jobID, title string) {
+	t.Helper()
+	job, err := f.store.GetJob(t.Context(), jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Title = &title
+	if err := f.store.PutJob(t.Context(), job, job.Version); err != nil {
+		t.Fatal(err)
 	}
 }
 

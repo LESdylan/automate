@@ -179,7 +179,12 @@ func (s *Store) ListMatches(ctx context.Context, user string, limit int, cursor 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := s.clock.Now()
-	return page(ctx, s.matches.read(user), scope("matches", user), "", "", limit, cursor, func(m candidates.JobMatch) (candidates.JobMatch, bool) { return cloneMatch(m, now), true })
+	return page(ctx, s.matches.read(user), pageQuery[candidates.JobMatch]{
+		query:   scope("matches", user),
+		limit:   limit,
+		cursor:  cursor,
+		visible: func(m candidates.JobMatch) (candidates.JobMatch, bool) { return cloneMatch(m, now), true },
+	})
 }
 
 func cloneApplication(v applications.Application) applications.Application {
@@ -223,7 +228,12 @@ func (s *Store) PutApplication(ctx context.Context, v applications.Application, 
 func (s *Store) ListApplications(ctx context.Context, user string, limit int, cursor string) (app.Page[applications.Application], error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return page(ctx, s.applications.read(user), scope("applications", user), "", "", limit, cursor, func(v applications.Application) (applications.Application, bool) { return cloneApplication(v), true })
+	return page(ctx, s.applications.read(user), pageQuery[applications.Application]{
+		query:   scope("applications", user),
+		limit:   limit,
+		cursor:  cursor,
+		visible: func(v applications.Application) (applications.Application, bool) { return cloneApplication(v), true },
+	})
 }
 
 func (s *Store) GetFeedback(ctx context.Context, user, job string) (candidates.UserFeedback, error) {
@@ -258,5 +268,9 @@ func (s *Store) PutFeedback(ctx context.Context, v candidates.UserFeedback, expe
 func (s *Store) ListFeedback(ctx context.Context, user string, limit int, cursor string) (app.Page[candidates.UserFeedback], error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return page(ctx, s.feedback.read(user), scope("feedback", user), "", "", limit, cursor, nil)
+	return page(ctx, s.feedback.read(user), pageQuery[candidates.UserFeedback]{
+		query:  scope("feedback", user),
+		limit:  limit,
+		cursor: cursor,
+	})
 }

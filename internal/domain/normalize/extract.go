@@ -150,15 +150,25 @@ func langCodes(langs map[string]Language) []string {
 func findTerms(text string, langs map[string]Language, pick func(Language) []Terms) []termMatch {
 	var out []termMatch
 	for _, code := range langCodes(langs) {
-		for order, t := range pick(langs[code]) {
-			for _, w := range t.Words {
-				kw := Text(w)
-				for _, p := range findWord(text, kw) {
-					out = append(out, termMatch{pos: p, end: p + len(kw), value: t.Value, lang: code, order: order})
-				}
+		out = appendLanguageTerms(out, text, code, pick(langs[code]))
+	}
+	sortTermMatches(out)
+	return out
+}
+
+func appendLanguageTerms(out []termMatch, text, code string, terms []Terms) []termMatch {
+	for order, t := range terms {
+		for _, w := range t.Words {
+			kw := Text(w)
+			for _, p := range findWord(text, kw) {
+				out = append(out, termMatch{pos: p, end: p + len(kw), value: t.Value, lang: code, order: order})
 			}
 		}
 	}
+	return out
+}
+
+func sortTermMatches(out []termMatch) {
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if a.pos != b.pos {
@@ -172,7 +182,6 @@ func findTerms(text string, langs map[string]Language, pick func(Language) []Ter
 		}
 		return a.order < b.order
 	})
-	return out
 }
 
 type sectionMarker struct {
@@ -252,24 +261,8 @@ func seniority(text string, langs map[string]Language) *jobs.Seniority {
 		if covers(roles, m) {
 			continue
 		}
-		if !found {
+		if !found || preferSeniority(m, best) {
 			best, found = m, true
-			continue
-		}
-		if lowSeniority[m.value] != lowSeniority[best.value] {
-			if lowSeniority[m.value] {
-				best = m
-			}
-			continue
-		}
-		if lowSeniority[m.value] {
-			if m.order > best.order {
-				best = m
-			}
-			continue
-		}
-		if m.order < best.order {
-			best = m
 		}
 	}
 	if !found {
@@ -278,18 +271,37 @@ func seniority(text string, langs map[string]Language) *jobs.Seniority {
 	return new(jobs.Seniority(best.value))
 }
 
-func employment(structured *string, text string, langs map[string]Language) *jobs.EmploymentType {
-	if structured != nil {
-		value := Text(*structured)
-		for _, code := range langCodes(langs) {
-			for _, t := range langs[code].Employment {
-				for _, w := range t.Words {
-					if Text(w) == value {
-						return new(jobs.EmploymentType(t.Value))
-					}
+func preferSeniority(candidate, current termMatch) bool {
+	if lowSeniority[candidate.value] != lowSeniority[current.value] {
+		return lowSeniority[candidate.value]
+	}
+	if lowSeniority[candidate.value] {
+		return candidate.order > current.order
+	}
+	return candidate.order < current.order
+}
+
+func structuredTermValues(raw *string, langs map[string]Language, pick func(Language) []Terms) []string {
+	if raw == nil {
+		return nil
+	}
+	var values []string
+	value := Text(*raw)
+	for _, code := range langCodes(langs) {
+		for _, t := range pick(langs[code]) {
+			for _, w := range t.Words {
+				if Text(w) == value {
+					values = append(values, t.Value)
 				}
 			}
 		}
+	}
+	return values
+}
+
+func employment(structured *string, text string, langs map[string]Language) *jobs.EmploymentType {
+	if values := structuredTermValues(structured, langs, func(l Language) []Terms { return l.Employment }); len(values) > 0 {
+		return new(jobs.EmploymentType(values[0]))
 	}
 	matches := findTerms(text, langs, func(l Language) []Terms { return l.Employment })
 	if len(matches) == 0 {
@@ -299,29 +311,8 @@ func employment(structured *string, text string, langs map[string]Language) *job
 }
 
 func remotePolicy(remote *bool, workplace *string, text string, langs map[string]Language) *jobs.RemotePolicy {
-	var evidence []jobs.RemotePolicy
-	if workplace != nil {
-		value := Text(*workplace)
-		for _, code := range langCodes(langs) {
-			for _, t := range langs[code].Remote {
-				for _, w := range t.Words {
-					if Text(w) == value {
-						evidence = append(evidence, jobs.RemotePolicy(t.Value))
-					}
-				}
-			}
-		}
-	}
-	if remote != nil && *remote {
-		evidence = append(evidence, jobs.Remote)
-	}
-	if len(evidence) > 0 {
-		for _, v := range evidence[1:] {
-			if v != evidence[0] {
-				return nil
-			}
-		}
-		return new(evidence[0])
+	if policy, decided := structuredRemotePolicy(remote, workplace, langs); decided {
+		return policy
 	}
 	values := map[jobs.RemotePolicy]bool{}
 	for _, m := range findTerms(text, langs, func(l Language) []Terms { return l.Remote }) {
@@ -340,56 +331,86 @@ func remotePolicy(remote *bool, workplace *string, text string, langs map[string
 	return nil
 }
 
-func experience(text string, langs map[string]Language) (*float64, *float64) {
-	type found struct {
-		pos      int
-		min, max float64
-		hasMax   bool
+func structuredRemotePolicy(remote *bool, workplace *string, langs map[string]Language) (*jobs.RemotePolicy, bool) {
+	var evidence []jobs.RemotePolicy
+	for _, value := range structuredTermValues(workplace, langs, func(l Language) []Terms { return l.Remote }) {
+		evidence = append(evidence, jobs.RemotePolicy(value))
 	}
-	var best *found
+	if remote != nil && *remote {
+		evidence = append(evidence, jobs.Remote)
+	}
+	if len(evidence) == 0 {
+		return nil, false
+	}
+	for _, v := range evidence[1:] {
+		if v != evidence[0] {
+			return nil, true
+		}
+	}
+	return new(evidence[0]), true
+}
+
+type experienceMatch struct {
+	pos                int
+	minYears, maxYears float64
+	hasMax             bool
+}
+
+func experience(text string, langs map[string]Language) (*float64, *float64) {
+	var best *experienceMatch
 	for _, code := range langCodes(langs) {
-		lang := langs[code]
-		if len(lang.Experience) == 0 {
-			continue
-		}
-		markers := make([]string, 0, len(lang.ExperienceMin))
-		for _, m := range lang.ExperienceMin {
-			markers = append(markers, regexp.QuoteMeta(Text(m)))
-		}
-		phrases := make([]string, 0, len(lang.Experience))
-		for _, p := range lang.Experience {
-			phrases = append(phrases, regexp.QuoteMeta(Text(p)))
-		}
-		pattern := `\b(?:(` + strings.Join(markers, "|") + `)\s+)?(\d+(?:[.,]\d+)?)\s*(\+)?\s*(?:(?:-|–|—|to|a|et)\s*(\d+(?:[.,]\d+)?)\s*)?(?:` + strings.Join(phrases, "|") + `)\b`
-		re, err := regexp.Compile(pattern)
-		if err != nil {
+		re, ok := compileExperienceRegex(langs[code])
+		if !ok {
 			continue
 		}
 		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
 			if best != nil && m[0] >= best.pos {
 				continue
 			}
-			min, err := strconv.ParseFloat(strings.ReplaceAll(text[m[4]:m[5]], ",", "."), 64)
-			if err != nil {
-				continue
+			if parsed, ok := parseExperienceMatch(text, m); ok {
+				best = &parsed
 			}
-			f := found{pos: m[0], min: min}
-			if m[8] >= 0 && m[2] < 0 && m[6] < 0 {
-				max, err := strconv.ParseFloat(strings.ReplaceAll(text[m[8]:m[9]], ",", "."), 64)
-				if err == nil {
-					f.max, f.hasMax = max, true
-				}
-			}
-			best = &f
 		}
 	}
 	if best == nil {
 		return nil, nil
 	}
 	if best.hasMax {
-		return new(best.min), new(best.max)
+		return new(best.minYears), new(best.maxYears)
 	}
-	return new(best.min), nil
+	return new(best.minYears), nil
+}
+
+func compileExperienceRegex(lang Language) (*regexp.Regexp, bool) {
+	if len(lang.Experience) == 0 {
+		return nil, false
+	}
+	markers := make([]string, 0, len(lang.ExperienceMin))
+	for _, m := range lang.ExperienceMin {
+		markers = append(markers, regexp.QuoteMeta(Text(m)))
+	}
+	phrases := make([]string, 0, len(lang.Experience))
+	for _, p := range lang.Experience {
+		phrases = append(phrases, regexp.QuoteMeta(Text(p)))
+	}
+	pattern := `\b(?:(` + strings.Join(markers, "|") + `)\s+)?(\d+(?:[.,]\d+)?)\s*(\+)?\s*(?:(?:-|–|—|to|a|et)\s*(\d+(?:[.,]\d+)?)\s*)?(?:` + strings.Join(phrases, "|") + `)\b`
+	re, err := regexp.Compile(pattern)
+	return re, err == nil
+}
+
+func parseExperienceMatch(text string, m []int) (experienceMatch, bool) {
+	minYears, err := strconv.ParseFloat(strings.ReplaceAll(text[m[4]:m[5]], ",", "."), 64)
+	if err != nil {
+		return experienceMatch{}, false
+	}
+	f := experienceMatch{pos: m[0], minYears: minYears}
+	if m[8] >= 0 && m[2] < 0 && m[6] < 0 {
+		maxYears, err := strconv.ParseFloat(strings.ReplaceAll(text[m[8]:m[9]], ",", "."), 64)
+		if err == nil {
+			f.maxYears, f.hasMax = maxYears, true
+		}
+	}
+	return f, true
 }
 
 func wordStarts(text string) []int {
@@ -418,6 +439,23 @@ func languages(text string, langs map[string]Language, sec sections) *[]string {
 		return nil
 	}
 	starts := wordStarts(text)
+	markerWords := proficiencyMarkers(text, langs, starts)
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range matches {
+		if seen[m.value] || negated(text, m.pos, m.end) || sec.preferred(m.pos) {
+			continue
+		}
+		first, last := wordIndex(starts, m.pos), wordIndex(starts, m.end-1)
+		if hasNearbyMarker(markerWords, first, last) {
+			seen[m.value] = true
+			out = append(out, m.value)
+		}
+	}
+	return listOrNil(out)
+}
+
+func proficiencyMarkers(text string, langs map[string]Language, starts []int) map[int]bool {
 	markerWords := map[int]bool{}
 	for _, code := range langCodes(langs) {
 		for _, w := range langs[code].Proficiency {
@@ -426,36 +464,30 @@ func languages(text string, langs map[string]Language, sec sections) *[]string {
 			}
 		}
 	}
-	seen := map[string]bool{}
-	var out []string
-	for _, m := range matches {
-		if seen[m.value] || negated(text, m.pos, m.end) || sec.preferred(m.pos) {
-			continue
-		}
-		first, last := wordIndex(starts, m.pos), wordIndex(starts, m.end-1)
-		qualified := false
-		for w := first - 6; w <= last+6; w++ {
-			if markerWords[w] {
-				qualified = true
-				break
-			}
-		}
-		if qualified {
-			seen[m.value] = true
-			out = append(out, m.value)
+	return markerWords
+}
+
+func hasNearbyMarker(markerWords map[int]bool, first, last int) bool {
+	for w := first - 6; w <= last+6; w++ {
+		if markerWords[w] {
+			return true
 		}
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return &out
+	return false
+}
+
+type skillMatch struct {
+	pos  int
+	name string
 }
 
 func skills(text string, langs map[string]Language, sec sections) (*[]string, *[]string) {
-	type skillMatch struct {
-		pos  int
-		name string
-	}
+	matches := collectSkillMatches(text, langs)
+	req, pref := partitionSkills(matches, sec)
+	return listOrNil(req), listOrNil(pref)
+}
+
+func collectSkillMatches(text string, langs map[string]Language) []skillMatch {
 	var matches []skillMatch
 	for _, code := range langCodes(langs) {
 		for _, s := range langs[code].Skills {
@@ -472,8 +504,12 @@ func skills(text string, langs map[string]Language, sec sections) (*[]string, *[
 		}
 		return matches[i].name < matches[j].name
 	})
+	return matches
+}
+
+func partitionSkills(matches []skillMatch, sec sections) (req, preferred []string) {
 	reqSeen, prefSeen := map[string]bool{}, map[string]bool{}
-	var req, pref []string
+	var pref []string
 	for _, m := range matches {
 		if sec.preferred(m.pos) {
 			if !reqSeen[m.name] && !prefSeen[m.name] {
@@ -487,13 +523,12 @@ func skills(text string, langs map[string]Language, sec sections) (*[]string, *[
 			req = append(req, m.name)
 		}
 	}
-	var preferred []string
 	for _, name := range pref {
 		if !reqSeen[name] {
 			preferred = append(preferred, name)
 		}
 	}
-	return listOrNil(req), listOrNil(preferred)
+	return req, preferred
 }
 
 func listOrNil(values []string) *[]string {

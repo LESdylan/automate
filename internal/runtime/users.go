@@ -61,6 +61,16 @@ func seedUsers(ctx context.Context, store app.MatchStore, c config.Config) error
 
 func seedUser(ctx context.Context, store app.MatchStore, u config.User, notifyThreshold int) error {
 	user := u.Account()
+	if err := seedUserAccount(ctx, store, user); err != nil {
+		return err
+	}
+	if err := seedUserProfile(ctx, store, u.Profile(), user.UserID); err != nil {
+		return err
+	}
+	return seedUserPreferences(ctx, store, u.Preferences(notifyThreshold), user.UserID)
+}
+
+func seedUserAccount(ctx context.Context, store app.MatchStore, user candidates.User) error {
 	stored, err := store.GetUser(ctx, user.UserID)
 	if err != nil && !errors.Is(err, app.ErrNotFound) {
 		return fmt.Errorf("read user: %w", err)
@@ -71,8 +81,11 @@ func seedUser(ctx context.Context, store app.MatchStore, u config.User, notifyTh
 			return fmt.Errorf("seed user: %w", err)
 		}
 	}
-	profile := u.Profile()
-	storedProfile, err := store.GetProfile(ctx, user.UserID)
+	return nil
+}
+
+func seedUserProfile(ctx context.Context, store app.MatchStore, profile candidates.CandidateProfile, userID string) error {
+	storedProfile, err := store.GetProfile(ctx, userID)
 	if err != nil && !errors.Is(err, app.ErrNotFound) {
 		return fmt.Errorf("read profile: %w", err)
 	}
@@ -82,8 +95,11 @@ func seedUser(ctx context.Context, store app.MatchStore, u config.User, notifyTh
 			return fmt.Errorf("seed profile: %w", err)
 		}
 	}
-	prefs := u.Preferences(notifyThreshold)
-	storedPrefs, err := store.GetPreferences(ctx, user.UserID)
+	return nil
+}
+
+func seedUserPreferences(ctx context.Context, store app.MatchStore, prefs candidates.UserPreferences, userID string) error {
+	storedPrefs, err := store.GetPreferences(ctx, userID)
 	if err != nil && !errors.Is(err, app.ErrNotFound) {
 		return fmt.Errorf("read preferences: %w", err)
 	}

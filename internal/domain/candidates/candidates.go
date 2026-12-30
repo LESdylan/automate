@@ -155,27 +155,45 @@ func (p CandidateProfile) Validate() error {
 	return nil
 }
 
+func validEmploymentType(e string) bool {
+	switch e {
+	case "full_time", "part_time", "contract", "temporary", "internship", "apprenticeship":
+		return true
+	default:
+		return false
+	}
+}
+
+func validRemotePolicy(r string) bool {
+	switch r {
+	case "remote", "hybrid", "onsite":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateOptionSlice(values *[]string, valid func(string) bool, errMsg string) error {
+	if values == nil {
+		return nil
+	}
+	for _, v := range *values {
+		if !valid(v) {
+			return errors.New(errMsg)
+		}
+	}
+	return nil
+}
+
 func (p UserPreferences) Validate() error {
 	if missing(p.UserID) || missing(p.CompanyIDs...) || missing(p.ExcludedCompanyIDs...) {
 		return errors.New("missing preference identifier")
 	}
-	if p.EmploymentTypes != nil {
-		for _, e := range *p.EmploymentTypes {
-			switch e {
-			case "full_time", "part_time", "contract", "temporary", "internship", "apprenticeship":
-			default:
-				return errors.New("invalid employment type")
-			}
-		}
+	if err := validateOptionSlice(p.EmploymentTypes, validEmploymentType, "invalid employment type"); err != nil {
+		return err
 	}
-	if p.RemotePolicies != nil {
-		for _, r := range *p.RemotePolicies {
-			switch r {
-			case "remote", "hybrid", "onsite":
-			default:
-				return errors.New("invalid remote policy")
-			}
-		}
+	if err := validateOptionSlice(p.RemotePolicies, validRemotePolicy, "invalid remote policy"); err != nil {
+		return err
 	}
 	for _, d := range p.HardDimensions {
 		if !dimension(d) {

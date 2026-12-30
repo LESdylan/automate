@@ -195,21 +195,26 @@ func TestRenderLayout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := notify.Render(tc.job, tc.match, tc.company, epoch())
-			if got.ChatID != 0 {
-				t.Errorf("ChatID = %d, want the caller to fill it", got.ChatID)
-			}
-			if tc.want != "" && !strings.Contains(got.Text, tc.want) {
-				t.Errorf("text = %q, want it to contain %q", got.Text, tc.want)
-			}
-			for _, absent := range tc.absent {
-				if strings.Contains(got.Text, absent) {
-					t.Errorf("text = %q, want no %q", got.Text, absent)
-				}
-			}
-			if utf8.RuneCountInString(got.Text) > 4096 {
-				t.Errorf("text is %d characters", utf8.RuneCountInString(got.Text))
-			}
+			assertRenderLayout(t, got, tc.want, tc.absent)
 		})
+	}
+}
+
+func assertRenderLayout(t *testing.T, got app.Message, want string, absent []string) {
+	t.Helper()
+	if got.ChatID != 0 {
+		t.Errorf("ChatID = %d, want the caller to fill it", got.ChatID)
+	}
+	if want != "" && !strings.Contains(got.Text, want) {
+		t.Errorf("text = %q, want it to contain %q", got.Text, want)
+	}
+	for _, a := range absent {
+		if strings.Contains(got.Text, a) {
+			t.Errorf("text = %q, want no %q", got.Text, a)
+		}
+	}
+	if utf8.RuneCountInString(got.Text) > 4096 {
+		t.Errorf("text is %d characters", utf8.RuneCountInString(got.Text))
 	}
 }
 
@@ -282,23 +287,28 @@ func TestRenderLengthCap(t *testing.T) {
 				match.MissingSkills = tc.missing
 			}
 			got := notify.Render(job, match, "Acme", epoch())
-			if n := utf8.RuneCountInString(got.Text); n >= 4096 {
-				t.Fatalf("text is %d characters, want under 4096", n)
-			}
-			if !strings.HasPrefix(got.Text, "Title: ") {
-				t.Errorf("the title was trimmed before the explanation: %q", got.Text[:min(80, len(got.Text))])
-			}
-			if tc.explanation != "" && !strings.Contains(got.Text, "Why: ") {
-				t.Error("the explanation was dropped although it was the only long field")
-			}
-			for _, row := range got.Buttons {
-				for _, b := range row {
-					if len(b.Data) > 64 {
-						t.Errorf("callback data is %d bytes: %q", len(b.Data), b.Data)
-					}
-				}
-			}
+			assertRenderCapped(t, got, tc.explanation != "")
 		})
+	}
+}
+
+func assertRenderCapped(t *testing.T, got app.Message, hasExplanation bool) {
+	t.Helper()
+	if n := utf8.RuneCountInString(got.Text); n >= 4096 {
+		t.Fatalf("text is %d characters, want under 4096", n)
+	}
+	if !strings.HasPrefix(got.Text, "Title: ") {
+		t.Errorf("the title was trimmed before the explanation: %q", got.Text[:min(80, len(got.Text))])
+	}
+	if hasExplanation && !strings.Contains(got.Text, "Why: ") {
+		t.Error("the explanation was dropped although it was the only long field")
+	}
+	for _, row := range got.Buttons {
+		for _, b := range row {
+			if len(b.Data) > 64 {
+				t.Errorf("callback data is %d bytes: %q", len(b.Data), b.Data)
+			}
+		}
 	}
 }
 
@@ -332,52 +342,59 @@ func TestRenderButtons(t *testing.T) {
 			if len(got.Buttons) != 2 {
 				t.Fatalf("rows = %d, want 2", len(got.Buttons))
 			}
-			row1, row2 := got.Buttons[0], got.Buttons[1]
 			wantRow1 := []app.Button{{Text: "Save", Data: "save:" + jobID}, {Text: "Ignore", Data: "ignore:" + jobID}}
 			if tc.wantApply != "" {
 				wantRow1 = append([]app.Button{{Text: "Apply", URL: tc.wantApply}}, wantRow1...)
 			}
-			if len(row1) != len(wantRow1) {
-				t.Fatalf("row 1 = %#v, want %#v", row1, wantRow1)
-			}
-			for i, b := range wantRow1 {
-				if row1[i] != b {
-					t.Errorf("row 1 button %d = %#v, want %#v", i, row1[i], b)
-				}
-			}
+			assertButtonRow(t, got.Buttons[0], wantRow1, "row 1")
 			wantRow2 := []app.Button{
 				{Text: "Mark as applied", Data: "applied:" + jobID},
 				{Text: "More like this", Data: "more:" + jobID},
 				{Text: "Less like this", Data: "less:" + jobID},
 			}
-			if len(row2) != len(wantRow2) {
-				t.Fatalf("row 2 = %#v, want %#v", row2, wantRow2)
-			}
-			for i, b := range wantRow2 {
-				if row2[i] != b {
-					t.Errorf("row 2 button %d = %#v, want %#v", i, row2[i], b)
-				}
-			}
-			for _, row := range got.Buttons {
-				if len(row) > 3 {
-					t.Errorf("row has %d buttons", len(row))
-				}
-				for _, b := range row {
-					if (b.URL == "") == (b.Data == "") {
-						t.Errorf("button needs exactly one of url and data: %#v", b)
-					}
-					if len(b.Data) > 64 {
-						t.Errorf("callback data is %d bytes", len(b.Data))
-					}
-					if b.URL != "" {
-						u, err := url.Parse(b.URL)
-						if err != nil || !u.IsAbs() || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
-							t.Errorf("apply url is not absolute http or https: %q", b.URL)
-						}
-					}
-				}
-			}
+			assertButtonRow(t, got.Buttons[1], wantRow2, "row 2")
+			assertButtonConstraints(t, got.Buttons)
 		})
+	}
+}
+
+func assertButtonRow(t *testing.T, got, want []app.Button, label string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s = %#v, want %#v", label, got, want)
+	}
+	for i, b := range want {
+		if got[i] != b {
+			t.Errorf("%s button %d = %#v, want %#v", label, i, got[i], b)
+		}
+	}
+}
+
+func assertButtonConstraints(t *testing.T, rows [][]app.Button) {
+	t.Helper()
+	for _, row := range rows {
+		if len(row) > 3 {
+			t.Errorf("row has %d buttons", len(row))
+		}
+		for _, b := range row {
+			assertButtonConstraint(t, b)
+		}
+	}
+}
+
+func assertButtonConstraint(t *testing.T, b app.Button) {
+	t.Helper()
+	if (b.URL == "") == (b.Data == "") {
+		t.Errorf("button needs exactly one of url and data: %#v", b)
+	}
+	if len(b.Data) > 64 {
+		t.Errorf("callback data is %d bytes", len(b.Data))
+	}
+	if b.URL != "" {
+		u, err := url.Parse(b.URL)
+		if err != nil || !u.IsAbs() || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+			t.Errorf("apply url is not absolute http or https: %q", b.URL)
+		}
 	}
 }
 

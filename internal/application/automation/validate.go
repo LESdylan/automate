@@ -35,19 +35,19 @@ func (v *validation) fail(path, reason string) {
 	v.errors = append(v.errors, FieldError{Path: v.prefix + path, Reason: reason})
 }
 
-func (v *validation) text(path, value string, min, max int) {
+func (v *validation) text(path, value string, minLen, maxLen int) {
 	if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
 		v.fail(path, "must be valid UTF-8 without NUL")
 		return
 	}
-	if len(value) < min || len(value) > max {
-		v.fail(path, fmt.Sprintf("length must be between %d and %d bytes", min, max))
+	if len(value) < minLen || len(value) > maxLen {
+		v.fail(path, fmt.Sprintf("length must be between %d and %d bytes", minLen, maxLen))
 	}
 }
 
-func (v *validation) optionalText(path string, value *string, min, max int) {
+func (v *validation) optionalText(path string, value *string, minLen, maxLen int) {
 	if value != nil {
-		v.text(path, *value, min, max)
+		v.text(path, *value, minLen, maxLen)
 	}
 }
 

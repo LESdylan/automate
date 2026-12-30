@@ -275,20 +275,7 @@ func TestInterruptionAfterDeltaNotifiesOnce(t *testing.T) {
 	if err := runStep(t, f); !errors.Is(err, errInterrupted) {
 		t.Fatalf("expected interruption, got %v", err)
 	}
-	pending := storedSource(t, f.store, src.SourceID)
-	if !pending.SyncPending {
-		t.Fatalf("sync not marked pending: %+v", pending)
-	}
-	if pending.Cache.SnapshotHash != nil {
-		t.Fatalf("partial run promoted the cache: %+v", pending)
-	}
-	member := membership(t, f.store, src.SourceID, "1")
-	if !member.PendingMatch || member.Silent {
-		t.Fatalf("member not pending: %+v", member)
-	}
-	if outboxCount(t, f.store, f.now) != 0 || matchCount(t, f.store) != 0 {
-		t.Fatalf("interrupted run matched or enqueued")
-	}
+	assertInterruptedSyncState(t, f, src.SourceID)
 	log.hook = nil
 	redue(t, f.store, src.SourceID, f.now)
 	if err := runStep(t, f); err != nil {
@@ -310,6 +297,24 @@ func TestInterruptionAfterDeltaNotifiesOnce(t *testing.T) {
 	}
 	if outboxCount(t, f.store, f.now) != 1 {
 		t.Fatalf("third run duplicated the notification: %d", outboxCount(t, f.store, f.now))
+	}
+}
+
+func assertInterruptedSyncState(t *testing.T, f fixture, sourceID string) {
+	t.Helper()
+	pending := storedSource(t, f.store, sourceID)
+	if !pending.SyncPending {
+		t.Fatalf("sync not marked pending: %+v", pending)
+	}
+	if pending.Cache.SnapshotHash != nil {
+		t.Fatalf("partial run promoted the cache: %+v", pending)
+	}
+	member := membership(t, f.store, sourceID, "1")
+	if !member.PendingMatch || member.Silent {
+		t.Fatalf("member not pending: %+v", member)
+	}
+	if outboxCount(t, f.store, f.now) != 0 || matchCount(t, f.store) != 0 {
+		t.Fatalf("interrupted run matched or enqueued")
 	}
 }
 
@@ -505,54 +510,73 @@ func TestClosingKeepsJobWhileAMemberIsActive(t *testing.T) {
 		{"both close", true, true, jobs.Expired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			owner := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", shared)}}
-			alias := &fakeProvider{postings: []jobs.Posting{notifyPosting("9", shared)}}
-			log := newCallLog()
-			f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: owner, sources.Lever: alias}, log)
-			a := seedSource(t, f.store, sources.Greenhouse, "a", true)
-			b := seedSource(t, f.store, sources.Lever, "b", true)
-			if err := runStep(t, f); err != nil {
-				t.Fatal(err)
-			}
-			jobID := jobs.NewID(a.SourceID, "1")
-			if membership(t, f.store, b.SourceID, "9").AliasOf == nil {
-				t.Fatal("second board is not an alias")
-			}
-			if tc.closeOwner {
-				owner.postings = nil
-			}
-			if tc.closeAlias {
-				alias.postings = nil
-			}
-			redue(t, f.store, a.SourceID, f.now)
-			redue(t, f.store, b.SourceID, f.now)
-			log.reset()
-			if err := runStep(t, f); err != nil {
-				t.Fatal(err)
-			}
-			job, err := f.store.GetJob(t.Context(), jobID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if job.Status != tc.want {
-				t.Fatalf("job status %s, want %s", job.Status, tc.want)
-			}
-			ownerMember := membership(t, f.store, a.SourceID, "1")
-			aliasMember := membership(t, f.store, b.SourceID, "9")
-			if ownerMember.State != stateOf(!tc.closeOwner) || aliasMember.State != stateOf(!tc.closeAlias) {
-				t.Fatalf("members: %+v %+v", ownerMember, aliasMember)
-			}
-			if log.total("ListJobMemberships") == 0 {
-				t.Fatal("closing did not read the job's memberships")
-			}
-			wantEvents := 0
-			if tc.want == jobs.Expired {
-				wantEvents = 1
-			}
-			if eventCount(t, f.store, events.JobExpired) != wantEvents {
-				t.Fatalf("expired events: %d", eventCount(t, f.store, events.JobExpired))
-			}
+			assertClosingKeepsJob(t, shared, tc.closeOwner, tc.closeAlias, tc.want)
 		})
+	}
+}
+
+func assertClosingKeepsJob(t *testing.T, shared string, closeOwner, closeAlias bool, want jobs.Status) {
+	t.Helper()
+	owner := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", shared)}}
+	alias := &fakeProvider{postings: []jobs.Posting{notifyPosting("9", shared)}}
+	log := newCallLog()
+	f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: owner, sources.Lever: alias}, log)
+	a := seedSource(t, f.store, sources.Greenhouse, "a", true)
+	b := seedSource(t, f.store, sources.Lever, "b", true)
+	if err := runStep(t, f); err != nil {
+		t.Fatal(err)
+	}
+	jobID := jobs.NewID(a.SourceID, "1")
+	if membership(t, f.store, b.SourceID, "9").AliasOf == nil {
+		t.Fatal("second board is not an alias")
+	}
+	if closeOwner {
+		owner.postings = nil
+	}
+	if closeAlias {
+		alias.postings = nil
+	}
+	redue(t, f.store, a.SourceID, f.now)
+	redue(t, f.store, b.SourceID, f.now)
+	log.reset()
+	if err := runStep(t, f); err != nil {
+		t.Fatal(err)
+	}
+	assertClosedMembersAndJob(t, f, log, closedJobExpectation{ownerID: a.SourceID, aliasID: b.SourceID, jobID: jobID, closeOwner: closeOwner, closeAlias: closeAlias, want: want})
+}
+
+type closedJobExpectation struct {
+	ownerID    string
+	aliasID    string
+	jobID      string
+	closeOwner bool
+	closeAlias bool
+	want       jobs.Status
+}
+
+func assertClosedMembersAndJob(t *testing.T, f fixture, log *callLog, exp closedJobExpectation) {
+	t.Helper()
+	job, err := f.store.GetJob(t.Context(), exp.jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Status != exp.want {
+		t.Fatalf("job status %s, want %s", job.Status, exp.want)
+	}
+	ownerMember := membership(t, f.store, exp.ownerID, "1")
+	aliasMember := membership(t, f.store, exp.aliasID, "9")
+	if ownerMember.State != stateOf(!exp.closeOwner) || aliasMember.State != stateOf(!exp.closeAlias) {
+		t.Fatalf("members: %+v %+v", ownerMember, aliasMember)
+	}
+	if log.total("ListJobMemberships") == 0 {
+		t.Fatal("closing did not read the job's memberships")
+	}
+	wantEvents := 0
+	if exp.want == jobs.Expired {
+		wantEvents = 1
+	}
+	if eventCount(t, f.store, events.JobExpired) != wantEvents {
+		t.Fatalf("expired events: %d", eventCount(t, f.store, events.JobExpired))
 	}
 }
 
@@ -692,7 +716,7 @@ func TestClosingReadsNoOtherSource(t *testing.T) {
 	if got := log.count("ListMemberships(" + b.SourceID + ")"); got != 0 {
 		t.Fatalf("closing read the other source %d times", got)
 	}
-	if got := log.count("ListJobMemberships(" + jobs.NewID(a.SourceID, "1") + ")"); got == 0 {
+	if log.count("ListJobMemberships("+jobs.NewID(a.SourceID, "1")+")") == 0 {
 		t.Fatal("closing did not read the job's own partition")
 	}
 	if job, err := f.store.GetJob(t.Context(), jobs.NewID(a.SourceID, "1")); err != nil || job.Status != jobs.Expired {
@@ -820,14 +844,7 @@ func TestSilentDecisionSurvivesLaterBaselineCompletion(t *testing.T) {
 	if err := runStep(t, f); err != nil {
 		t.Fatal(err)
 	}
-	for _, external := range []string{"1", "2"} {
-		if member := membership(t, f.store, src.SourceID, external); !member.Silent || member.PendingMatch {
-			t.Fatalf("baseline member after completion: %+v", member)
-		}
-	}
-	if outboxCount(t, f.store, f.now) != 0 {
-		t.Fatalf("silent baseline notified: %d", outboxCount(t, f.store, f.now))
-	}
+	assertSilentBaselineCompleted(t, f, src.SourceID)
 	redue(t, f.store, src.SourceID, f.now)
 	provider.postings = append(provider.postings, notifyPosting("3", "https://jobs.example/3"))
 	if err := runStep(t, f); err != nil {
@@ -838,6 +855,18 @@ func TestSilentDecisionSurvivesLaterBaselineCompletion(t *testing.T) {
 	}
 	if outboxCount(t, f.store, f.now) != 1 {
 		t.Fatalf("notifications: %d", outboxCount(t, f.store, f.now))
+	}
+}
+
+func assertSilentBaselineCompleted(t *testing.T, f fixture, sourceID string) {
+	t.Helper()
+	for _, external := range []string{"1", "2"} {
+		if member := membership(t, f.store, sourceID, external); !member.Silent || member.PendingMatch {
+			t.Fatalf("baseline member after completion: %+v", member)
+		}
+	}
+	if outboxCount(t, f.store, f.now) != 0 {
+		t.Fatalf("silent baseline notified: %d", outboxCount(t, f.store, f.now))
 	}
 }
 

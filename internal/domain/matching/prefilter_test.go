@@ -106,27 +106,35 @@ func TestPrefilterNeverSkipsAnAcceptableJob(t *testing.T) {
 	for range 300 {
 		profile, prefs := generatedProfile(r, words)
 		for i, cfg := range configs {
-			keep := Prefilter(cfg, profile, prefs)
-			for _, job := range pool {
-				result := Evaluate(cfg, profile, prefs, job)
-				if keep(job) {
-					if i == 0 && result.Rejected {
-						rejected++
-					}
-					continue
-				}
-				if !result.Rejected {
-					t.Fatalf("config %d skipped an acceptable job\nprofile %+v\npreferences %+v\njob %+v\nresult %+v", i, profile, prefs, job, result)
-				}
-				if i == 0 {
-					skipped++
-				}
-			}
+			s, rej := checkPrefilterConfig(t, i, cfg, profile, prefs, pool)
+			skipped += s
+			rejected += rej
 		}
 	}
 	if skipped < 5000 {
 		t.Fatalf("the generated set exercised only %d skips (%d rejections were left to the evaluation)", skipped, rejected)
 	}
+}
+
+func checkPrefilterConfig(t *testing.T, cfgIdx int, cfg Config, profile candidates.CandidateProfile, prefs candidates.UserPreferences, pool []jobs.Job) (skipped, rejected int) {
+	t.Helper()
+	keep := Prefilter(cfg, profile, prefs)
+	for _, job := range pool {
+		result := Evaluate(cfg, profile, prefs, job)
+		if keep(job) {
+			if cfgIdx == 0 && result.Rejected {
+				rejected++
+			}
+			continue
+		}
+		if !result.Rejected {
+			t.Fatalf("config %d skipped an acceptable job\nprofile %+v\npreferences %+v\njob %+v\nresult %+v", cfgIdx, profile, prefs, job, result)
+		}
+		if cfgIdx == 0 {
+			skipped++
+		}
+	}
+	return skipped, rejected
 }
 
 func TestPrefilterConstraints(t *testing.T) {
@@ -214,24 +222,29 @@ func BenchmarkMatchUsers(b *testing.B) {
 			name = "prefilter"
 		}
 		b.Run(name, func(b *testing.B) {
-			b.ReportAllocs()
-			evaluated := 0
-			for b.Loop() {
-				evaluated = 0
-				for u := range profiles {
-					keep := func(jobs.Job) bool { return true }
-					if filtered {
-						keep = Prefilter(cfg, profiles[u], prefs[u])
-					}
-					for _, job := range pool {
-						if keep(job) {
-							Evaluate(cfg, profiles[u], prefs[u], job)
-							evaluated++
-						}
-					}
-				}
-			}
-			b.ReportMetric(float64(evaluated), "evaluations/op")
+			runMatchBenchmark(b, cfg, profiles, prefs, pool, filtered)
 		})
 	}
+}
+
+func runMatchBenchmark(b *testing.B, cfg Config, profiles []candidates.CandidateProfile, prefs []candidates.UserPreferences, pool []jobs.Job, filtered bool) {
+	b.Helper()
+	b.ReportAllocs()
+	evaluated := 0
+	for b.Loop() {
+		evaluated = 0
+		for u := range profiles {
+			keep := func(jobs.Job) bool { return true }
+			if filtered {
+				keep = Prefilter(cfg, profiles[u], prefs[u])
+			}
+			for _, job := range pool {
+				if keep(job) {
+					Evaluate(cfg, profiles[u], prefs[u], job)
+					evaluated++
+				}
+			}
+		}
+	}
+	b.ReportMetric(float64(evaluated), "evaluations/op")
 }

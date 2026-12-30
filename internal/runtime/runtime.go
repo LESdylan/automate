@@ -99,7 +99,7 @@ type Runtime struct {
 	cost         rg.ResourceCost
 	started      atomic.Pointer[time.Time]
 	measured     atomic.Pointer[rg.ResourceCost]
-	lifecycle    context.Context
+	triggerRun   func()
 	runs         sync.WaitGroup
 	webhook      *telegram.Webhook
 }
@@ -197,24 +197,96 @@ func New(ctx context.Context, c config.Config, logger *slog.Logger, opts ...Opti
 }
 
 func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s storage, options settings) (*Runtime, error) {
-	g, err := rg.New(s.ledger, time.Now, c.Policy())
-	if err != nil {
-		if s.close != nil {
+	ok := false
+	defer func() {
+		if !ok && s.close != nil {
 			_ = s.close()
 		}
+	}()
+	g, err := rg.New(s.ledger, time.Now, c.Policy())
+	if err != nil {
 		return nil, fmt.Errorf("create governor: %w", err)
 	}
-	if c.AWS.ScheduleName != "" {
-		kill, err := buildScheduleSwitch(ctx, c)
-		if err != nil {
-			if s.close != nil {
-				_ = s.close()
-			}
-			return nil, err
-		}
-		s.state = &hardStop{StateStore: s.state, disable: kill.Disable, log: logger}
+	if err := attachScheduleKill(ctx, c, &s, logger); err != nil {
+		return nil, err
 	}
-	store := s.state
+	cost, free := worstCaseCost(c)
+	messenger, webhook, err := buildMessenger(c, logger)
+	if err != nil {
+		return nil, err
+	}
+	budget, err := time.ParseDuration(c.Discovery.SourceBudget)
+	if err != nil {
+		return nil, fmt.Errorf("source budget: %w", err)
+	}
+	notices, notifier := selectNotifier(messenger)
+	ctl := control.New(control.Deps{Store: s.state, Governor: g, Notifier: notices, ChatID: noticeChat(c), NoticeCost: free, Usage: g, Events: s.events, Clock: clock{}})
+	rec, err := buildRuntimeMetrics(ctx, c, g, s.outbox, logger, options.version)
+	if err != nil {
+		return nil, err
+	}
+	providers, err := buildProviders(c, rec)
+	if err != nil {
+		return nil, err
+	}
+	srcDisc, err := maybeBuildSourceDiscovery(c, s, g, providers)
+	if err != nil {
+		return nil, err
+	}
+	disc, err := buildDiscovery(ctx, c, s, providers, srcDisc)
+	if err != nil {
+		return nil, err
+	}
+	ai, err := buildAI(c, s, logger)
+	if err != nil {
+		return nil, err
+	}
+	if err := seedUsers(ctx, s.matches, c); err != nil {
+		return nil, err
+	}
+	if err := queueCandidateFiles(c, srcDisc); err != nil {
+		return nil, err
+	}
+	usage, err := buildUsageProvider(ctx, c, s.ledger)
+	if err != nil {
+		return nil, err
+	}
+	r := &Runtime{Control: ctl, Governor: g, store: s.state, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, webhook: webhook}
+	r.triggerRun = func() {
+		r.runs.Add(1)
+		go func() {
+			defer r.runs.Done()
+			_, _ = r.Run(ctx)
+		}()
+	}
+	steps := buildRuntimeSteps(r, c, s, runtimeStepsDeps{ctl: ctl, g: g, usage: usage, messenger: messenger, logger: logger, disc: disc, ai: ai, srcDisc: srcDisc, budget: budget})
+	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: r.measure},
+		tick.Deps{Governor: g, State: s.state, Reservations: s.ledger, Control: ctl}, steps...).Execute
+	ok = true
+	return r, nil
+}
+
+func attachScheduleKill(ctx context.Context, c config.Config, s *storage, logger *slog.Logger) error {
+	if c.AWS.ScheduleName == "" {
+		return nil
+	}
+	kill, err := buildScheduleSwitch(ctx, c)
+	if err != nil {
+		return err
+	}
+	s.state = &hardStop{StateStore: s.state, disable: kill.Disable, log: logger}
+	return nil
+}
+
+func selectNotifier(messenger app.Messenger) (app.Notifier, *memory.Notifier) {
+	notifier := &memory.Notifier{}
+	if messenger != nil {
+		return messenger, notifier
+	}
+	return notifier, notifier
+}
+
+func worstCaseCost(c config.Config) (rg.ResourceCost, rg.ResourceCost) {
 	cost, free := rg.ResourceCost{}, rg.ResourceCost{}
 	capacitySeconds := int64(max(c.Tick.Interval, time.Minute) / time.Second)
 	for _, l := range c.Governor.Limits {
@@ -237,109 +309,56 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 			}
 		}
 	}
-	messenger, webhook, err := buildMessenger(c, logger)
-	if err != nil {
-		if s.close != nil {
-			_ = s.close()
-		}
-		return nil, err
+	return cost, free
+}
+
+func buildRuntimeMetrics(ctx context.Context, c config.Config, g *rg.Governor, outbox app.OutboxStore, logger *slog.Logger, version string) (*recorder, error) {
+	if !c.Metrics.Enabled {
+		return nil, nil
 	}
-	budget, err := time.ParseDuration(c.Discovery.SourceBudget)
-	if err != nil {
-		if s.close != nil {
-			_ = s.close()
-		}
-		return nil, fmt.Errorf("source budget: %w", err)
+	return newRecorder(ctx, c, g, outbox, logger, version)
+}
+
+func maybeBuildSourceDiscovery(c config.Config, s storage, g *rg.Governor, providers map[sources.Provider]app.Provider) (*sourcediscovery.Service, error) {
+	if !c.SourceDiscovery.Enabled {
+		return nil, nil
 	}
-	notifier := &memory.Notifier{}
-	var notices app.Notifier = notifier
-	if messenger != nil {
-		notices = messenger
+	return buildSourceDiscovery(c, s, g, providers)
+}
+
+type runtimeStepsDeps struct {
+	ctl       *control.Control
+	g         *rg.Governor
+	usage     app.UsageProvider
+	messenger app.Messenger
+	logger    *slog.Logger
+	disc      tick.Step
+	ai        *aiStep
+	srcDisc   *sourcediscovery.Service
+	budget    time.Duration
+}
+
+func buildRuntimeSteps(r *Runtime, c config.Config, s storage, deps runtimeStepsDeps) []tick.Step {
+	steps := []tick.Step{controlStep{ctl: deps.ctl, clock: clock{}, log: deps.logger}}
+	if deps.usage != nil {
+		steps = append(steps, usageStep{provider: deps.usage, governor: deps.g, log: deps.logger})
 	}
-	ctl := control.New(control.Deps{Store: store, Governor: g, Notifier: notices, ChatID: noticeChat(c), NoticeCost: free, Usage: g, Events: s.events, Clock: clock{}})
-	var rec *recorder
-	if c.Metrics.Enabled {
-		rec, err = newRecorder(ctx, c, g, s.outbox, logger, options.version)
-		if err != nil {
-			if s.close != nil {
-				_ = s.close()
-			}
-			return nil, err
-		}
+	if deps.messenger != nil {
+		steps = append(steps, buildBot(c, s, deps.g, deps.ctl, deps.messenger, deps.logger, deps.srcDisc))
 	}
-	providers, err := buildProviders(c, rec)
-	if err != nil {
-		if s.close != nil {
-			_ = s.close()
-		}
-		return nil, err
-	}
-	var srcDisc *sourcediscovery.Service
-	if c.SourceDiscovery.Enabled {
-		srcDisc, err = buildSourceDiscovery(c, s, g, providers)
-		if err != nil {
-			if s.close != nil {
-				_ = s.close()
-			}
-			return nil, err
-		}
-	}
-	disc, err := buildDiscovery(ctx, c, s, providers, srcDisc)
-	if err != nil {
-		if s.close != nil {
-			_ = s.close()
-		}
-		return nil, err
-	}
-	ai, err := buildAI(c, s, logger)
-	if err != nil {
-		if s.close != nil {
-			_ = s.close()
-		}
-		return nil, err
-	}
-	if err := seedUsers(ctx, s.matches, c); err != nil {
-		if s.close != nil {
-			_ = s.close()
-		}
-		return nil, err
-	}
-	if err := queueCandidateFiles(c, srcDisc); err != nil {
-		if s.close != nil {
-			_ = s.close()
-		}
-		return nil, err
-	}
-	usage, err := buildUsageProvider(ctx, c, s.ledger)
-	if err != nil {
-		if s.close != nil {
-			_ = s.close()
-		}
-		return nil, err
-	}
-	r := &Runtime{Control: ctl, Governor: g, store: store, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, lifecycle: ctx, webhook: webhook}
-	steps := []tick.Step{controlStep{ctl: ctl, clock: clock{}, log: logger}}
-	if usage != nil {
-		steps = append(steps, usageStep{provider: usage, governor: g, log: logger})
-	}
-	if messenger != nil {
-		steps = append(steps, buildBot(c, s, g, ctl, messenger, logger, srcDisc))
-	}
-	steps = append(steps, disc)
-	if ai != nil {
-		steps = append(steps, ai)
+	steps = append(steps, deps.disc)
+	if deps.ai != nil {
+		steps = append(steps, deps.ai)
 	}
 	if c.SourceDiscovery.Enabled {
-		steps = append(steps, srcDisc)
+		steps = append(steps, deps.srcDisc)
 	}
-	if messenger != nil {
-		r.notify = buildNotify(c, s, messenger, logger, budget)
+	if deps.messenger != nil {
+		r.notify = buildNotify(c, s, deps.messenger, deps.logger, deps.budget)
 		steps = append(steps, r.notify)
 	}
-	steps = append(steps, heartbeat{store})
-	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: r.measure},
-		tick.Deps{Governor: g, State: store, Reservations: s.ledger, Control: ctl}, steps...).Execute
-	return r, nil
+	steps = append(steps, heartbeat{s.state})
+	return steps
 }
 
 func buildScheduleSwitch(ctx context.Context, c config.Config) (*schedule.Switch, error) {
@@ -608,40 +627,47 @@ func providerHosts(c config.Config) []string {
 
 func seedSources(ctx context.Context, s storage, c config.Config) error {
 	for _, seed := range c.Discovery.Seeds {
-		id, err := sources.NewID(sources.Provider(seed.Provider), seed.Token)
-		if err != nil {
-			return fmt.Errorf("seed source: %w", err)
+		if err := seedSource(ctx, s, c, seed); err != nil {
+			return err
 		}
-		priority := sources.Priority(seed.Priority)
-		if priority == "" {
-			priority = sources.Normal
-		}
-		companyID := "co-" + strings.ToLower(seed.Token)
-		if _, err := s.sources.GetCompany(ctx, companyID); errors.Is(err, app.ErrNotFound) {
-			if err := s.sources.PutCompany(ctx, sources.Company{CompanyID: companyID, Name: seed.CompanyName}, 0); err != nil {
-				return fmt.Errorf("seed company: %w", err)
-			}
-		} else if err != nil {
+	}
+	return nil
+}
+
+func seedSource(ctx context.Context, s storage, c config.Config, seed config.SourceSeed) error {
+	id, err := sources.NewID(sources.Provider(seed.Provider), seed.Token)
+	if err != nil {
+		return fmt.Errorf("seed source: %w", err)
+	}
+	priority := sources.Priority(seed.Priority)
+	if priority == "" {
+		priority = sources.Normal
+	}
+	companyID := "co-" + strings.ToLower(seed.Token)
+	if _, err := s.sources.GetCompany(ctx, companyID); errors.Is(err, app.ErrNotFound) {
+		if err := s.sources.PutCompany(ctx, sources.Company{CompanyID: companyID, Name: seed.CompanyName}, 0); err != nil {
 			return fmt.Errorf("seed company: %w", err)
 		}
-		if _, err := s.sources.GetSource(ctx, id); errors.Is(err, app.ErrNotFound) {
-			source := sources.Source{
-				SourceID:    id,
-				CompanyID:   companyID,
-				CompanyName: seed.CompanyName,
-				Provider:    sources.Provider(seed.Provider),
-				Token:       seed.Token,
-				Host:        hostFor(c, sources.Provider(seed.Provider)),
-				Enabled:     true,
-				Priority:    priority,
-				State:       sources.Active,
-			}
-			if err := s.sources.PutSource(ctx, source, 0); err != nil {
-				return fmt.Errorf("seed source: %w", err)
-			}
-		} else if err != nil {
+	} else if err != nil {
+		return fmt.Errorf("seed company: %w", err)
+	}
+	if _, err := s.sources.GetSource(ctx, id); errors.Is(err, app.ErrNotFound) {
+		source := sources.Source{
+			SourceID:    id,
+			CompanyID:   companyID,
+			CompanyName: seed.CompanyName,
+			Provider:    sources.Provider(seed.Provider),
+			Token:       seed.Token,
+			Host:        hostFor(c, sources.Provider(seed.Provider)),
+			Enabled:     true,
+			Priority:    priority,
+			State:       sources.Active,
+		}
+		if err := s.sources.PutSource(ctx, source, 0); err != nil {
 			return fmt.Errorf("seed source: %w", err)
 		}
+	} else if err != nil {
+		return fmt.Errorf("seed source: %w", err)
 	}
 	return nil
 }

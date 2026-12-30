@@ -116,8 +116,22 @@ func (s UsageSnapshot) covers(last UsageSnapshot) bool {
 	return true
 }
 
+func (g *Governor) validateSnapshotLimit(l Limit, s UsageSnapshot) error {
+	_, actual := s.Actual[l.Resource]
+	_, forecast := s.Forecast[l.Resource]
+	limit, provided := s.Limits[l.Resource]
+	required := g.policy.RequireSnapshot && l.Period == "month" && (l.Class == "" || strings.HasPrefix(strings.ToLower(l.Class), "billing"))
+	if required && (!actual || !forecast || !provided) {
+		return fmt.Errorf("%w: incomplete snapshot for %q", ErrInvalid, l.Resource)
+	}
+	if (actual || forecast || provided) && (!actual || l.Period != "month" || provided && limit != l.Limit) {
+		return fmt.Errorf("%w: snapshot for %q", ErrInvalid, l.Resource)
+	}
+	return nil
+}
+
 func (g *Governor) validateSnapshot(s UsageSnapshot, now time.Time) error {
-	if s.Period != now.Format("M#2006-01") || s.SampledAt.IsZero() || s.SampledAt.After(now) || len(s.Actual) == 0 {
+	if s.Period != now.Format(monthKeyLayout) || s.SampledAt.IsZero() || s.SampledAt.After(now) || len(s.Actual) == 0 {
 		return fmt.Errorf("%w: missing or misdated snapshot", ErrInvalid)
 	}
 	for _, values := range []ResourceCost{s.Actual, s.Forecast, s.Limits} {
@@ -126,15 +140,8 @@ func (g *Governor) validateSnapshot(s UsageSnapshot, now time.Time) error {
 		}
 	}
 	for _, l := range g.policy.Limits {
-		_, actual := s.Actual[l.Resource]
-		_, forecast := s.Forecast[l.Resource]
-		limit, provided := s.Limits[l.Resource]
-		required := g.policy.RequireSnapshot && l.Period == "month" && (l.Class == "" || strings.HasPrefix(strings.ToLower(l.Class), "billing"))
-		if required && (!actual || !forecast || !provided) {
-			return fmt.Errorf("%w: incomplete snapshot for %q", ErrInvalid, l.Resource)
-		}
-		if (actual || forecast || provided) && (!actual || l.Period != "month" || provided && limit != l.Limit) {
-			return fmt.Errorf("%w: snapshot for %q", ErrInvalid, l.Resource)
+		if err := g.validateSnapshotLimit(l, s); err != nil {
+			return err
 		}
 	}
 	return nil

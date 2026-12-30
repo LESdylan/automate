@@ -84,8 +84,13 @@ func (s *Store) ListMemberships(ctx context.Context, id string, limit int, curso
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := s.clock.Now()
-	return page(ctx, s.members.read(id), scope("members", id), "", "", limit, cursor, func(v sources.Membership) (sources.Membership, bool) {
-		return cloneMember(v), v.EndedAt == nil || now.Before(v.EndedAt.Add(90*24*time.Hour))
+	return page(ctx, s.members.read(id), pageQuery[sources.Membership]{
+		query:  scope("members", id),
+		limit:  limit,
+		cursor: cursor,
+		visible: func(v sources.Membership) (sources.Membership, bool) {
+			return cloneMember(v), v.EndedAt == nil || now.Before(v.EndedAt.Add(90*24*time.Hour))
+		},
 	})
 }
 
@@ -134,9 +139,14 @@ func (s *Store) ListJobMemberships(ctx context.Context, jobID string, limit int,
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := s.clock.Now()
-	return page(ctx, s.jobMembers.read(jobID), scope("jobmembers", jobID), "", "", limit, cursor, func(ref sources.Membership) (sources.Membership, bool) {
-		v := s.members.read(ref.SourceID).rows[ref.ExternalID]
-		return cloneMember(v), v.Version != 0 && (v.EndedAt == nil || now.Before(v.EndedAt.Add(90*24*time.Hour)))
+	return page(ctx, s.jobMembers.read(jobID), pageQuery[sources.Membership]{
+		query:  scope("jobmembers", jobID),
+		limit:  limit,
+		cursor: cursor,
+		visible: func(ref sources.Membership) (sources.Membership, bool) {
+			v := s.members.read(ref.SourceID).rows[ref.ExternalID]
+			return cloneMember(v), v.Version != 0 && (v.EndedAt == nil || now.Before(v.EndedAt.Add(90*24*time.Hour)))
+		},
 	})
 }
 
@@ -146,8 +156,13 @@ func (s *Store) ListDedup(ctx context.Context, kind, hash string, limit int, cur
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := s.clock.Now()
-	return page(ctx, s.dedup.read(pair{kind, hash}), scope("dedup", kind, hash), "", "", limit, cursor, func(k jobs.DedupKey) (jobs.DedupKey, bool) {
-		return k, live(s.jobs[k.JobID], now)
+	return page(ctx, s.dedup.read(pair{kind, hash}), pageQuery[jobs.DedupKey]{
+		query:  scope("dedup", kind, hash),
+		limit:  limit,
+		cursor: cursor,
+		visible: func(k jobs.DedupKey) (jobs.DedupKey, bool) {
+			return k, live(s.jobs[k.JobID], now)
+		},
 	})
 }
 
@@ -195,6 +210,41 @@ func (s *Store) DeleteDedup(ctx context.Context, k jobs.DedupKey, expected int64
 	return nil
 }
 
+func (s *Store) checkDeltaKeyGroup(jobID string, keys []jobs.DedupKey, remove bool, seen map[pair]bool) (bool, error) {
+	added := false
+	for _, k := range keys {
+		if k.JobID != jobID || seen[bucket(k)] {
+			return false, app.ErrConflict
+		}
+		seen[bucket(k)] = true
+		if err := s.checkKey(k, k.Version, remove); err != nil {
+			return false, err
+		}
+		if _, exists := s.dedup.read(bucket(k)).rows[k.JobID]; !exists {
+			added = true
+		}
+	}
+	return added, nil
+}
+
+func (s *Store) checkDeltaKeys(jobID string, d app.JobDelta) (bool, error) {
+	changed := len(d.Remove) > 0
+	seen := make(map[pair]bool)
+	for _, group := range []struct {
+		keys   []jobs.DedupKey
+		remove bool
+	}{{d.Remove, true}, {d.Add, false}} {
+		added, err := s.checkDeltaKeyGroup(jobID, group.keys, group.remove, seen)
+		if err != nil {
+			return false, err
+		}
+		if added {
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
 func (s *Store) ApplyDelta(ctx context.Context, d app.JobDelta) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -215,26 +265,11 @@ func (s *Store) ApplyDelta(ctx context.Context, d app.JobDelta) error {
 	}
 	oldMember := s.members.read(m.SourceID).rows[m.ExternalID]
 	oldJob := s.jobs[j.JobID]
-	changed := job.Version != oldJob.Version || member.Version != oldMember.Version || len(d.Remove) > 0
-	seen := make(map[pair]bool)
-	for _, group := range []struct {
-		keys   []jobs.DedupKey
-		remove bool
-	}{{d.Remove, true}, {d.Add, false}} {
-		for _, k := range group.keys {
-			if k.JobID != j.JobID || seen[bucket(k)] {
-				return app.ErrConflict
-			}
-			seen[bucket(k)] = true
-			if err := s.checkKey(k, k.Version, group.remove); err != nil {
-				return err
-			}
-			if _, exists := s.dedup.read(bucket(k)).rows[k.JobID]; !exists {
-				changed = true
-			}
-		}
+	keysChanged, err := s.checkDeltaKeys(j.JobID, d)
+	if err != nil {
+		return err
 	}
-	if !changed {
+	if job.Version == oldJob.Version && member.Version == oldMember.Version && !keysChanged {
 		return nil
 	}
 	if oldMember.Version != m.Version || oldJob.Version != j.Version {

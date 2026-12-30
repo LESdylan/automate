@@ -89,43 +89,54 @@ var placeSeparators = strings.NewReplacer("(", ",", ")", ",", "[", ",", "]", ","
 func remoteRestrictions(locations []string, regions map[string][]string) *[]string {
 	var out []string
 	seen := map[string]bool{}
-	add := func(value string) {
-		if value == "" || seen[value] {
-			return
-		}
-		seen[value] = true
-		out = append(out, value)
-	}
 	for _, location := range locations {
 		for _, segment := range strings.Split(location, ";") {
 			for _, part := range strings.Split(segment, "/") {
-				cleaned := placeSeparators.Replace(remoteGenericWords.ReplaceAllString(Text(part), " "))
-				var known, unknown []string
-				for _, place := range strings.Split(cleaned, ",") {
-					place = strings.Trim(place, " \t-–—:;.'\"")
-					if place == "" {
-						continue
-					}
-					if code, ok := CountryOf(place); ok {
-						known = append(known, code)
-						continue
-					}
-					if key, _, ok := RegionOf(place); ok {
-						if _, listed := regions[key]; listed {
-							known = append(known, key)
-							continue
-						}
-					}
-					unknown = append(unknown, place)
-				}
-				if len(known) > 0 {
-					unknown = nil
-				}
-				for _, place := range append(known, unknown...) {
-					add(place)
-				}
+				out = appendUniquePlaces(out, seen, extractPartPlaces(part, regions))
 			}
 		}
 	}
 	return listOrNil(out)
+}
+
+func appendUniquePlaces(out []string, seen map[string]bool, places []string) []string {
+	for _, place := range places {
+		if place != "" && !seen[place] {
+			seen[place] = true
+			out = append(out, place)
+		}
+	}
+	return out
+}
+
+func extractPartPlaces(part string, regions map[string][]string) []string {
+	cleaned := placeSeparators.Replace(remoteGenericWords.ReplaceAllString(Text(part), " "))
+	var known, unknown []string
+	for _, place := range strings.Split(cleaned, ",") {
+		place = strings.Trim(place, " \t-–—:;.'\"")
+		if place == "" {
+			continue
+		}
+		if value, isKnown := classifyPlace(place, regions); isKnown {
+			known = append(known, value)
+			continue
+		}
+		unknown = append(unknown, place)
+	}
+	if len(known) > 0 {
+		return known
+	}
+	return unknown
+}
+
+func classifyPlace(place string, regions map[string][]string) (string, bool) {
+	if code, ok := CountryOf(place); ok {
+		return code, true
+	}
+	if key, _, ok := RegionOf(place); ok {
+		if _, listed := regions[key]; listed {
+			return key, true
+		}
+	}
+	return "", false
 }

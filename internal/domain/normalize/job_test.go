@@ -2,7 +2,9 @@ package normalize
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -271,6 +273,21 @@ func TestRemote(t *testing.T) {
 		if !reflect.DeepEqual(j.RemotePolicy, c.want) {
 			t.Errorf("%s: got %v want %v", c.name, j.RemotePolicy, c.want)
 		}
+	}
+}
+
+func TestRemoteWorkplaceWordUnderTwoPoliciesIsUndecided(t *testing.T) {
+	lexicon := DefaultLexicon()
+	en := lexicon.Languages["en"]
+	en.Remote = append(slices.Clone(en.Remote), Terms{Value: "hybrid", Words: []string{"flexible"}}, Terms{Value: "remote", Words: []string{"flexible"}})
+	lexicon.Languages = maps.Clone(lexicon.Languages)
+	lexicon.Languages["en"] = en
+	j, err := Job(lexicon, src(), jobs.Posting{ExternalID: "42", WorkplaceType: new("Flexible")}, at())
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if j.RemotePolicy != nil {
+		t.Errorf("got %v want undecided", *j.RemotePolicy)
 	}
 }
 

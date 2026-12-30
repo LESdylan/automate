@@ -161,6 +161,21 @@ func TestFetchVisibility(t *testing.T) {
 	}
 }
 
+func assertPublishedAt(t *testing.T, p jobs.Posting, want time.Time) {
+	t.Helper()
+	got := p.PublishedAt
+	if want.IsZero() {
+		if got != nil {
+			t.Errorf("publishedAt = %v, want unknown", *got)
+		}
+	} else if got == nil || !got.Equal(want) {
+		t.Errorf("publishedAt = %v, want %v", got, want)
+	}
+	if p.ProviderUpdatedAt != nil {
+		t.Errorf("providerUpdatedAt = %v, want unknown", *p.ProviderUpdatedAt)
+	}
+}
+
 func TestFetchPublication(t *testing.T) {
 	for _, c := range []struct {
 		name, value string
@@ -187,17 +202,7 @@ func TestFetchPublication(t *testing.T) {
 			if len(postings) != 1 {
 				t.Fatalf("postings = %+v, want one", postings)
 			}
-			got := postings[0].PublishedAt
-			if c.want.IsZero() {
-				if got != nil {
-					t.Errorf("publishedAt = %v, want unknown", *got)
-				}
-			} else if got == nil || !got.Equal(c.want) {
-				t.Errorf("publishedAt = %v, want %v", got, c.want)
-			}
-			if postings[0].ProviderUpdatedAt != nil {
-				t.Errorf("providerUpdatedAt = %v, want unknown", *postings[0].ProviderUpdatedAt)
-			}
+			assertPublishedAt(t, postings[0], c.want)
 		})
 	}
 }
@@ -364,6 +369,22 @@ func TestFetchCollapsesIdenticalDuplicates(t *testing.T) {
 	}
 }
 
+func assertRemotePolicy(t *testing.T, p jobs.Posting, wantRemote *bool, wantWorkplace, wantEmployment *string, wantLocation *[]string) {
+	t.Helper()
+	if !reflect.DeepEqual(p.Remote, wantRemote) {
+		t.Errorf("remote = %v, want %v", p.Remote, wantRemote)
+	}
+	if !reflect.DeepEqual(p.WorkplaceType, wantWorkplace) {
+		t.Errorf("workplaceType = %v, want %v", p.WorkplaceType, wantWorkplace)
+	}
+	if !reflect.DeepEqual(p.EmploymentType, wantEmployment) {
+		t.Errorf("employmentType = %v, want %v", p.EmploymentType, wantEmployment)
+	}
+	if !reflect.DeepEqual(p.Locations, wantLocation) {
+		t.Errorf("locations = %v, want %v", p.Locations, wantLocation)
+	}
+}
+
 func TestFetchRemotePolicyEvidence(t *testing.T) {
 	for _, c := range []struct {
 		name, body     string
@@ -404,19 +425,7 @@ func TestFetchRemotePolicyEvidence(t *testing.T) {
 			if len(postings) != 1 {
 				t.Fatalf("postings = %+v, want one", postings)
 			}
-			p := postings[0]
-			if !reflect.DeepEqual(p.Remote, c.wantRemote) {
-				t.Errorf("remote = %v, want %v", p.Remote, c.wantRemote)
-			}
-			if !reflect.DeepEqual(p.WorkplaceType, c.wantWorkplace) {
-				t.Errorf("workplaceType = %v, want %v", p.WorkplaceType, c.wantWorkplace)
-			}
-			if !reflect.DeepEqual(p.EmploymentType, c.wantEmployment) {
-				t.Errorf("employmentType = %v, want %v", p.EmploymentType, c.wantEmployment)
-			}
-			if !reflect.DeepEqual(p.Locations, c.wantLocation) {
-				t.Errorf("locations = %v, want %v", p.Locations, c.wantLocation)
-			}
+			assertRemotePolicy(t, postings[0], c.wantRemote, c.wantWorkplace, c.wantEmployment, c.wantLocation)
 		})
 	}
 }

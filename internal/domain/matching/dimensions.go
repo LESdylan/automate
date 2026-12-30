@@ -33,22 +33,22 @@ func excludedBy(p candidates.UserPreferences, j jobs.Job) string {
 func evaluateCategory(cfg Config, profile candidates.CandidateProfile, job jobs.Job) DimensionResult {
 	category := normalize(deref(job.Category))
 	title := normalize(deref(job.Title))
-	comparable := false
+	hasComparable := false
 	if category != "" && profile.Categories != nil {
-		comparable = true
+		hasComparable = true
 		if slices.Contains(textSet(*profile.Categories), category) {
 			return dimensionResult(Category, candidates.Compatible, 1, fmt.Sprintf("category %q is accepted", category))
 		}
 	}
 	if title != "" && profile.Titles != nil {
-		comparable = true
+		hasComparable = true
 		for _, accepted := range textSet(*profile.Titles) {
 			if titleCovers(accepted, title) {
 				return dimensionResult(Category, candidates.Compatible, 1, fmt.Sprintf("title %q matches accepted title %q", title, accepted))
 			}
 		}
 	}
-	if !comparable {
+	if !hasComparable {
 		if category == "" && title == "" {
 			return unknown(Category, cfg, "no job category or title")
 		}
@@ -103,64 +103,25 @@ func evaluateEmploymentType(cfg Config, preferences candidates.UserPreferences, 
 func evaluateGeography(cfg Config, profile candidates.CandidateProfile, preferences candidates.UserPreferences, job jobs.Job) DimensionResult {
 	cities := textSet(derefStrings(job.Location))
 	country := normalize(deref(job.Country))
-	var acceptedLocations, acceptedCountries, eligibility []string
-	if preferences.Locations != nil {
-		acceptedLocations = textSet(*preferences.Locations)
-	}
-	if profile.Countries != nil {
-		acceptedCountries = textSet(*profile.Countries)
-	}
-	if profile.RemoteEligibility != nil {
-		eligibility = textSet(*profile.RemoteEligibility)
-	}
+	acceptedLocations, acceptedCountries, eligibility := acceptedGeography(profile, preferences)
 	hasLocation := len(cities) > 0 || country != ""
 	hasAcceptedPlaces := preferences.Locations != nil || profile.Countries != nil
 	if !hasLocation && job.RemotePolicy == nil {
 		return unknown(Geography, cfg, "no job location or remote policy")
 	}
-	if job.RemotePolicy != nil && preferences.RemotePolicies != nil {
-		policy := normalize(string(*job.RemotePolicy))
-		if !slices.Contains(textSet(*preferences.RemotePolicies), policy) {
-			return dimensionResult(Geography, candidates.Incompatible, 0, fmt.Sprintf("remote policy %s is not accepted", policy))
-		}
+	if res, rejected := rejectRemotePolicy(preferences.RemotePolicies, job.RemotePolicy); rejected {
+		return res
 	}
 	if hasLocation && hasAcceptedPlaces {
-		for _, city := range cities {
-			for _, part := range locationParts(city) {
-				if slices.Contains(acceptedLocations, part) || containsCountry(acceptedCountries, part) {
-					return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("location %s is accepted", part))
-				}
-			}
-		}
-		if country != "" && (containsCountry(acceptedLocations, country) || containsCountry(acceptedCountries, country)) {
-			return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("country %s is accepted", country))
+		if res, ok := matchesAcceptedPlace(cities, country, acceptedLocations, acceptedCountries); ok {
+			return res
 		}
 	}
 	if job.RemotePolicy != nil && *job.RemotePolicy == jobs.Remote {
-		restrictions := textSet(derefStrings(job.RemoteEligibilityRestrictions))
-		if len(restrictions) == 0 {
-			if len(eligibility) == 0 {
-				return dimensionResult(Geography, candidates.Compatible, 1, "remote job without eligibility restrictions")
-			}
-			return unknown(Geography, cfg, "remote job without eligibility restrictions; candidate requires confirmed eligibility")
-		}
-		if len(eligibility) == 0 && len(acceptedCountries) == 0 {
-			return unknown(Geography, cfg, "remote eligibility restrictions without candidate evidence")
-		}
-		return remoteRestrictionVerdict(cfg, restrictions, acceptedCountries, eligibility)
+		return evaluateRemoteGeography(cfg, job, acceptedCountries, eligibility)
 	}
-	if job.RemotePolicy != nil && (*job.RemotePolicy == jobs.Onsite || *job.RemotePolicy == jobs.Hybrid) && hasLocation && hasAcceptedPlaces {
-		place := fmt.Sprintf("%s job in %s is outside accepted places", *job.RemotePolicy, strings.Join(locationEvidence(cities, country), ", "))
-		switch {
-		case !preferences.AcceptsRelocation:
-			return dimensionResult(Geography, candidates.Incompatible, 0, place+" and the candidate declines relocation")
-		case job.RelocationSupport == nil:
-			return unknown(Geography, cfg, place+" and relocation support is unknown")
-		case !*job.RelocationSupport:
-			return dimensionResult(Geography, candidates.Incompatible, 0, place+" and offers no relocation support")
-		default:
-			return dimensionResult(Geography, candidates.Compatible, 0.75, place+" with accepted relocation support")
-		}
+	if isOnsiteOrHybrid(job.RemotePolicy) && hasLocation && hasAcceptedPlaces {
+		return evaluateOnsiteRelocation(cfg, preferences, job, cities, country)
 	}
 	if !hasLocation {
 		return unknown(Geography, cfg, "no job location")
@@ -169,6 +130,76 @@ func evaluateGeography(cfg Config, profile candidates.CandidateProfile, preferen
 		return unknown(Geography, cfg, "no accepted locations or countries")
 	}
 	return unknown(Geography, cfg, "job location is outside accepted places and the remote policy is unknown")
+}
+
+func rejectRemotePolicy(accepted *[]string, jobPolicy *jobs.RemotePolicy) (DimensionResult, bool) {
+	if jobPolicy == nil || accepted == nil {
+		return DimensionResult{}, false
+	}
+	policy := normalize(string(*jobPolicy))
+	if !slices.Contains(textSet(*accepted), policy) {
+		return dimensionResult(Geography, candidates.Incompatible, 0, fmt.Sprintf("remote policy %s is not accepted", policy)), true
+	}
+	return DimensionResult{}, false
+}
+
+func acceptedGeography(profile candidates.CandidateProfile, preferences candidates.UserPreferences) (locations, countries, eligibility []string) {
+	if preferences.Locations != nil {
+		locations = textSet(*preferences.Locations)
+	}
+	if profile.Countries != nil {
+		countries = textSet(*profile.Countries)
+	}
+	if profile.RemoteEligibility != nil {
+		eligibility = textSet(*profile.RemoteEligibility)
+	}
+	return locations, countries, eligibility
+}
+
+func matchesAcceptedPlace(cities []string, country string, acceptedLocations, acceptedCountries []string) (DimensionResult, bool) {
+	for _, city := range cities {
+		for _, part := range locationParts(city) {
+			if slices.Contains(acceptedLocations, part) || containsCountry(acceptedCountries, part) {
+				return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("location %s is accepted", part)), true
+			}
+		}
+	}
+	if country != "" && (containsCountry(acceptedLocations, country) || containsCountry(acceptedCountries, country)) {
+		return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("country %s is accepted", country)), true
+	}
+	return DimensionResult{}, false
+}
+
+func evaluateRemoteGeography(cfg Config, job jobs.Job, acceptedCountries, eligibility []string) DimensionResult {
+	restrictions := textSet(derefStrings(job.RemoteEligibilityRestrictions))
+	if len(restrictions) == 0 {
+		if len(eligibility) == 0 {
+			return dimensionResult(Geography, candidates.Compatible, 1, "remote job without eligibility restrictions")
+		}
+		return unknown(Geography, cfg, "remote job without eligibility restrictions; candidate requires confirmed eligibility")
+	}
+	if len(eligibility) == 0 && len(acceptedCountries) == 0 {
+		return unknown(Geography, cfg, "remote eligibility restrictions without candidate evidence")
+	}
+	return remoteRestrictionVerdict(cfg, restrictions, acceptedCountries, eligibility)
+}
+
+func isOnsiteOrHybrid(policy *jobs.RemotePolicy) bool {
+	return policy != nil && (*policy == jobs.Onsite || *policy == jobs.Hybrid)
+}
+
+func evaluateOnsiteRelocation(cfg Config, preferences candidates.UserPreferences, job jobs.Job, cities []string, country string) DimensionResult {
+	place := fmt.Sprintf("%s job in %s is outside accepted places", *job.RemotePolicy, strings.Join(locationEvidence(cities, country), ", "))
+	switch {
+	case !preferences.AcceptsRelocation:
+		return dimensionResult(Geography, candidates.Incompatible, 0, place+" and the candidate declines relocation")
+	case job.RelocationSupport == nil:
+		return unknown(Geography, cfg, place+" and relocation support is unknown")
+	case !*job.RelocationSupport:
+		return dimensionResult(Geography, candidates.Incompatible, 0, place+" and offers no relocation support")
+	default:
+		return dimensionResult(Geography, candidates.Compatible, 0.75, place+" with accepted relocation support")
+	}
 }
 
 func locationEvidence(cities []string, country string) []string {

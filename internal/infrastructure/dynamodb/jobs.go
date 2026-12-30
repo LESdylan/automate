@@ -151,21 +151,26 @@ func (s *Store) ListDedup(ctx context.Context, kind, hash string, limit int, cur
 	return p, nil
 }
 
+func (s *Store) readPointerVersion(ctx context.Context, id key) (item, int64, error) {
+	row, err := s.get(ctx, id)
+	if err != nil || len(row) == 0 {
+		return row, 0, err
+	}
+	version, err := integer(row["v"])
+	if err != nil {
+		return nil, 0, err
+	}
+	if version <= 0 || version == math.MaxInt64 {
+		return nil, 0, app.ErrConflict
+	}
+	return row, version, nil
+}
+
 func (s *Store) pointer(ctx context.Context, b *batch, k jobs.DedupKey, expiry *time.Time, create bool) (bool, error) {
 	id := dedupKey(k)
-	row, err := s.get(ctx, id)
+	row, version, err := s.readPointerVersion(ctx, id)
 	if err != nil {
 		return false, err
-	}
-	var version int64
-	if len(row) > 0 {
-		version, err = integer(row["v"])
-		if err != nil {
-			return false, err
-		}
-		if version <= 0 || version == math.MaxInt64 {
-			return false, app.ErrConflict
-		}
 	}
 	if k.Version != 0 && k.Version != version {
 		return false, app.ErrConflict
@@ -241,6 +246,57 @@ func (s *Store) DeleteDedup(ctx context.Context, k jobs.DedupKey, expected int64
 	return s.commit(ctx, b)
 }
 
+func (s *Store) applyDeltaKeys(ctx context.Context, b *batch, j jobs.Job, d app.JobDelta, seen map[key]bool) (bool, error) {
+	changed := len(d.Remove) > 0
+	for i, k := range slices.Concat(d.Remove, d.Add) {
+		if err := k.Validate(); err != nil {
+			return false, fmt.Errorf("dedup: %w", err)
+		}
+		id := dedupKey(k)
+		if k.JobID != j.JobID || seen[id] {
+			return false, app.ErrConflict
+		}
+		seen[id] = true
+		if i < len(d.Remove) {
+			b.remove(id, k.Version)
+			continue
+		}
+		added, err := s.pointer(ctx, b, k, expires(&j), true)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || added
+	}
+	return changed, nil
+}
+
+type deltaState struct {
+	oldJob        jobs.Job
+	job           jobs.Job
+	oldMember     sources.Membership
+	member        sources.Membership
+	jobChanged    bool
+	memberChanged bool
+}
+
+func (s *Store) writeDeltaState(ctx context.Context, b *batch, state deltaState, seen map[key]bool) error {
+	if state.jobChanged {
+		if err := s.refreshPointers(ctx, b, state.oldJob, state.job, seen); err != nil {
+			return err
+		}
+		b.put(jobKey(state.job.JobID), &state.job, state.oldJob.Version)
+	} else {
+		b.check(jobKey(state.job.JobID), state.oldJob.Version)
+	}
+	if state.memberChanged {
+		b.put(memberKey(state.member), &state.member, state.member.Version)
+		memberPointer(b, state.oldMember, state.member, state.member.Version)
+	} else {
+		b.check(memberKey(state.member), state.member.Version)
+	}
+	return s.commit(ctx, b)
+}
+
 func (s *Store) ApplyDelta(ctx context.Context, d app.JobDelta) error {
 	j, m := d.Job, d.Member
 	if j.JobID != m.JobID || j.SourceID != m.SourceID || j.ExternalID != m.ExternalID {
@@ -261,47 +317,16 @@ func (s *Store) ApplyDelta(ctx context.Context, d app.JobDelta) error {
 	old.Version = m.Version
 	memberChanged := !reflect.DeepEqual(old, m)
 	b := s.batch()
-	changed := jobChanged || memberChanged || len(d.Remove) > 0
 	seen := map[key]bool{}
-	for i, k := range slices.Concat(d.Remove, d.Add) {
-		if err := k.Validate(); err != nil {
-			return fmt.Errorf("dedup: %w", err)
-		}
-		id := dedupKey(k)
-		if k.JobID != j.JobID || seen[id] {
-			return app.ErrConflict
-		}
-		seen[id] = true
-		if i < len(d.Remove) {
-			b.remove(id, k.Version)
-			continue
-		}
-		added, err := s.pointer(ctx, b, k, expires(&j), true)
-		if err != nil {
-			return err
-		}
-		changed = changed || added
+	keysChanged, err := s.applyDeltaKeys(ctx, b, j, d, seen)
+	if err != nil {
+		return err
 	}
-	version := oldJob.Version
-	if !changed {
+	if !jobChanged && !memberChanged && !keysChanged {
 		return nil
 	}
-	if j.Version != version || m.Version != oldVersion {
+	if j.Version != oldJob.Version || m.Version != oldVersion {
 		return app.ErrConflict
 	}
-	if jobChanged {
-		if err := s.refreshPointers(ctx, b, oldJob, j, seen); err != nil {
-			return err
-		}
-		b.put(jobKey(j.JobID), &j, version)
-	} else {
-		b.check(jobKey(j.JobID), version)
-	}
-	if memberChanged {
-		b.put(memberKey(m), &m, m.Version)
-		memberPointer(b, old, m, m.Version)
-	} else {
-		b.check(memberKey(m), m.Version)
-	}
-	return s.commit(ctx, b)
+	return s.writeDeltaState(ctx, b, deltaState{oldJob: oldJob, job: j, oldMember: old, member: m, jobChanged: jobChanged, memberChanged: memberChanged}, seen)
 }

@@ -42,67 +42,86 @@ func insertOutbox(ctx context.Context, s session, v candidates.NotificationOutbo
 		v.Attempts, v.DispatchState, v.Payload, milliseconds(v.ExpiresAt), v.Version))
 }
 
+func prepareOutboxIntent(row *candidates.NotificationOutbox, n *candidates.Notification) ([]byte, error) {
+	if err := row.Validate(); err != nil {
+		return nil, fmt.Errorf("outbox: %w", err)
+	}
+	if err := n.Validate(); err != nil {
+		return nil, fmt.Errorf("notification: %w", err)
+	}
+	if row.ID != n.ID || row.UserID != n.UserID || row.JobID != n.JobID || row.DispatchState != "pending" || n.Status != "pending" || row.Attempts != 0 {
+		return nil, app.ErrConflict
+	}
+	expiry := n.CreatedAt.Add(30 * 24 * time.Hour)
+	if row.ExpiresAt.Before(expiry) {
+		expiry = row.ExpiresAt
+	}
+	if n.ExpiresAt.Before(expiry) {
+		expiry = n.ExpiresAt
+	}
+	row.ExpiresAt, n.ExpiresAt = expiry, expiry
+	row.Version, n.Version = 1, 1
+	raw, err := json.Marshal([]any{*row, *n})
+	if err != nil {
+		return nil, fmt.Errorf("encode intent: %w", err)
+	}
+	digest := sha256.Sum256(raw)
+	return digest[:], nil
+}
+
+func checkOutboxIntent(ctx context.Context, tx *sql.Tx, id string, digest []byte) (bool, error) {
+	var stored []byte
+	err := tx.QueryRowContext(ctx, "SELECT digest FROM notification_intents WHERE id = ?", id).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read intent: %w", err)
+	}
+	if !bytes.Equal(stored, digest) {
+		return false, app.ErrConflict
+	}
+	return true, nil
+}
+
+func enqueueOutboxTx(ctx context.Context, tx *sql.Tx, row candidates.NotificationOutbox, n candidates.Notification, expectedMatch int64) error {
+	digest, err := prepareOutboxIntent(&row, &n)
+	if err != nil {
+		return err
+	}
+	if replay, err := checkOutboxIntent(ctx, tx, row.ID, digest); err != nil || replay {
+		return err
+	}
+	inverted, jobID, ok := splitMatchKey(row.MatchKey)
+	if !ok {
+		return app.ErrNotFound
+	}
+	m, err := matchRow(ctx, tx, row.UserID, inverted, jobID)
+	if err != nil {
+		return err
+	}
+	if m.Version == 0 {
+		return app.ErrNotFound
+	}
+	if m.Version != expectedMatch || m.JobID != row.JobID || m.IntentID != nil {
+		return app.ErrConflict
+	}
+	m.IntentID, m.Notification, m.Version = &row.ID, &n, m.Version+1
+	if err := saveMatch(ctx, tx, m, expectedMatch); err != nil {
+		return err
+	}
+	if err := insertOutbox(ctx, tx, row); err != nil {
+		return err
+	}
+	return written(exec(ctx, tx, "INSERT INTO notification_intents (id, digest, expires_at) VALUES (?, ?, ?)", row.ID, digest, milliseconds(row.ExpiresAt)))
+}
+
 func (s store) Enqueue(ctx context.Context, row candidates.NotificationOutbox, n candidates.Notification, expectedMatch int64) error {
 	return s.db.write(ctx, func(tx *sql.Tx) error {
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		if err := row.Validate(); err != nil {
-			return fmt.Errorf("outbox: %w", err)
-		}
-		if err := n.Validate(); err != nil {
-			return fmt.Errorf("notification: %w", err)
-		}
-		if row.ID != n.ID || row.UserID != n.UserID || row.JobID != n.JobID || row.DispatchState != "pending" || n.Status != "pending" || row.Attempts != 0 {
-			return app.ErrConflict
-		}
-		expiry := n.CreatedAt.Add(30 * 24 * time.Hour)
-		if row.ExpiresAt.Before(expiry) {
-			expiry = row.ExpiresAt
-		}
-		if n.ExpiresAt.Before(expiry) {
-			expiry = n.ExpiresAt
-		}
-		row.ExpiresAt, n.ExpiresAt = expiry, expiry
-		row.Version, n.Version = 1, 1
-		raw, err := json.Marshal([]any{row, n})
-		if err != nil {
-			return fmt.Errorf("encode intent: %w", err)
-		}
-		digest := sha256.Sum256(raw)
-		var stored []byte
-		err = tx.QueryRowContext(ctx, "SELECT digest FROM notification_intents WHERE id = ?", row.ID).Scan(&stored)
-		if err == nil {
-			if !bytes.Equal(stored, digest[:]) {
-				return app.ErrConflict
-			}
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("read intent: %w", err)
-		}
-		inverted, jobID, ok := splitMatchKey(row.MatchKey)
-		if !ok {
-			return app.ErrNotFound
-		}
-		m, err := matchRow(ctx, tx, row.UserID, inverted, jobID)
-		if err != nil {
-			return err
-		}
-		if m.Version == 0 {
-			return app.ErrNotFound
-		}
-		if m.Version != expectedMatch || m.JobID != row.JobID || m.IntentID != nil {
-			return app.ErrConflict
-		}
-		m.IntentID, m.Notification, m.Version = &row.ID, &n, m.Version+1
-		if err := saveMatch(ctx, tx, m, expectedMatch); err != nil {
-			return err
-		}
-		if err := insertOutbox(ctx, tx, row); err != nil {
-			return err
-		}
-		return written(exec(ctx, tx, "INSERT INTO notification_intents (id, digest, expires_at) VALUES (?, ?, ?)", row.ID, digest[:], milliseconds(expiry)))
+		return enqueueOutboxTx(ctx, tx, row, n, expectedMatch)
 	})
 }
 
@@ -180,51 +199,67 @@ func (s store) Fail(ctx context.Context, due time.Time, id string, expected int6
 	return s.finish(ctx, due, id, expected, "failed", at)
 }
 
+func applyOutboxFinish(ctx context.Context, tx *sql.Tx, v candidates.NotificationOutbox, m candidates.JobMatch, status string, at time.Time) error {
+	n := *m.Notification
+	n.Status, n.Version = status, n.Version+1
+	if status == "delivered" || status == "failed" {
+		n.NotifiedAt = &at
+	}
+	m.Notification, m.Version = &n, m.Version+1
+	if err := saveMatch(ctx, tx, m, m.Version-1); err != nil {
+		return err
+	}
+	if err := written(exec(ctx, tx, "DELETE FROM notification_outbox WHERE due_at = ? AND id = ?", milliseconds(v.DueAt), v.ID)); err != nil {
+		return err
+	}
+	if status == "delivered" || status == "failed" {
+		return nil
+	}
+	if status == "pending" {
+		v.DueAt = at
+	}
+	v.DispatchState, v.Version = status, v.Version+1
+	return insertOutbox(ctx, tx, v)
+}
+
+type outboxFinish struct {
+	due      time.Time
+	id       string
+	expected int64
+	status   string
+	at       time.Time
+}
+
+func finishOutboxTx(ctx context.Context, tx *sql.Tx, now func() time.Time, fin outboxFinish) error {
+	v, found, err := outboxRow(ctx, tx, fin.due.UnixMilli(), fin.id)
+	if err != nil {
+		return err
+	}
+	if !found || !now().Before(v.ExpiresAt) {
+		return app.ErrNotFound
+	}
+	if v.Version != fin.expected || v.DispatchState != "in_flight" {
+		return app.ErrConflict
+	}
+	inverted, jobID, ok := splitMatchKey(v.MatchKey)
+	if !ok {
+		return app.ErrConflict
+	}
+	m, err := matchRow(ctx, tx, v.UserID, inverted, jobID)
+	if err != nil {
+		return err
+	}
+	if m.Notification == nil || m.Notification.ID != fin.id || fin.status != "uncertain" && fin.at.IsZero() {
+		return app.ErrConflict
+	}
+	return applyOutboxFinish(ctx, tx, v, m, fin.status, fin.at)
+}
+
 func (s store) finish(ctx context.Context, due time.Time, id string, expected int64, status string, at time.Time) error {
 	return s.db.write(ctx, func(tx *sql.Tx) error {
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		v, found, err := outboxRow(ctx, tx, due.UnixMilli(), id)
-		if err != nil {
-			return err
-		}
-		if !found || !s.db.now().Before(v.ExpiresAt) {
-			return app.ErrNotFound
-		}
-		if v.Version != expected || v.DispatchState != "in_flight" {
-			return app.ErrConflict
-		}
-		inverted, jobID, ok := splitMatchKey(v.MatchKey)
-		if !ok {
-			return app.ErrConflict
-		}
-		m, err := matchRow(ctx, tx, v.UserID, inverted, jobID)
-		if err != nil {
-			return err
-		}
-		if m.Notification == nil || m.Notification.ID != id || status != "uncertain" && at.IsZero() {
-			return app.ErrConflict
-		}
-		n := *m.Notification
-		n.Status, n.Version = status, n.Version+1
-		if status == "delivered" || status == "failed" {
-			n.NotifiedAt = &at
-		}
-		m.Notification, m.Version = &n, m.Version+1
-		if err := saveMatch(ctx, tx, m, m.Version-1); err != nil {
-			return err
-		}
-		if err := written(exec(ctx, tx, "DELETE FROM notification_outbox WHERE due_at = ? AND id = ?", due.UnixMilli(), id)); err != nil {
-			return err
-		}
-		if status == "delivered" || status == "failed" {
-			return nil
-		}
-		if status == "pending" {
-			v.DueAt = at
-		}
-		v.DispatchState, v.Version = status, v.Version+1
-		return insertOutbox(ctx, tx, v)
+		return finishOutboxTx(ctx, tx, s.db.now, outboxFinish{due: due, id: id, expected: expected, status: status, at: at})
 	})
 }

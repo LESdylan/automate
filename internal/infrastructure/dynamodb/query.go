@@ -35,14 +35,7 @@ func (q query) resume(table, token string) (string, error) {
 	return sk, nil
 }
 
-func (s *Store) page(ctx context.Context, q query, limit int, cursor string) ([]item, string, error) {
-	if limit <= 0 {
-		return nil, "", app.ErrInvalidCursor
-	}
-	start, err := q.resume(s.table, cursor)
-	if err != nil {
-		return nil, "", err
-	}
+func buildQueryInput(table string, q query, start string) *sdk.QueryInput {
 	names := map[string]string{"#p": "PK"}
 	vals := item{":p": str(q.pk)}
 	expr := "#p = :p"
@@ -60,10 +53,22 @@ func (s *Store) page(ctx context.Context, q query, limit int, cursor string) ([]
 	if vals[":s"] != nil {
 		names["#s"] = "SK"
 	}
-	in := &sdk.QueryInput{TableName: &s.table, KeyConditionExpression: &expr, ExpressionAttributeNames: names, ExpressionAttributeValues: vals, ConsistentRead: new(true), ReturnConsumedCapacity: total}
+	in := &sdk.QueryInput{TableName: &table, KeyConditionExpression: &expr, ExpressionAttributeNames: names, ExpressionAttributeValues: vals, ConsistentRead: new(true), ReturnConsumedCapacity: total}
 	if start != "" {
 		in.ExclusiveStartKey = key{q.pk, start}.item()
 	}
+	return in
+}
+
+func (s *Store) page(ctx context.Context, q query, limit int, cursor string) ([]item, string, error) {
+	if limit <= 0 {
+		return nil, "", app.ErrInvalidCursor
+	}
+	start, err := q.resume(s.table, cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	in := buildQueryInput(s.table, q, start)
 	var rows []item
 	for len(rows) < limit {
 		remaining := limit - len(rows)

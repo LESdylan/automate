@@ -56,9 +56,9 @@ func (g *generateRecorder) answer(w http.ResponseWriter, r *http.Request, verdic
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	open := strings.Index(request.Prompt, "<<<JOB_DATA")
-	close := strings.Index(request.Prompt, "JOB_DATA>>>")
-	if open < 0 || close < open {
+	openIdx := strings.Index(request.Prompt, "<<<JOB_DATA")
+	closeIdx := strings.Index(request.Prompt, "JOB_DATA>>>")
+	if openIdx < 0 || closeIdx < openIdx {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -67,7 +67,7 @@ func (g *generateRecorder) answer(w http.ResponseWriter, r *http.Request, verdic
 			Unknown []string `json:"unknown"`
 		} `json:"match"`
 	}
-	if json.Unmarshal([]byte(strings.TrimSpace(request.Prompt[open+len("<<<JOB_DATA"):close])), &payload) != nil {
+	if json.Unmarshal([]byte(strings.TrimSpace(request.Prompt[openIdx+len("<<<JOB_DATA"):closeIdx])), &payload) != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}

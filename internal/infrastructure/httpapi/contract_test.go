@@ -37,36 +37,14 @@ func scanSpec(t *testing.T) []specOperation {
 	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if line == "paths:" {
-			inPaths = true
-			continue
-		}
 		if !inPaths {
+			inPaths = line == "paths:"
 			continue
 		}
 		if strings.HasPrefix(line, "components:") {
 			break
 		}
-		if m := pathLine.FindStringSubmatch(line); m != nil {
-			out = append(out, specOperation{path: m[1]})
-			current = &out[len(out)-1]
-			continue
-		}
-		if current == nil {
-			continue
-		}
-		if m := methodLine.FindStringSubmatch(line); m != nil {
-			current.method = strings.ToUpper(m[1])
-			continue
-		}
-		if m := operationLine.FindStringSubmatch(line); m != nil {
-			current.id = strings.TrimSpace(m[1])
-			continue
-		}
-		if m := statusLine.FindStringSubmatch(line); m != nil {
-			status, _ := strconv.Atoi(m[1])
-			current.statuses = append(current.statuses, status)
-		}
+		current = applySpecLine(line, &out, current)
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
@@ -74,11 +52,31 @@ func scanSpec(t *testing.T) []specOperation {
 	return out
 }
 
-func TestContractTableMatchesSpec(t *testing.T) {
-	spec := scanSpec(t)
-	if len(spec) == 0 {
-		t.Fatal("no operations scanned from api/openapi.yaml")
+func applySpecLine(line string, out *[]specOperation, current *specOperation) *specOperation {
+	if m := pathLine.FindStringSubmatch(line); m != nil {
+		*out = append(*out, specOperation{path: m[1]})
+		return &(*out)[len(*out)-1]
 	}
+	if current == nil {
+		return nil
+	}
+	if m := methodLine.FindStringSubmatch(line); m != nil {
+		current.method = strings.ToUpper(m[1])
+		return current
+	}
+	if m := operationLine.FindStringSubmatch(line); m != nil {
+		current.id = strings.TrimSpace(m[1])
+		return current
+	}
+	if m := statusLine.FindStringSubmatch(line); m != nil {
+		status, _ := strconv.Atoi(m[1])
+		current.statuses = append(current.statuses, status)
+	}
+	return current
+}
+
+func indexSpecOperations(t *testing.T, spec []specOperation) map[string]specOperation {
+	t.Helper()
 	specByID := make(map[string]specOperation, len(spec))
 	for _, op := range spec {
 		if op.id == "" || op.method == "" {
@@ -86,10 +84,28 @@ func TestContractTableMatchesSpec(t *testing.T) {
 		}
 		specByID[op.id] = op
 	}
+	return specByID
+}
+
+func TestContractTableMatchesSpec(t *testing.T) {
+	spec := scanSpec(t)
+	if len(spec) == 0 {
+		t.Fatal("no operations scanned from api/openapi.yaml")
+	}
+	specByID := indexSpecOperations(t, spec)
 	tableByID := make(map[string]operation, len(operations))
 	for _, op := range operations {
 		tableByID[op.id] = op
 	}
+	assertTableMatchesSpec(t, tableByID, specByID)
+	assertSpecMatchesTable(t, specByID, tableByID)
+	if len(specByID) != len(operations) {
+		t.Errorf("spec has %d operations, table has %d", len(specByID), len(operations))
+	}
+}
+
+func assertTableMatchesSpec(t *testing.T, tableByID map[string]operation, specByID map[string]specOperation) {
+	t.Helper()
 	for id, op := range tableByID {
 		want, ok := specByID[id]
 		if !ok {
@@ -100,13 +116,14 @@ func TestContractTableMatchesSpec(t *testing.T) {
 			t.Errorf("operation %s: table %s %s, spec %s %s", id, op.method, op.path, want.method, want.path)
 		}
 	}
+}
+
+func assertSpecMatchesTable(t *testing.T, specByID map[string]specOperation, tableByID map[string]operation) {
+	t.Helper()
 	for id := range specByID {
 		if _, ok := tableByID[id]; !ok {
 			t.Errorf("operation %s is in api/openapi.yaml but not in the table", id)
 		}
-	}
-	if len(specByID) != len(operations) {
-		t.Errorf("spec has %d operations, table has %d", len(specByID), len(operations))
 	}
 }
 
@@ -141,29 +158,36 @@ func TestContractSuccessShapes(t *testing.T) {
 func TestContractErrorStatuses(t *testing.T) {
 	spec := scanSpec(t)
 	for _, op := range operations {
-		var documented []int
-		for _, s := range spec {
-			if s.id == op.id {
-				documented = s.statuses
-			}
-		}
-		for _, status := range documented {
+		for _, status := range findSpecStatuses(spec, op.id) {
 			if status == op.success {
 				continue
 			}
 			t.Run(op.id+"/"+strconv.Itoa(status), func(t *testing.T) {
-				f := newHTTPFixture(t)
-				rec := f.triggerError(t, op, status)
-				if rec.Code != status {
-					t.Fatalf("%s: status %d, want %d: %s", op.id, rec.Code, status, rec.Body.String())
-				}
-				assertErrorShape(t, rec.Body.Bytes())
-				if status == 429 || status == 503 {
-					if rec.Header().Get("Retry-After") == "" {
-						t.Fatalf("%s: missing Retry-After on %d", op.id, status)
-					}
-				}
+				assertContractErrorStatus(t, op, status)
 			})
 		}
+	}
+}
+
+func findSpecStatuses(spec []specOperation, id string) []int {
+	var documented []int
+	for _, s := range spec {
+		if s.id == id {
+			documented = s.statuses
+		}
+	}
+	return documented
+}
+
+func assertContractErrorStatus(t *testing.T, op operation, status int) {
+	t.Helper()
+	f := newHTTPFixture(t)
+	rec := f.triggerError(t, op, status)
+	if rec.Code != status {
+		t.Fatalf("%s: status %d, want %d: %s", op.id, rec.Code, status, rec.Body.String())
+	}
+	assertErrorShape(t, rec.Body.Bytes())
+	if (status == 429 || status == 503) && rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("%s: missing Retry-After on %d", op.id, status)
 	}
 }

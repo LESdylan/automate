@@ -109,59 +109,79 @@ func (c *Control) change(ctx context.Context, paused bool, reason, actor string)
 }
 
 func (c *Control) apply(ctx context.Context, paused bool, reason, actor string) (events.Envelope, error) {
-	var none events.Envelope
-	if paused {
-		if err := c.deps.Governor.Pause(ctx, reason, actor); err != nil {
-			if errors.Is(err, rg.ErrUnreliable) {
-				c.stop()
-			}
-			return none, fmt.Errorf("pause: %w", err)
-		}
-		c.stop()
-	} else if err := c.deps.Governor.Resume(ctx, actor); err != nil {
-		return none, fmt.Errorf("resume: %w", err)
+	if err := c.applyGovernor(ctx, paused, reason, actor); err != nil {
+		return events.Envelope{}, err
 	}
 	previous := int64(-1)
 	for {
 		if err := ctx.Err(); err != nil {
-			return none, err
+			return events.Envelope{}, err
 		}
-		state, err := c.deps.Store.GetState(ctx)
-		if errors.Is(err, app.ErrNotFound) {
-			state = domain.SystemState{}
-		} else if err != nil {
-			return none, fmt.Errorf("load system state: %w", err)
-		}
-		if state.Version == previous {
-			return none, fmt.Errorf("record transition: %w", app.ErrConflict)
-		}
-		status, err := c.Status(ctx)
+		event, nextPrevious, retry, err := c.tryRecordTransition(ctx, paused, previous)
 		if err != nil {
-			return none, err
+			return events.Envelope{}, err
 		}
-		if status.Paused != paused {
-			return none, fmt.Errorf("control state changed: %w", rg.ErrPaused)
-		}
-		if state.ManualPause == status.Manual && state.Paused == paused {
-			return none, nil
-		}
-		state.Paused, state.ManualPause, state.Mode = paused, status.Manual, string(status.Mode)
-		state.Reason, state.Actor, state.ChangedAt = &status.Reason, &status.Actor, &status.ChangedAt
-		state.NoticeVersion = new(state.Version + 1)
-		event, err := transition(state)
-		if err != nil {
-			return none, err
-		}
-		err = c.deps.Store.AppendTransition(ctx, state, state.Version, event)
-		if errors.Is(err, app.ErrConflict) {
-			previous = state.Version
+		if retry {
+			previous = nextPrevious
 			continue
-		}
-		if err != nil {
-			return none, fmt.Errorf("record %s: %w", event.Type, err)
 		}
 		return event, nil
 	}
+}
+
+func (c *Control) applyGovernor(ctx context.Context, paused bool, reason, actor string) error {
+	if !paused {
+		if err := c.deps.Governor.Resume(ctx, actor); err != nil {
+			return fmt.Errorf("resume: %w", err)
+		}
+		return nil
+	}
+	if err := c.deps.Governor.Pause(ctx, reason, actor); err != nil {
+		if errors.Is(err, rg.ErrUnreliable) {
+			c.stop()
+		}
+		return fmt.Errorf("pause: %w", err)
+	}
+	c.stop()
+	return nil
+}
+
+func (c *Control) tryRecordTransition(ctx context.Context, paused bool, previous int64) (events.Envelope, int64, bool, error) {
+	var none events.Envelope
+	state, err := c.deps.Store.GetState(ctx)
+	if errors.Is(err, app.ErrNotFound) {
+		state = domain.SystemState{}
+	} else if err != nil {
+		return none, 0, false, fmt.Errorf("load system state: %w", err)
+	}
+	if state.Version == previous {
+		return none, 0, false, fmt.Errorf("record transition: %w", app.ErrConflict)
+	}
+	status, err := c.Status(ctx)
+	if err != nil {
+		return none, 0, false, err
+	}
+	if status.Paused != paused {
+		return none, 0, false, fmt.Errorf("control state changed: %w", rg.ErrPaused)
+	}
+	if state.ManualPause == status.Manual && state.Paused == paused {
+		return none, 0, false, nil
+	}
+	state.Paused, state.ManualPause, state.Mode = paused, status.Manual, string(status.Mode)
+	state.Reason, state.Actor, state.ChangedAt = &status.Reason, &status.Actor, &status.ChangedAt
+	state.NoticeVersion = new(state.Version + 1)
+	event, err := transition(state)
+	if err != nil {
+		return none, 0, false, err
+	}
+	err = c.deps.Store.AppendTransition(ctx, state, state.Version, event)
+	if errors.Is(err, app.ErrConflict) {
+		return none, state.Version, true, nil
+	}
+	if err != nil {
+		return none, 0, false, fmt.Errorf("record %s: %w", event.Type, err)
+	}
+	return event, 0, false, nil
 }
 
 const (

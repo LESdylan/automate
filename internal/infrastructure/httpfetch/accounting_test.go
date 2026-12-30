@@ -25,15 +25,17 @@ func requestLineBytes(t *testing.T, rawURL string, headers map[string]string) in
 	return size
 }
 
+type failureAccountingCase struct {
+	name         string
+	status       int
+	body         string
+	retryAfter   string
+	wantKind     Kind
+	wantAttempts int
+}
+
 func TestFailureAccounting(t *testing.T) {
-	for _, c := range []struct {
-		name         string
-		status       int
-		body         string
-		retryAfter   string
-		wantKind     Kind
-		wantAttempts int
-	}{
+	for _, c := range []failureAccountingCase{
 		{
 			name:         "server error exhausts the retry budget",
 			status:       http.StatusInternalServerError,
@@ -64,37 +66,42 @@ func TestFailureAccounting(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var hits atomic.Int64
-			srv := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
-				hits.Add(1)
-				if c.retryAfter != "" {
-					w.Header().Set("Retry-After", c.retryAfter)
-				}
-				w.WriteHeader(c.status)
-				_, _ = io.WriteString(w, c.body)
-			})
-			cl := newTestClient(t, serverConfig(t, srv.URL), newRecorder())
-			rawURL := srv.URL + "/"
-			got, err := cl.Get(context.Background(), Request{URL: rawURL})
-			if errorOf(t, err).Kind != c.wantKind {
-				t.Errorf("kind = %v, want %v", errorOf(t, err).Kind, c.wantKind)
-			}
-			if int(hits.Load()) != c.wantAttempts {
-				t.Errorf("server hits = %d, want %d", hits.Load(), c.wantAttempts)
-			}
-			if got.Attempts != c.wantAttempts {
-				t.Errorf("Attempts = %d, want %d", got.Attempts, c.wantAttempts)
-			}
-			if want := int64(len(c.body)) * int64(c.wantAttempts); got.Bytes != want {
-				t.Errorf("Bytes = %d, want %d", got.Bytes, want)
-			}
-			if want := int64(c.wantAttempts) * requestLineBytes(t, rawURL, nil); got.Sent != want {
-				t.Errorf("Sent = %d, want %d", got.Sent, want)
-			}
-			if got.Body != nil || got.Status != 0 {
-				t.Errorf("failure response carries a body or status: %+v", got)
-			}
+			runFailureAccountingCase(t, c)
 		})
+	}
+}
+
+func runFailureAccountingCase(t *testing.T, c failureAccountingCase) {
+	t.Helper()
+	var hits atomic.Int64
+	srv := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		if c.retryAfter != "" {
+			w.Header().Set("Retry-After", c.retryAfter)
+		}
+		w.WriteHeader(c.status)
+		_, _ = io.WriteString(w, c.body)
+	})
+	cl := newTestClient(t, serverConfig(t, srv.URL), newRecorder())
+	rawURL := srv.URL + "/"
+	got, err := cl.Get(context.Background(), Request{URL: rawURL})
+	if errorOf(t, err).Kind != c.wantKind {
+		t.Errorf("kind = %v, want %v", errorOf(t, err).Kind, c.wantKind)
+	}
+	if int(hits.Load()) != c.wantAttempts {
+		t.Errorf("server hits = %d, want %d", hits.Load(), c.wantAttempts)
+	}
+	if got.Attempts != c.wantAttempts {
+		t.Errorf("Attempts = %d, want %d", got.Attempts, c.wantAttempts)
+	}
+	if want := int64(len(c.body)) * int64(c.wantAttempts); got.Bytes != want {
+		t.Errorf("Bytes = %d, want %d", got.Bytes, want)
+	}
+	if want := int64(c.wantAttempts) * requestLineBytes(t, rawURL, nil); got.Sent != want {
+		t.Errorf("Sent = %d, want %d", got.Sent, want)
+	}
+	if got.Body != nil || got.Status != 0 {
+		t.Errorf("failure response carries a body or status: %+v", got)
 	}
 }
 

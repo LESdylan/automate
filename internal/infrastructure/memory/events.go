@@ -128,7 +128,12 @@ func (s *Store) ListEvents(ctx context.Context, after string, limit int, cursor 
 	if key != "" && key < s.lostThrough {
 		return app.Page[events.Envelope]{}, app.ErrCursorGap
 	}
-	return page(ctx, &s.events, query, key, "", limit, "", func(e events.Envelope) (events.Envelope, bool) {
-		return cloneEvent(e), true
+	return page(ctx, &s.events, pageQuery[events.Envelope]{
+		query: query,
+		after: key,
+		limit: limit,
+		visible: func(e events.Envelope) (events.Envelope, bool) {
+			return cloneEvent(e), true
+		},
 	})
 }

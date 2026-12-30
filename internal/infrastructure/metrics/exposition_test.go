@@ -7,12 +7,24 @@ import (
 	"testing"
 )
 
-func TestSampleLineGrammar(t *testing.T) {
-	sample := regexp.MustCompile(`^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[a-zA-Z_][a-zA-Z0-9_]*="(\\.|[^"\\\n])*"(,[a-zA-Z_][a-zA-Z0-9_]*="(\\.|[^"\\\n])*")*\})? (\+Inf|-Inf|NaN|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)$`)
-	help := regexp.MustCompile(`^# HELP [a-zA-Z_:][a-zA-Z0-9_:]* .*$`)
-	kind := regexp.MustCompile(`^# TYPE [a-zA-Z_:][a-zA-Z0-9_:]* (counter|gauge|histogram)$`)
-	labels := regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="((\\.|[^"\\\n])*)"`)
+type grammarPatterns struct {
+	sample *regexp.Regexp
+	help   *regexp.Regexp
+	kind   *regexp.Regexp
+	labels *regexp.Regexp
+}
 
+func newGrammarPatterns() grammarPatterns {
+	return grammarPatterns{
+		sample: regexp.MustCompile(`^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[a-zA-Z_][a-zA-Z0-9_]*="(\\.|[^"\\\n])*"(,[a-zA-Z_][a-zA-Z0-9_]*="(\\.|[^"\\\n])*")*\})? (\+Inf|-Inf|NaN|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)$`),
+		help:   regexp.MustCompile(`^# HELP [a-zA-Z_:][a-zA-Z0-9_:]* .*$`),
+		kind:   regexp.MustCompile(`^# TYPE [a-zA-Z_:][a-zA-Z0-9_:]* (counter|gauge|histogram)$`),
+		labels: regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="((\\.|[^"\\\n])*)"`),
+	}
+}
+
+func buildGrammarProbeRegistry(t *testing.T) *Registry {
+	t.Helper()
 	r := NewRegistry(MaxSeries(2), MaxLabelValueBytes(12))
 	families, err := Standard(r)
 	if err != nil {
@@ -38,13 +50,75 @@ func TestSampleLineGrammar(t *testing.T) {
 	families.APIRequests.With("list_jobs", "2xx").Inc()
 	families.BuildInfo.With("dev").Set(1)
 
-	escaped, err := r.Counter("jobradar_escaping_total", "Escaping probe.", "outcome")
-	if err != nil {
-		t.Fatalf("register counter: %v", err)
-	}
+	escaped := mustCounter(t, r, "jobradar_escaping_total", "Escaping probe.", "outcome")
 	escaped.With("a\\b\"c\nd").Inc()
 	escaped.With("").Inc()
+	return r
+}
 
+func validateExpositionLine(t *testing.T, line string, declared map[string]string, counts map[string]int, p grammarPatterns) {
+	t.Helper()
+	switch {
+	case strings.HasPrefix(line, "# HELP "):
+		if !p.help.MatchString(line) {
+			t.Fatalf("invalid help line: %q", line)
+		}
+	case strings.HasPrefix(line, "# TYPE "):
+		if !p.kind.MatchString(line) {
+			t.Fatalf("invalid type line: %q", line)
+		}
+		fields := strings.Fields(line)
+		declared[fields[2]] = fields[3]
+	case strings.HasPrefix(line, "#"):
+		t.Fatalf("unexpected comment line: %q", line)
+	default:
+		validateSampleLine(t, line, declared, counts, p)
+	}
+}
+
+func validateSampleLine(t *testing.T, line string, declared map[string]string, counts map[string]int, p grammarPatterns) {
+	t.Helper()
+	m := p.sample.FindStringSubmatch(line)
+	if m == nil {
+		t.Fatalf("sample line does not match name{labels} value: %q", line)
+	}
+	name := m[1]
+	base := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(name, "_bucket"), "_sum"), "_count")
+	typ, ok := declared[base]
+	if !ok {
+		t.Fatalf("sample %q has no preceding TYPE line", line)
+	}
+	if typ == "histogram" && base == name {
+		t.Fatalf("histogram sample without a suffix: %q", line)
+	}
+	if typ != "histogram" && base != name {
+		t.Fatalf("non-histogram sample with a histogram suffix: %q", line)
+	}
+	seen := map[string]bool{}
+	for _, pair := range p.labels.FindAllStringSubmatch(m[2], -1) {
+		if seen[pair[1]] {
+			t.Fatalf("duplicate label %q in %q", pair[1], line)
+		}
+		seen[pair[1]] = true
+	}
+	counts[base]++
+}
+
+func assertHistogramBuckets(t *testing.T, out string, declared map[string]string, counts map[string]int) {
+	t.Helper()
+	for name, typ := range declared {
+		if typ != "histogram" || counts[name] == 0 {
+			continue
+		}
+		if !strings.Contains(out, name+"_bucket{") && !strings.Contains(out, name+"_bucket ") {
+			t.Fatalf("histogram %s has no bucket samples", name)
+		}
+	}
+}
+
+func TestSampleLineGrammar(t *testing.T) {
+	p := newGrammarPatterns()
+	r := buildGrammarProbeRegistry(t)
 	out := exposition(t, r)
 	if !strings.HasSuffix(out, "\n") {
 		t.Fatal("exposition does not end with a newline")
@@ -52,57 +126,9 @@ func TestSampleLineGrammar(t *testing.T) {
 	declared := map[string]string{}
 	counts := map[string]int{}
 	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
-		switch {
-		case strings.HasPrefix(line, "# HELP "):
-			if !help.MatchString(line) {
-				t.Fatalf("invalid help line: %q", line)
-			}
-		case strings.HasPrefix(line, "# TYPE "):
-			if !kind.MatchString(line) {
-				t.Fatalf("invalid type line: %q", line)
-			}
-			fields := strings.Fields(line)
-			declared[fields[2]] = fields[3]
-		case strings.HasPrefix(line, "#"):
-			t.Fatalf("unexpected comment line: %q", line)
-		default:
-			m := sample.FindStringSubmatch(line)
-			if m == nil {
-				t.Fatalf("sample line does not match name{labels} value: %q", line)
-			}
-			name := m[1]
-			base := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(name, "_bucket"), "_sum"), "_count")
-			typ, ok := declared[base]
-			if !ok {
-				t.Fatalf("sample %q has no preceding TYPE line", line)
-			}
-			if typ == "histogram" && base == name {
-				t.Fatalf("histogram sample without a suffix: %q", line)
-			}
-			if typ != "histogram" && base != name {
-				t.Fatalf("non-histogram sample with a histogram suffix: %q", line)
-			}
-			seen := map[string]bool{}
-			for _, pair := range labels.FindAllStringSubmatch(m[2], -1) {
-				if seen[pair[1]] {
-					t.Fatalf("duplicate label %q in %q", pair[1], line)
-				}
-				seen[pair[1]] = true
-			}
-			counts[base]++
-		}
+		validateExpositionLine(t, line, declared, counts, p)
 	}
-	for name, typ := range declared {
-		if typ != "histogram" {
-			continue
-		}
-		if counts[name] == 0 {
-			continue
-		}
-		if !strings.Contains(out, name+"_bucket{") && !strings.Contains(out, name+"_bucket ") {
-			t.Fatalf("histogram %s has no bucket samples", name)
-		}
-	}
+	assertHistogramBuckets(t, out, declared, counts)
 	if !strings.Contains(out, `jobradar_escaping_total{outcome="a\\b\"c\nd"} 1`) {
 		t.Fatalf("escaped sample missing:\n%s", out)
 	}

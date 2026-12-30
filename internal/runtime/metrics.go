@@ -68,7 +68,6 @@ type recorder struct {
 	governor *rg.Governor
 	store    app.OutboxStore
 	policy   []config.Limit
-	ctx      context.Context
 	log      *slog.Logger
 }
 
@@ -95,7 +94,6 @@ func newRecorder(ctx context.Context, c config.Config, g *rg.Governor, outbox ap
 		governor: g,
 		store:    outbox,
 		policy:   slices.Clone(c.Governor.Limits),
-		ctx:      ctx,
 		log:      log,
 	}
 	for _, outcome := range tickOutcomes() {
@@ -124,7 +122,7 @@ func newRecorder(ctx context.Context, c config.Config, g *rg.Governor, outbox ap
 	m.notices["sent"] = families.Notifications.With("sent")
 	m.notices["failed"] = families.Notifications.With("failed")
 	m.outbox = families.OutboxDepth.With()
-	registry.Collect(m.collect)
+	registry.Collect(func() { m.collect(ctx) })
 	return m, nil
 }
 
@@ -201,11 +199,11 @@ func (m *recorder) fetch(provider sources.Provider, outcome string, stats app.Fe
 	}
 }
 
-func (m *recorder) collect() {
+func (m *recorder) collect(parent context.Context) {
 	if !m.active.Load() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(m.ctx, metricsCollectBudget)
+	ctx, cancel := context.WithTimeout(parent, metricsCollectBudget)
 	defer cancel()
 	usage, err := m.governor.GetUsage(ctx)
 	if err != nil {

@@ -340,6 +340,58 @@ func TestFetchForbidden(t *testing.T) {
 	}
 }
 
+func conditionalBoardHandler(t *testing.T, body []byte, etag, lastModified string, conditional *atomic.Int64) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		if lastModified != "" {
+			w.Header().Set("Last-Modified", lastModified)
+		}
+		inm, ims := r.Header.Get("If-None-Match"), r.Header.Get("If-Modified-Since")
+		if inm == "" && ims == "" {
+			_, _ = w.Write(body)
+			return
+		}
+		if inm != etag || ims != lastModified {
+			t.Errorf("conditional headers = %q %q, want %q %q", inm, ims, etag, lastModified)
+		}
+		conditional.Add(1)
+		w.WriteHeader(http.StatusNotModified)
+	}
+}
+
+func assertNotModifiedBoard(t *testing.T, etag, lastModified string) {
+	t.Helper()
+	body := fixture(t, "board.json")
+	var conditional atomic.Int64
+	srv := serve(t, conditionalBoardHandler(t, body, etag, lastModified, &conditional))
+	adapter := New(clientFor(t, srv.URL, nil), srv.URL)
+	source := sourceFor("aurora")
+
+	_, cache, _, _, err := adapter.Fetch(context.Background(), source, sources.CacheState{})
+	if err != nil {
+		t.Fatalf("first Fetch: %v", err)
+	}
+	postings, next, notModified, stats, err := adapter.Fetch(context.Background(), source, cache)
+	if err != nil {
+		t.Fatalf("second Fetch: %v", err)
+	}
+	if !notModified {
+		t.Error("notModified = false, want true")
+	}
+	if postings != nil {
+		t.Errorf("postings = %+v, want nil on 304", postings)
+	}
+	if !reflect.DeepEqual(next, cache) {
+		t.Errorf("cache = %+v, want the unchanged cache %+v", next, cache)
+	}
+	if conditional.Load() != 1 || stats.Requests != 1 || stats.BytesIn != 0 {
+		t.Errorf("conditional hits = %d, stats = %+v", conditional.Load(), stats)
+	}
+}
+
 func TestFetchNotModified(t *testing.T) {
 	for _, c := range []struct {
 		name         string
@@ -351,49 +403,7 @@ func TestFetchNotModified(t *testing.T) {
 		{"both", `"v1"`, "Wed, 31 Dec 2025 23:59:59 GMT"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			body := fixture(t, "board.json")
-			var conditional atomic.Int64
-			srv := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if c.etag != "" {
-					w.Header().Set("ETag", c.etag)
-				}
-				if c.lastModified != "" {
-					w.Header().Set("Last-Modified", c.lastModified)
-				}
-				inm, ims := r.Header.Get("If-None-Match"), r.Header.Get("If-Modified-Since")
-				if inm == "" && ims == "" {
-					_, _ = w.Write(body)
-					return
-				}
-				if inm != c.etag || ims != c.lastModified {
-					t.Errorf("conditional headers = %q %q, want %q %q", inm, ims, c.etag, c.lastModified)
-				}
-				conditional.Add(1)
-				w.WriteHeader(http.StatusNotModified)
-			}))
-			adapter := New(clientFor(t, srv.URL, nil), srv.URL)
-			source := sourceFor("aurora")
-
-			_, cache, _, _, err := adapter.Fetch(context.Background(), source, sources.CacheState{})
-			if err != nil {
-				t.Fatalf("first Fetch: %v", err)
-			}
-			postings, next, notModified, stats, err := adapter.Fetch(context.Background(), source, cache)
-			if err != nil {
-				t.Fatalf("second Fetch: %v", err)
-			}
-			if !notModified {
-				t.Error("notModified = false, want true")
-			}
-			if postings != nil {
-				t.Errorf("postings = %+v, want nil on 304", postings)
-			}
-			if !reflect.DeepEqual(next, cache) {
-				t.Errorf("cache = %+v, want the unchanged cache %+v", next, cache)
-			}
-			if conditional.Load() != 1 || stats.Requests != 1 || stats.BytesIn != 0 {
-				t.Errorf("conditional hits = %d, stats = %+v", conditional.Load(), stats)
-			}
+			assertNotModifiedBoard(t, c.etag, c.lastModified)
 		})
 	}
 }
@@ -435,6 +445,23 @@ func TestFetchNotModifiedPaginated(t *testing.T) {
 	}
 }
 
+func assertBodyHashEntry(t *testing.T, cache sources.CacheState, page string) sources.PageCache {
+	t.Helper()
+	cached := cache.Pages[page]
+	if cached.ETag != nil || cached.LastModified != nil || cached.BodyHash == nil || *cached.BodyHash == "" {
+		t.Fatalf("cache entry = %+v, want only a body hash", cached)
+	}
+	return cached
+}
+
+func assertBodyHashUpdated(t *testing.T, next sources.CacheState, page, oldHash string) {
+	t.Helper()
+	changed := next.Pages[page]
+	if changed.BodyHash == nil || *changed.BodyHash == oldHash {
+		t.Errorf("body hash = %v, want a new hash", changed.BodyHash)
+	}
+}
+
 func TestFetchBodyHashFallback(t *testing.T) {
 	var current atomic.Value
 	current.Store(fixture(t, "board.json"))
@@ -452,10 +479,7 @@ func TestFetchBodyHashFallback(t *testing.T) {
 	if err != nil || notModified || len(postings) != 2 {
 		t.Fatalf("first Fetch: postings = %d, notModified = %v, err = %v", len(postings), notModified, err)
 	}
-	cached := cache.Pages[pageURL(srv.URL, "aurora", 0)]
-	if cached.ETag != nil || cached.LastModified != nil || cached.BodyHash == nil || *cached.BodyHash == "" {
-		t.Fatalf("cache entry = %+v, want only a body hash", cached)
-	}
+	cached := assertBodyHashEntry(t, cache, pageURL(srv.URL, "aurora", 0))
 
 	postings, next, notModified, stats, err := adapter.Fetch(context.Background(), source, cache)
 	if err != nil {
@@ -476,10 +500,7 @@ func TestFetchBodyHashFallback(t *testing.T) {
 	if notModified || len(postings) != 2 {
 		t.Errorf("notModified = %v, postings = %d, want a changed board", notModified, len(postings))
 	}
-	changed := next.Pages[pageURL(srv.URL, "aurora", 0)]
-	if changed.BodyHash == nil || *changed.BodyHash == *cached.BodyHash {
-		t.Errorf("body hash = %v, want a new hash", changed.BodyHash)
-	}
+	assertBodyHashUpdated(t, next, pageURL(srv.URL, "aurora", 0), *cached.BodyHash)
 	if validators.Load() != 0 {
 		t.Errorf("server saw %d conditional requests without supplied validators", validators.Load())
 	}
@@ -657,6 +678,37 @@ func TestFetchPageCap(t *testing.T) {
 	}
 }
 
+func assertIdentityCase(t *testing.T, page1 string, wantKind httpfetch.Kind, wantLen int) {
+	t.Helper()
+	page0 := genPage(t, 0, 100)
+	srv := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if skipOf(t, r) == 100 {
+			_, _ = w.Write([]byte(page1))
+			return
+		}
+		_, _ = w.Write(page0)
+	}))
+	adapter := New(clientFor(t, srv.URL, nil), srv.URL)
+	cache := sentinelCache()
+
+	postings, next, _, _, err := adapter.Fetch(context.Background(), sourceFor("acme"), cache)
+	if wantKind == "" {
+		if err != nil {
+			t.Fatalf("Fetch: %v", err)
+		}
+		if len(postings) != wantLen {
+			t.Errorf("postings = %d, want %d", len(postings), wantLen)
+		}
+		return
+	}
+	if kindOf(t, err) != wantKind {
+		t.Errorf("kind = %v, want %v (err = %v)", kindOf(t, err), wantKind, err)
+	}
+	if postings != nil || !reflect.DeepEqual(next, cache) {
+		t.Errorf("postings = %+v, cache = %+v", postings, next)
+	}
+}
+
 func TestFetchIdentity(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -677,33 +729,7 @@ func TestFetchIdentity(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			page0 := genPage(t, 0, 100)
-			srv := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if skipOf(t, r) == 100 {
-					_, _ = w.Write([]byte(c.page1))
-					return
-				}
-				_, _ = w.Write(page0)
-			}))
-			adapter := New(clientFor(t, srv.URL, nil), srv.URL)
-			cache := sentinelCache()
-
-			postings, next, _, _, err := adapter.Fetch(context.Background(), sourceFor("acme"), cache)
-			if c.wantKind == "" {
-				if err != nil {
-					t.Fatalf("Fetch: %v", err)
-				}
-				if len(postings) != c.wantLen {
-					t.Errorf("postings = %d, want %d", len(postings), c.wantLen)
-				}
-				return
-			}
-			if kindOf(t, err) != c.wantKind {
-				t.Errorf("kind = %v, want %v (err = %v)", kindOf(t, err), c.wantKind, err)
-			}
-			if postings != nil || !reflect.DeepEqual(next, cache) {
-				t.Errorf("postings = %+v, cache = %+v", postings, next)
-			}
+			assertIdentityCase(t, c.page1, c.wantKind, c.wantLen)
 		})
 	}
 }
@@ -849,25 +875,30 @@ func TestFetchHostSelection(t *testing.T) {
 	})
 }
 
+func changedBoardHandler(t *testing.T, page0 *atomic.Value, page1 []byte, page1Hits, page1Conditional *atomic.Int64) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if skipOf(t, r) != 100 {
+			_, _ = w.Write(page0.Load().([]byte))
+			return
+		}
+		page1Hits.Add(1)
+		w.Header().Set("ETag", `"p1"`)
+		if r.Header.Get("If-None-Match") == `"p1"` {
+			page1Conditional.Add(1)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = w.Write(page1)
+	}
+}
+
 func TestFetchChangedBoardRefetchesUnchangedPages(t *testing.T) {
 	page1 := genPage(t, 100, 3)
 	var page0 atomic.Value
 	page0.Store(genPage(t, 0, 100))
 	var page1Hits, page1Conditional atomic.Int64
-	srv := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if skipOf(t, r) == 100 {
-			page1Hits.Add(1)
-			w.Header().Set("ETag", `"p1"`)
-			if r.Header.Get("If-None-Match") == `"p1"` {
-				page1Conditional.Add(1)
-				w.WriteHeader(http.StatusNotModified)
-				return
-			}
-			_, _ = w.Write(page1)
-			return
-		}
-		_, _ = w.Write(page0.Load().([]byte))
-	}))
+	srv := serve(t, changedBoardHandler(t, &page0, page1, &page1Hits, &page1Conditional))
 	adapter := New(clientFor(t, srv.URL, nil), srv.URL)
 	source := sourceFor("acme")
 

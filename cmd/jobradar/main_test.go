@@ -34,6 +34,15 @@ func TestCommands(t *testing.T) {
 	}
 }
 
+func TestUnknownCommandIsAUsageError(t *testing.T) {
+	t.Setenv("JOBRADAR_CONFIG", "")
+	var logs bytes.Buffer
+	code := run(t.Context(), []string{"bogus"}, io.Discard, &logs)
+	if code != 2 || !strings.Contains(logs.String(), "unknown command") || strings.Contains(logs.String(), "command failed") {
+		t.Fatal(code, logs.String())
+	}
+}
+
 func TestTickFailure(t *testing.T) {
 	t.Setenv("JOBRADAR_CONFIG", "")
 	t.Setenv("JOBRADAR_GOVERNOR_REQUIRE_SNAPSHOT", "true")

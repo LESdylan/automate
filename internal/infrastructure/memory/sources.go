@@ -49,7 +49,12 @@ func (s *Store) PutSource(ctx context.Context, v sources.Source, expected int64)
 func (s *Store) ListSources(ctx context.Context, limit int, cursor string) (app.Page[sources.Source], error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return page(ctx, &s.sources, scope("sources"), "", "", limit, cursor, func(v sources.Source) (sources.Source, bool) { return cloneSource(v), true })
+	return page(ctx, &s.sources, pageQuery[sources.Source]{
+		query:   scope("sources"),
+		limit:   limit,
+		cursor:  cursor,
+		visible: func(v sources.Source) (sources.Source, bool) { return cloneSource(v), true },
+	})
 }
 
 func cloneCompany(v sources.Company) sources.Company {

@@ -50,33 +50,43 @@ func TestButtons(t *testing.T) {
 				t.Errorf("a button sent a message: %+v", f.messenger.messages())
 			}
 			if tc.wantState != "" {
-				got, err := f.store.GetApplication(t.Context(), domainUser, jobC)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got.State != tc.wantState || len(got.History) != tc.wantHist {
-					t.Errorf("application = %+v, want %s with %d records", got, tc.wantState, tc.wantHist)
-				}
-				if got.History[0].To != applications.Discovered || got.History[0].From != nil {
-					t.Errorf("first record = %+v, want an initial discovery", got.History[0])
-				}
-				last := got.History[len(got.History)-1]
-				if last.Actor != "1001" || last.ActionID == "" {
-					t.Errorf("last record = %+v", last)
-				}
+				assertApplicationButton(t, f, tc.wantState, tc.wantHist)
 				return
 			}
-			got, err := f.store.GetFeedback(t.Context(), domainUser, jobC)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.Preference != tc.wantPref || got.ActionID == "" || got.ChangedAt.IsZero() {
-				t.Errorf("feedback = %+v, want %s", got, tc.wantPref)
-			}
-			if _, err := f.store.GetApplication(t.Context(), domainUser, jobC); err == nil {
-				t.Error("a preference button created an application")
-			}
+			assertFeedbackButton(t, f, tc.wantPref)
 		})
+	}
+}
+
+func assertApplicationButton(t *testing.T, f botFixture, wantState applications.State, wantHist int) {
+	t.Helper()
+	got, err := f.store.GetApplication(t.Context(), domainUser, jobC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != wantState || len(got.History) != wantHist {
+		t.Errorf("application = %+v, want %s with %d records", got, wantState, wantHist)
+	}
+	if got.History[0].To != applications.Discovered || got.History[0].From != nil {
+		t.Errorf("first record = %+v, want an initial discovery", got.History[0])
+	}
+	last := got.History[len(got.History)-1]
+	if last.Actor != "1001" || last.ActionID == "" {
+		t.Errorf("last record = %+v", last)
+	}
+}
+
+func assertFeedbackButton(t *testing.T, f botFixture, wantPref candidates.Preference) {
+	t.Helper()
+	got, err := f.store.GetFeedback(t.Context(), domainUser, jobC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Preference != wantPref || got.ActionID == "" || got.ChangedAt.IsZero() {
+		t.Errorf("feedback = %+v, want %s", got, wantPref)
+	}
+	if _, err := f.store.GetApplication(t.Context(), domainUser, jobC); err == nil {
+		t.Error("a preference button created an application")
 	}
 }
 
@@ -184,26 +194,30 @@ func TestMalformedCallbacksAreAcknowledgedAndIgnored(t *testing.T) {
 		"more:",
 	} {
 		t.Run(data, func(t *testing.T) {
-			f := callbackFixture(t)
-			f.press(t, 30, data)
-			acks := f.messenger.acknowledgements()
-			if len(acks) != 1 || acks[0].id != "cb-"+data {
-				t.Fatalf("acknowledgements = %+v", acks)
-			}
-			if len(f.messenger.messages()) != 0 {
-				t.Errorf("malformed callback sent a message: %+v", f.messenger.messages())
-			}
-			if _, err := f.store.GetApplication(t.Context(), domainUser, jobC); err == nil {
-				t.Error("malformed callback created an application")
-			}
-			if _, err := f.store.GetFeedback(t.Context(), domainUser, jobC); err == nil {
-				t.Error("malformed callback stored feedback")
-			}
-			offset, err := f.store.GetTelegramOffset(t.Context())
-			if err != nil || offset.NextUpdateID == nil || *offset.NextUpdateID != 31 {
-				t.Errorf("offset = %+v %v, want 31", offset, err)
-			}
+			assertMalformedCallbackIgnored(t, callbackFixture(t), data, 30)
 		})
+	}
+}
+
+func assertMalformedCallbackIgnored(t *testing.T, f botFixture, data string, updateID int64) {
+	t.Helper()
+	f.press(t, updateID, data)
+	acks := f.messenger.acknowledgements()
+	if len(acks) != 1 || acks[0].id != "cb-"+data {
+		t.Fatalf("acknowledgements = %+v", acks)
+	}
+	if len(f.messenger.messages()) != 0 {
+		t.Errorf("malformed callback sent a message: %+v", f.messenger.messages())
+	}
+	if _, err := f.store.GetApplication(t.Context(), domainUser, jobC); err == nil {
+		t.Error("malformed callback created an application")
+	}
+	if _, err := f.store.GetFeedback(t.Context(), domainUser, jobC); err == nil {
+		t.Error("malformed callback stored feedback")
+	}
+	offset, err := f.store.GetTelegramOffset(t.Context())
+	if err != nil || offset.NextUpdateID == nil || *offset.NextUpdateID != updateID+1 {
+		t.Errorf("offset = %+v %v, want %d", offset, err, updateID+1)
 	}
 }
 

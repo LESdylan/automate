@@ -58,7 +58,7 @@ func TestEventSchemasAllowEverySourceState(t *testing.T) {
 }
 
 func TestDiscoveredEventMatchesPublishedSchema(t *testing.T) {
-	schema := loadPayloadSchema(t, "source.discovered.json").Properties.Payload
+	schema := loadPayloadSchema(t, "source.discovered.json")
 	for _, auto := range []bool{false, true} {
 		f := newSDFixture(t, sourcediscovery.Config{AutoActivate: auto, MaxPending: 200, MaxSources: 20})
 		f.provider(sources.Greenhouse).postings = []jobs.Posting{posting("1")}
@@ -70,23 +70,28 @@ func TestDiscoveredEventMatchesPublishedSchema(t *testing.T) {
 		if err != nil || len(page.Items) != 1 {
 			t.Fatalf("events = %+v %v, want one", page.Items, err)
 		}
-		var payload map[string]string
-		if err := json.Unmarshal(page.Items[0].Payload, &payload); err != nil {
-			t.Fatal(err)
+		assertPayloadMatchesSchema(t, schema, page.Items[0].Payload)
+	}
+}
+
+func assertPayloadMatchesSchema(t *testing.T, schema payloadSchema, raw []byte) {
+	t.Helper()
+	var payload map[string]string
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range schema.Properties.Payload.Required {
+		if payload[name] == "" {
+			t.Errorf("payload %v lacks %s", payload, name)
 		}
-		for _, name := range schema.Required {
-			if payload[name] == "" {
-				t.Errorf("payload %v lacks %s", payload, name)
-			}
+	}
+	for name, value := range payload {
+		property, ok := schema.Properties.Payload.Properties[name]
+		if !ok {
+			t.Errorf("payload carries %s, which the schema forbids", name)
 		}
-		for name, value := range payload {
-			property, ok := schema.Properties[name]
-			if !ok {
-				t.Errorf("payload carries %s, which the schema forbids", name)
-			}
-			if len(property.Enum) > 0 && !slices.Contains(property.Enum, value) {
-				t.Errorf("%s = %q, want one of %v", name, value, property.Enum)
-			}
+		if len(property.Enum) > 0 && !slices.Contains(property.Enum, value) {
+			t.Errorf("%s = %q, want one of %v", name, value, property.Enum)
 		}
 	}
 }
@@ -130,7 +135,7 @@ func TestIntakeKeepsEntryWhenStoreFails(t *testing.T) {
 			if err := svc.Run(t.Context(), &tick.Run{Mode: rg.Normal}); err != nil {
 				t.Fatal(err)
 			}
-			if got := countStored(t, f.store, []string{"one"}); got != 1 {
+			if countStored(t, f.store, []string{"one"}) != 1 {
 				t.Fatal("the queued entry was lost after a store failure")
 			}
 		})

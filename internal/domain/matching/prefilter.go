@@ -72,12 +72,12 @@ func (f prefilter) keepPolicy(job jobs.Job) bool {
 }
 
 func (f prefilter) keepRole(job jobs.Job) bool {
-	comparable := false
+	hasComparable := false
 	if category := normalize(deref(job.Category)); f.filterCategories && category != "" {
 		if f.categories[category] {
 			return true
 		}
-		comparable = true
+		hasComparable = true
 	}
 	if title := normalize(deref(job.Title)); f.filterTitles && title != "" {
 		have := titleTokens(title)
@@ -86,9 +86,9 @@ func (f prefilter) keepRole(job jobs.Job) bool {
 				return true
 			}
 		}
-		comparable = true
+		hasComparable = true
 	}
-	return !comparable
+	return !hasComparable
 }
 
 func (f prefilter) keepPlace(job jobs.Job) bool {

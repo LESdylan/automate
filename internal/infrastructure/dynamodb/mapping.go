@@ -305,6 +305,41 @@ func encode(k key, value any, version int64) (item, error) {
 	return row, nil
 }
 
+func decodeAttr(field reflect.Value, ptr any, a types.AttributeValue, value any, name string) error {
+	switch x := a.(type) {
+	case *types.AttributeValueMemberS:
+		if field.Kind() != reflect.String {
+			return fmt.Errorf("unexpected string %s", name)
+		}
+		field.SetString(x.Value)
+	case *types.AttributeValueMemberN:
+		n, err := integer(x)
+		if err != nil {
+			return err
+		}
+		if field.Kind() != reflect.Int64 {
+			return fmt.Errorf("unexpected number %s", name)
+		}
+		field.SetInt(n)
+	case *types.AttributeValueMemberBOOL:
+		if field.Kind() != reflect.Bool {
+			return fmt.Errorf("unexpected boolean %s", name)
+		}
+		field.SetBool(x.Value)
+	case *types.AttributeValueMemberB:
+		if payload, ok := ptr.(*json.RawMessage); ok {
+			*payload = x.Value
+			return nil
+		}
+		if err := json.Unmarshal(x.Value, ptr); err != nil {
+			return fmt.Errorf("decode %T.%s: %w", value, name, err)
+		}
+	default:
+		return fmt.Errorf("invalid %T.%s", value, name)
+	}
+	return nil
+}
+
 func decode(row item, value any) error {
 	attrs, version, err := attributes(value)
 	if err != nil {
@@ -325,37 +360,8 @@ func decode(row item, value any) error {
 		if !ok {
 			continue
 		}
-		field := reflect.ValueOf(ptr).Elem()
-		switch x := a.(type) {
-		case *types.AttributeValueMemberS:
-			if field.Kind() != reflect.String {
-				return fmt.Errorf("unexpected string %s", name)
-			}
-			field.SetString(x.Value)
-		case *types.AttributeValueMemberN:
-			n, err := integer(x)
-			if err != nil {
-				return err
-			}
-			if field.Kind() != reflect.Int64 {
-				return fmt.Errorf("unexpected number %s", name)
-			}
-			field.SetInt(n)
-		case *types.AttributeValueMemberBOOL:
-			if field.Kind() != reflect.Bool {
-				return fmt.Errorf("unexpected boolean %s", name)
-			}
-			field.SetBool(x.Value)
-		case *types.AttributeValueMemberB:
-			if payload, ok := ptr.(*json.RawMessage); ok {
-				*payload = x.Value
-				continue
-			}
-			if err := json.Unmarshal(x.Value, ptr); err != nil {
-				return fmt.Errorf("decode %T.%s: %w", value, name, err)
-			}
-		default:
-			return fmt.Errorf("invalid %T.%s", value, name)
+		if err := decodeAttr(reflect.ValueOf(ptr).Elem(), ptr, a, value, name); err != nil {
+			return err
 		}
 	}
 	return identity(key{stringAttr(row, "PK"), stringAttr(row, "SK")}, value)

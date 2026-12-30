@@ -14,28 +14,33 @@ func TestTransition(t *testing.T) {
 	at := time.Unix(100, 0).UTC()
 	for from, next := range allowed {
 		for to := range allowed {
-			a := Application{UserID: "u", JobID: "j", State: from, ChangedAt: at, History: make([]RecordedTransition, 0, 2)}
-			when := at.Add(time.Second)
-			got, err := Transition(a, to, when)
-			switch {
-			case from == to:
-				if err != nil || !reflect.DeepEqual(a, got) {
-					t.Errorf("replay %s", to)
-				}
-			case !slices.Contains(next, to):
-				if err == nil {
-					t.Errorf("accepted %s -> %s", from, to)
-				}
-			default:
-				if err != nil || got.State != to || got.ChangedAt != when || len(got.History) != 1 {
-					t.Errorf("%s -> %s: %+v %v", from, to, got, err)
-					continue
-				}
-				h := got.History[0]
-				if h.From == nil || *h.From != from || h.To != to || h.At != when || h.Actor == "" || h.ActionID == "" || a.History[:1][0].To != "" {
-					t.Errorf("history %+v", h)
-				}
-			}
+			checkTransitionCase(t, from, to, next, at)
+		}
+	}
+}
+
+func checkTransitionCase(t *testing.T, from, to State, next []State, at time.Time) {
+	t.Helper()
+	a := Application{UserID: "u", JobID: "j", State: from, ChangedAt: at, History: make([]RecordedTransition, 0, 2)}
+	when := at.Add(time.Second)
+	got, err := Transition(a, to, when)
+	switch {
+	case from == to:
+		if err != nil || !reflect.DeepEqual(a, got) {
+			t.Errorf("replay %s", to)
+		}
+	case !slices.Contains(next, to):
+		if err == nil {
+			t.Errorf("accepted %s -> %s", from, to)
+		}
+	default:
+		if err != nil || got.State != to || got.ChangedAt != when || len(got.History) != 1 {
+			t.Errorf("%s -> %s: %+v %v", from, to, got, err)
+			return
+		}
+		h := got.History[0]
+		if h.From == nil || *h.From != from || h.To != to || h.At != when || h.Actor == "" || h.ActionID == "" || a.History[:1][0].To != "" {
+			t.Errorf("history %+v", h)
 		}
 	}
 }

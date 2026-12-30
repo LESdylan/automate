@@ -24,10 +24,11 @@ import (
 )
 
 const (
-	aiMargin    = time.Second
-	aiPageSize  = 100
-	aiScanLimit = 200
-	aiMaxPages  = 100
+	aiMargin      = time.Second
+	aiPageSize    = 100
+	aiScanLimit   = 200
+	aiMaxPages    = 100
+	aiAnalysisLog = "ai analysis"
 )
 
 type aiStep struct {
@@ -187,57 +188,79 @@ func (s *aiStep) consider(ctx context.Context, run *tick.Run, user candidates.Us
 		return
 	}
 	request := enrichment.NewRequest(cfg, profile, prefs, job, result)
-	key := enrichment.KeyFor(request, s.model)
-	analyzed, hit, err := s.store.Get(ctx, key)
-	if err != nil {
-		s.warn(ctx, "ai cache read", err)
+	analyzed, ok := s.analyzeMatch(ctx, run, request, result, match.JobID, now)
+	if !ok {
 		return
-	}
-	if hit {
-		s.log.DebugContext(ctx, "ai analysis", "outcome", "cache", "job_id", match.JobID)
-	} else {
-		if run.Remaining() <= s.timeout+aiMargin {
-			return
-		}
-		if !s.budget.Admit(result, run.Mode, now) {
-			return
-		}
-		call, cancel := context.WithTimeout(ctx, s.timeout)
-		analyzed, err = s.cache.Analyze(call, request)
-		cancel()
-		s.dispatched.Add(1)
-		if err != nil {
-			s.log.WarnContext(ctx, "ai analysis", "outcome", "error", "kind", aiKind(err), "job_id", match.JobID, "error", err)
-			return
-		}
-		s.log.InfoContext(ctx, "ai analysis", "outcome", "ok", "job_id", match.JobID)
 	}
 	updated := enrichment.Apply(cfg, result, analyzed)
 	if updated.Score == result.Score && slices.Equal(updated.Dimensions, result.Dimensions) {
 		return
 	}
-	stored := match
-	stored.Verdicts = verdictMap(updated)
-	stored.Score = float64(updated.Score)
-	stored.Explanation = strings.Join(updated.Explanation, "\n")
-	stored.MatchedSkills = updated.MatchedSkills
-	stored.MissingSkills = updated.MissingSkills
-	if err := s.matches.PutMatch(ctx, stored, match.Version); err != nil {
+	s.storeUpdatedMatch(ctx, updatedMatchInput{user: user, prefs: prefs, job: job, match: match, result: result, updated: updated, threshold: cfg.Matching.NotifyThreshold}, now)
+}
+
+func (s *aiStep) analyzeMatch(ctx context.Context, run *tick.Run, request enrichment.Request, result matching.Result, jobID string, now time.Time) (enrichment.Result, bool) {
+	key := enrichment.KeyFor(request, s.model)
+	analyzed, hit, err := s.store.Get(ctx, key)
+	if err != nil {
+		s.warn(ctx, "ai cache read", err)
+		return enrichment.Result{}, false
+	}
+	if hit {
+		s.log.DebugContext(ctx, aiAnalysisLog, "outcome", "cache", "job_id", jobID)
+		return analyzed, true
+	}
+	if run.Remaining() <= s.timeout+aiMargin {
+		return enrichment.Result{}, false
+	}
+	if !s.budget.Admit(result, run.Mode, now) {
+		return enrichment.Result{}, false
+	}
+	call, cancel := context.WithTimeout(ctx, s.timeout)
+	analyzed, err = s.cache.Analyze(call, request)
+	cancel()
+	s.dispatched.Add(1)
+	if err != nil {
+		s.log.WarnContext(ctx, aiAnalysisLog, "outcome", "error", "kind", aiKind(err), "job_id", jobID, "error", err)
+		return enrichment.Result{}, false
+	}
+	s.log.InfoContext(ctx, aiAnalysisLog, "outcome", "ok", "job_id", jobID)
+	return analyzed, true
+}
+
+type updatedMatchInput struct {
+	user      candidates.User
+	prefs     candidates.UserPreferences
+	job       jobs.Job
+	match     candidates.JobMatch
+	result    matching.Result
+	updated   matching.Result
+	threshold int
+}
+
+func (s *aiStep) storeUpdatedMatch(ctx context.Context, in updatedMatchInput, now time.Time) {
+	stored := in.match
+	stored.Verdicts = verdictMap(in.updated)
+	stored.Score = float64(in.updated.Score)
+	stored.Explanation = strings.Join(in.updated.Explanation, "\n")
+	stored.MatchedSkills = in.updated.MatchedSkills
+	stored.MissingSkills = in.updated.MissingSkills
+	if err := s.matches.PutMatch(ctx, stored, in.match.Version); err != nil {
 		s.warn(ctx, "ai store match", err)
 		return
 	}
-	notified := discovery.HasIntent(match)
-	quiet := s.silent(ctx, job.JobID)
+	notified := discovery.HasIntent(in.match)
+	quiet := s.silent(ctx, in.job.JobID)
 	switch {
-	case updated.Notify && !result.Notify && match.IntentID == nil && user.Enabled && prefs.AlertsEnabled && !quiet:
-		notified = s.enqueue(ctx, user, job, stored, match.Version+1, now)
-	case !updated.Notify && result.Notify && match.IntentID != nil:
-		if s.withdraw(ctx, *match.IntentID, now) {
+	case in.updated.Notify && !in.result.Notify && in.match.IntentID == nil && in.user.Enabled && in.prefs.AlertsEnabled && !quiet:
+		notified = s.enqueue(ctx, in.user, in.job, stored, in.match.Version+1, now)
+	case !in.updated.Notify && in.result.Notify && in.match.IntentID != nil:
+		if s.withdraw(ctx, *in.match.IntentID, now) {
 			notified = false
 		}
 	}
-	if !quiet && discovery.ResultChanged(match, stored) {
-		s.announce(ctx, job, stored, cfg.Matching.NotifyThreshold, notified, now)
+	if !quiet && discovery.ResultChanged(in.match, stored) {
+		s.announce(ctx, in.job, stored, in.threshold, notified, now)
 	}
 }
 
@@ -305,19 +328,8 @@ func (s *aiStep) withdraw(ctx context.Context, id string, now time.Time) bool {
 			s.warn(ctx, "ai list outbox", err)
 			return false
 		}
-		for _, item := range page.Items {
-			if item.ID != id {
-				continue
-			}
-			claimed, err := s.outbox.Claim(ctx, item.DueAt, item.ID, item.Version)
-			if err != nil {
-				return false
-			}
-			if err := s.outbox.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, now); err != nil {
-				s.warn(ctx, "ai withdraw notification", err)
-				return false
-			}
-			return true
+		if item, found := findOutboxItem(page.Items, id); found {
+			return s.failClaimedOutbox(ctx, item, now)
 		}
 		if page.Cursor == "" {
 			return false
@@ -325,6 +337,27 @@ func (s *aiStep) withdraw(ctx context.Context, id string, now time.Time) bool {
 		cursor = page.Cursor
 	}
 	return false
+}
+
+func findOutboxItem(items []candidates.NotificationOutbox, id string) (candidates.NotificationOutbox, bool) {
+	for _, item := range items {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return candidates.NotificationOutbox{}, false
+}
+
+func (s *aiStep) failClaimedOutbox(ctx context.Context, item candidates.NotificationOutbox, now time.Time) bool {
+	claimed, err := s.outbox.Claim(ctx, item.DueAt, item.ID, item.Version)
+	if err != nil {
+		return false
+	}
+	if err := s.outbox.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, now); err != nil {
+		s.warn(ctx, "ai withdraw notification", err)
+		return false
+	}
+	return true
 }
 
 func aiKind(err error) string {

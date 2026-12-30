@@ -1,8 +1,10 @@
 package postgres
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -62,55 +64,47 @@ func pageEvent(id string) events.Envelope {
 	}
 }
 
-func seedPages(t *testing.T, db *DB) {
+func mustOK(t *testing.T, err error) {
 	t.Helper()
-	ctx := t.Context()
-	for _, id := range []string{"a", "b", "c"} {
-		if err := db.Sources().PutSource(ctx, pageSource(id), 0); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Jobs().ApplyDelta(ctx, pageDelta(id)); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Matches().PutMatch(ctx, pageMatch(id), 0); err != nil {
-			t.Fatal(err)
-		}
-		a, err := applications.NewApplication("u", id, contracts.Now(), "u", "init-"+id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Applications().PutApplication(ctx, a, 0); err != nil {
-			t.Fatal(err)
-		}
-		feedback := candidates.UserFeedback{
-			UserID: "u", JobID: id, ActionID: "like-" + id, ChangedAt: contracts.Now(), Preference: candidates.More,
-		}
-		if err := db.Applications().PutFeedback(ctx, feedback, 0); err != nil {
-			t.Fatal(err)
-		}
-		row, notice := pageIntent(id)
-		if err := db.Outbox().Enqueue(ctx, row, notice, 1); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Events().AppendEvent(ctx, pageEvent(id)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	alias := sources.Membership{SourceID: "other", ExternalID: "z", JobID: "a", ContentHash: "hash", State: "active", AliasOf: new("a")}
-	if err := db.Jobs().PutMembership(ctx, alias, 0); err != nil {
+	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestCursorTampering(t *testing.T) {
-	db := fresh(t)
-	seedPages(t, db)
+func seedPageItem(t *testing.T, db *DB, id string) {
+	t.Helper()
 	ctx := t.Context()
-	now := contracts.Now()
-	listers := []struct {
-		name string
-		list func(int, string) (string, error)
-	}{
+	mustOK(t, db.Sources().PutSource(ctx, pageSource(id), 0))
+	mustOK(t, db.Jobs().ApplyDelta(ctx, pageDelta(id)))
+	mustOK(t, db.Matches().PutMatch(ctx, pageMatch(id), 0))
+	a, err := applications.NewApplication("u", id, contracts.Now(), "u", "init-"+id)
+	mustOK(t, err)
+	mustOK(t, db.Applications().PutApplication(ctx, a, 0))
+	feedback := candidates.UserFeedback{
+		UserID: "u", JobID: id, ActionID: "like-" + id, ChangedAt: contracts.Now(), Preference: candidates.More,
+	}
+	mustOK(t, db.Applications().PutFeedback(ctx, feedback, 0))
+	row, notice := pageIntent(id)
+	mustOK(t, db.Outbox().Enqueue(ctx, row, notice, 1))
+	mustOK(t, db.Events().AppendEvent(ctx, pageEvent(id)))
+}
+
+func seedPages(t *testing.T, db *DB) {
+	t.Helper()
+	for _, id := range []string{"a", "b", "c"} {
+		seedPageItem(t, db, id)
+	}
+	alias := sources.Membership{SourceID: "other", ExternalID: "z", JobID: "a", ContentHash: "hash", State: "active", AliasOf: new("a")}
+	mustOK(t, db.Jobs().PutMembership(t.Context(), alias, 0))
+}
+
+type pageLister struct {
+	name string
+	list func(int, string) (string, error)
+}
+
+func cursorListers(ctx context.Context, db *DB, now time.Time) []pageLister {
+	return []pageLister{
 		{"sources", func(n int, c string) (string, error) {
 			p, err := db.Sources().ListSources(ctx, n, c)
 			return p.Cursor, err
@@ -148,6 +142,36 @@ func TestCursorTampering(t *testing.T) {
 			return p.Cursor, err
 		}},
 	}
+}
+
+func assertInvalidCursors(t *testing.T, l pageLister, cursors []string, self int) {
+	t.Helper()
+	flipped := []byte(cursors[self])
+	if flipped[0] == 'A' {
+		flipped[0] = 'B'
+	} else {
+		flipped[0] = 'A'
+	}
+	bad := []string{"!", string(flipped)}
+	for j, other := range cursors {
+		if j != self {
+			bad = append(bad, other)
+		}
+	}
+	for _, cursor := range bad {
+		if _, err := l.list(1, cursor); !errors.Is(err, app.ErrInvalidCursor) {
+			t.Fatalf("cursor %q: got %v, want %v", cursor, err, app.ErrInvalidCursor)
+		}
+	}
+	if _, err := l.list(0, ""); !errors.Is(err, app.ErrInvalidCursor) {
+		t.Fatalf("limit 0: got %v, want %v", err, app.ErrInvalidCursor)
+	}
+}
+
+func TestCursorTampering(t *testing.T) {
+	db := fresh(t)
+	seedPages(t, db)
+	listers := cursorListers(t.Context(), db, contracts.Now())
 	cursors := make([]string, len(listers))
 	for i, l := range listers {
 		cursor, err := l.list(1, "")
@@ -161,26 +185,7 @@ func TestCursorTampering(t *testing.T) {
 	}
 	for i, l := range listers {
 		t.Run(l.name, func(t *testing.T) {
-			flipped := []byte(cursors[i])
-			if flipped[0] == 'A' {
-				flipped[0] = 'B'
-			} else {
-				flipped[0] = 'A'
-			}
-			bad := []string{"!", string(flipped)}
-			for j, other := range cursors {
-				if j != i {
-					bad = append(bad, other)
-				}
-			}
-			for _, cursor := range bad {
-				if _, err := l.list(1, cursor); !errors.Is(err, app.ErrInvalidCursor) {
-					t.Fatalf("cursor %q: got %v, want %v", cursor, err, app.ErrInvalidCursor)
-				}
-			}
-			if _, err := l.list(0, ""); !errors.Is(err, app.ErrInvalidCursor) {
-				t.Fatalf("limit 0: got %v, want %v", err, app.ErrInvalidCursor)
-			}
+			assertInvalidCursors(t, l, cursors, i)
 		})
 	}
 }
@@ -196,129 +201,106 @@ func TestCursorUpperBound(t *testing.T) {
 	}
 }
 
-func TestWriteConflicts(t *testing.T) {
-	now := contracts.Now()
-	for _, tc := range []struct {
-		name string
-		want error
-		run  func(*testing.T, *DB) error
-	}{
+type conflictCase struct {
+	name string
+	want error
+	run  func(*testing.T, *DB) error
+}
+
+func jobConflictCases() []conflictCase {
+	return []conflictCase{
 		{"source", app.ErrConflict, func(t *testing.T, db *DB) error {
 			v := pageSource("a")
-			if err := db.Sources().PutSource(t.Context(), v, 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Sources().PutSource(t.Context(), v, 0))
 			v.CompanyName = "other"
 			return db.Sources().PutSource(t.Context(), v, 0)
 		}},
 		{"company", app.ErrConflict, func(t *testing.T, db *DB) error {
 			v := sources.Company{CompanyID: "company", Countries: new([]string{})}
-			if err := db.Sources().PutCompany(t.Context(), v, 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Sources().PutCompany(t.Context(), v, 0))
 			v.Name = "other"
 			return db.Sources().PutCompany(t.Context(), v, 0)
 		}},
 		{"job", app.ErrConflict, func(t *testing.T, db *DB) error {
 			d := pageDelta("a")
-			if err := db.Jobs().ApplyDelta(t.Context(), d); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Jobs().ApplyDelta(t.Context(), d))
 			d.Job.Title = new("other")
 			return db.Jobs().PutJob(t.Context(), d.Job, 0)
 		}},
 		{"membership", app.ErrConflict, func(t *testing.T, db *DB) error {
 			d := pageDelta("a")
-			if err := db.Jobs().ApplyDelta(t.Context(), d); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Jobs().ApplyDelta(t.Context(), d))
 			d.Member.PendingMatch = false
 			return db.Jobs().PutMembership(t.Context(), d.Member, 0)
 		}},
 		{"dedup put", app.ErrConflict, func(t *testing.T, db *DB) error {
 			d := pageDelta("a")
-			if err := db.Jobs().ApplyDelta(t.Context(), d); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Jobs().ApplyDelta(t.Context(), d))
 			return db.Jobs().PutDedup(t.Context(), d.Add[0], 5)
 		}},
 		{"dedup delete", app.ErrConflict, func(t *testing.T, db *DB) error {
 			d := pageDelta("a")
-			if err := db.Jobs().ApplyDelta(t.Context(), d); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Jobs().ApplyDelta(t.Context(), d))
 			return db.Jobs().DeleteDedup(t.Context(), d.Add[0], 5)
 		}},
 		{"delta", app.ErrConflict, func(t *testing.T, db *DB) error {
 			d := pageDelta("a")
-			if err := db.Jobs().ApplyDelta(t.Context(), d); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Jobs().ApplyDelta(t.Context(), d))
 			d.Job.Title = new("other")
 			return db.Jobs().ApplyDelta(t.Context(), d)
 		}},
+	}
+}
+
+func userConflictCases(now time.Time) []conflictCase {
+	return []conflictCase{
 		{"match", app.ErrConflict, func(t *testing.T, db *DB) error {
 			m := pageMatch("a")
-			if err := db.Matches().PutMatch(t.Context(), m, 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Matches().PutMatch(t.Context(), m, 0))
 			m.Score = 10
 			return db.Matches().PutMatch(t.Context(), m, 0)
 		}},
 		{"user", app.ErrConflict, func(t *testing.T, db *DB) error {
 			v := candidates.User{UserID: "u", TelegramUserID: "tg"}
-			if err := db.Matches().PutUser(t.Context(), v, 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Matches().PutUser(t.Context(), v, 0))
 			v.TelegramUserID = "other"
 			return db.Matches().PutUser(t.Context(), v, 0)
 		}},
 		{"profile", app.ErrConflict, func(t *testing.T, db *DB) error {
 			v := candidates.CandidateProfile{UserID: "u", Skills: new([]string{})}
-			if err := db.Matches().PutProfile(t.Context(), v, 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Matches().PutProfile(t.Context(), v, 0))
 			v.ExperienceYears = new(3.0)
 			return db.Matches().PutProfile(t.Context(), v, 0)
 		}},
 		{"preferences", app.ErrConflict, func(t *testing.T, db *DB) error {
 			v := candidates.UserPreferences{UserID: "u", Weights: map[string]float64{"skills": 0}}
-			if err := db.Matches().PutPreferences(t.Context(), v, 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Matches().PutPreferences(t.Context(), v, 0))
 			v.Threshold = 70
 			return db.Matches().PutPreferences(t.Context(), v, 0)
 		}},
 		{"application", app.ErrConflict, func(t *testing.T, db *DB) error {
 			a, err := applications.NewApplication("u", "a", now, "u", "init")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Applications().PutApplication(t.Context(), a, 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, err)
+			mustOK(t, db.Applications().PutApplication(t.Context(), a, 0))
 			b, err := applications.TransitionBy(a, applications.Saved, now, "u", "save")
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, err)
 			return db.Applications().PutApplication(t.Context(), b, 0)
 		}},
 		{"feedback", app.ErrConflict, func(t *testing.T, db *DB) error {
 			v := candidates.UserFeedback{UserID: "u", JobID: "a", ActionID: "like", ChangedAt: now, Preference: candidates.More}
-			if err := db.Applications().PutFeedback(t.Context(), v, 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Applications().PutFeedback(t.Context(), v, 0))
 			v.ActionID = "other"
 			return db.Applications().PutFeedback(t.Context(), v, 0)
 		}},
+	}
+}
+
+func outboxConflictCases(now time.Time) []conflictCase {
+	return []conflictCase{
 		{"enqueue", app.ErrConflict, func(t *testing.T, db *DB) error {
-			if err := db.Matches().PutMatch(t.Context(), pageMatch("a"), 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Matches().PutMatch(t.Context(), pageMatch("a"), 0))
 			row, notice := pageIntent("a")
-			if err := db.Outbox().Enqueue(t.Context(), row, notice, 1); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Outbox().Enqueue(t.Context(), row, notice, 1))
 			row.Payload = "different"
 			return db.Outbox().Enqueue(t.Context(), row, notice, 1)
 		}},
@@ -347,19 +329,20 @@ func TestWriteConflicts(t *testing.T) {
 			claimed := claimReady(t, db)
 			return db.Outbox().Fail(t.Context(), now, "a", claimed.Version, time.Time{})
 		}},
+	}
+}
+
+func stateConflictCases(now time.Time) []conflictCase {
+	return []conflictCase{
 		{"event", app.ErrConflict, func(t *testing.T, db *DB) error {
 			e := pageEvent("a")
-			if err := db.Events().AppendEvent(t.Context(), e); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.Events().AppendEvent(t.Context(), e))
 			e.Payload = []byte("[]")
 			return db.Events().AppendEvent(t.Context(), e)
 		}},
 		{"state", app.ErrConflict, func(t *testing.T, db *DB) error {
 			v := domain.SystemState{Mode: "NORMAL"}
-			if err := db.State().PutState(t.Context(), v, 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.State().PutState(t.Context(), v, 0))
 			return db.State().PutState(t.Context(), v, 0)
 		}},
 		{"transition", app.ErrConflict, func(t *testing.T, db *DB) error {
@@ -367,48 +350,43 @@ func TestWriteConflicts(t *testing.T) {
 				Paused: true, ManualPause: true, Mode: "PAUSED",
 				Reason: new("maintenance"), Actor: new("operator"), ChangedAt: new(now),
 			}
-			if err := db.State().AppendTransition(t.Context(), paused, 0, pauseEvent("pause")); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.State().AppendTransition(t.Context(), paused, 0, pauseEvent("pause")))
 			return db.State().AppendTransition(t.Context(), paused, 0, pauseEvent("pause-2"))
 		}},
 		{"acquire", app.ErrConflict, func(t *testing.T, db *DB) error {
-			if _, err := db.State().AcquireLease(t.Context(), "tick", "a", time.Minute, now); err != nil {
-				t.Fatal(err)
-			}
-			_, err := db.State().AcquireLease(t.Context(), "tick", "b", time.Minute, now)
+			_, err := db.State().AcquireLease(t.Context(), "tick", "a", time.Minute, now)
+			mustOK(t, err)
+			_, err = db.State().AcquireLease(t.Context(), "tick", "b", time.Minute, now)
 			return err
 		}},
 		{"renew", app.ErrConflict, func(t *testing.T, db *DB) error {
 			lease, err := db.State().AcquireLease(t.Context(), "tick", "a", time.Minute, now)
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, err)
 			lease.Owner = new("wrong")
 			_, err = db.State().RenewLease(t.Context(), lease, time.Minute, now)
 			return err
 		}},
 		{"release", app.ErrConflict, func(t *testing.T, db *DB) error {
 			lease, err := db.State().AcquireLease(t.Context(), "tick", "a", time.Minute, now)
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, err)
 			lease.Owner = new("wrong")
 			return db.State().ReleaseLease(t.Context(), lease)
 		}},
 		{"cursor", app.ErrConflict, func(t *testing.T, db *DB) error {
-			if err := db.State().AdvanceCursor(t.Context(), "consumer", "b", 0); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.State().AdvanceCursor(t.Context(), "consumer", "b", 0))
 			return db.State().AdvanceCursor(t.Context(), "consumer", "c", 0)
 		}},
 		{"offset", app.ErrConflict, func(t *testing.T, db *DB) error {
-			if err := db.State().AdvanceTelegramOffset(t.Context(), 0, nil); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, db.State().AdvanceTelegramOffset(t.Context(), 0, nil))
 			return db.State().AdvanceTelegramOffset(t.Context(), 4, nil)
 		}},
-	} {
+	}
+}
+
+func TestWriteConflicts(t *testing.T) {
+	now := contracts.Now()
+	cases := slices.Concat(jobConflictCases(), userConflictCases(now), outboxConflictCases(now), stateConflictCases(now))
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := fresh(t)
 			err := tc.run(t, db)
@@ -457,23 +435,16 @@ func TestGovernorConflicts(t *testing.T) {
 		{"state", func(t *testing.T, db *DB) error {
 			ctx := t.Context()
 			state, err := db.Governor().LoadState(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Governor().SaveState(ctx, state); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, err)
+			mustOK(t, db.Governor().SaveState(ctx, state))
 			return db.Governor().SaveState(ctx, state)
 		}},
 		{"create", func(t *testing.T, db *DB) error {
 			ctx := t.Context()
 			state, err := db.Governor().LoadState(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Governor().Create(ctx, reservation, claims, state); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, err)
+			_, err = db.Governor().Create(ctx, reservation, claims, state)
+			mustOK(t, err)
 			other := reservation
 			other.ID = "second"
 			_, err = db.Governor().Create(ctx, other, claims, state)
@@ -482,16 +453,11 @@ func TestGovernorConflicts(t *testing.T) {
 		{"claim version", func(t *testing.T, db *DB) error {
 			ctx := t.Context()
 			state, err := db.Governor().LoadState(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Governor().Create(ctx, reservation, claims, state); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, err)
+			_, err = db.Governor().Create(ctx, reservation, claims, state)
+			mustOK(t, err)
 			current, err := db.Governor().LoadState(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, err)
 			other := reservation
 			other.ID = "second"
 			stale := []rg.Claim{{Period: periods[0], Version: 99, MaxClaimed: rg.ResourceCost{"requests": 10}}}
@@ -501,12 +467,9 @@ func TestGovernorConflicts(t *testing.T) {
 		{"transition", func(t *testing.T, db *DB) error {
 			ctx := t.Context()
 			state, err := db.Governor().LoadState(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Governor().Create(ctx, reservation, claims, state); err != nil {
-				t.Fatal(err)
-			}
+			mustOK(t, err)
+			_, err = db.Governor().Create(ctx, reservation, claims, state)
+			mustOK(t, err)
 			started := reservation
 			started.StartedAt = new(now)
 			return db.Governor().Transition(ctx, reservation, started, state)

@@ -676,3 +676,32 @@ func TestEscape(t *testing.T) {
 		}
 	}
 }
+
+func TestSendRefusesTextTelegramCannotParse(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		ok         bool
+	}{
+		{name: "placeholder in angle brackets", text: "Usage: /addcompany <provider> <token>"},
+		{name: "bare less-than", text: "salary < 50000"},
+		{name: "unterminated tag", text: "see <b"},
+		{name: "unsupported closing tag", text: "done</provider>"},
+		{name: "escaped placeholder", text: "Usage: /addcompany &lt;provider&gt;", ok: true},
+		{name: "supported tags", text: `<b>Role</b> at <a href="https://example.com">Acme</a>`, ok: true},
+		{name: "no markup", text: "Saved", ok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := serverClient(t, Config{}, okHandler(`{"message_id":1}`))
+			err := c.Send(t.Context(), app.Message{ChatID: 1, Text: tc.text})
+			if tc.ok {
+				if err != nil || rec.count() != 1 {
+					t.Errorf("err = %v, requests = %d", err, rec.count())
+				}
+				return
+			}
+			if !Permanent(err) || Uncertain(err) || rec.count() != 0 {
+				t.Errorf("err = %v, requests = %d", err, rec.count())
+			}
+		})
+	}
+}

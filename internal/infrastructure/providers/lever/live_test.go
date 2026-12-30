@@ -7,8 +7,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func fetchOne(t *testing.T, body string) jobs.Posting {

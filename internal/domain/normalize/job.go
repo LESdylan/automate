@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedAt time.Time) (jobs.Job, error) {

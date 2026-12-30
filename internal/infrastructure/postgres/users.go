@@ -9,9 +9,9 @@ import (
 	"slices"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/applications"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/applications"
+	"github.com/LESdylan/automate/internal/domain/candidates"
 )
 
 const userColumns = "user_id, telegram_user_id, chat_id, enabled, version"

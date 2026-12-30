@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
 )
 
 func checkDimension(t *testing.T, got DimensionResult, verdict candidates.Result, score float64) {

@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/runtime"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/runtime"
 )
 
 const (

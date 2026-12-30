@@ -9,9 +9,9 @@ import (
 	"log/slog"
 	"net"
 
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/infrastructure/telegram"
-	"github.com/univers42/jobRadar42/internal/runtime"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/infrastructure/telegram"
+	"github.com/LESdylan/automate/internal/runtime"
 )
 
 func telegramWebhook(ctx context.Context, c config.Config, operation, target string, out io.Writer) error {

@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/matching"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/matching"
 )
 
 type countingAnalyzer struct {

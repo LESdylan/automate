@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/application/sourcediscovery"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func TestRecognize(t *testing.T) {

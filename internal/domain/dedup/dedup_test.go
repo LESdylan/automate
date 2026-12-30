@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/jobs"
 )
 
 func now() time.Time { return time.Unix(1700000000, 0).UTC() }

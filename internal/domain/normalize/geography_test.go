@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/jobs"
 )
 
 func TestRemoteEligibilityRestrictions(t *testing.T) {

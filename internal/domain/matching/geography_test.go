@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	normalizer "github.com/univers42/jobRadar42/internal/domain/normalize"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	normalizer "github.com/LESdylan/automate/internal/domain/normalize"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func replayJob(t *testing.T, p jobs.Posting) jobs.Job {

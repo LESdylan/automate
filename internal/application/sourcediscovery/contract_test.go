@@ -13,14 +13,14 @@ import (
 	"sync"
 	"testing"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/greenhouse"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/sourcediscovery"
+	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/greenhouse"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 type payloadSchema struct {

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/storetest"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/storetest"
 )
 
 func TestStorage(t *testing.T) {

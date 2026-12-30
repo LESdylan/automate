@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LESdylan/automate/internal/config"
+	awsclient "github.com/LESdylan/automate/internal/infrastructure/aws/client"
+	"github.com/LESdylan/automate/internal/infrastructure/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	"github.com/univers42/jobRadar42/internal/config"
-	awsclient "github.com/univers42/jobRadar42/internal/infrastructure/aws/client"
-	"github.com/univers42/jobRadar42/internal/infrastructure/dynamodb"
 )
 
 const createTableWait = time.Minute

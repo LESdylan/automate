@@ -9,9 +9,9 @@ import (
 	"reflect"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain"
-	"github.com/univers42/jobRadar42/internal/domain/events"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain"
+	"github.com/LESdylan/automate/internal/domain/events"
 )
 
 const eventColumns = "id, type, schema_version, occurred_at, correlation_id, user_id, idempotency_key, payload, expires_at"

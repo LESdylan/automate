@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/univers42/jobRadar42/internal/domain"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/internal/domain"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 func (s *Service) Health(ctx context.Context) (Health, error) {

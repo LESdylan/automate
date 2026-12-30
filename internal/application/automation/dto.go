@@ -4,10 +4,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/applications"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/matching"
+	"github.com/LESdylan/automate/internal/domain/applications"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/matching"
 )
 
 type Health struct {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/memstore"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/memstore"
 )
 
 type fixture struct {

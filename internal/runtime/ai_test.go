@@ -10,12 +10,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/application/enrichment"
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/matching"
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/internal/application/enrichment"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/matching"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 type generateRecorder struct {

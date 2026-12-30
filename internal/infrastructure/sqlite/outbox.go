@@ -11,8 +11,8 @@ import (
 	"math"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/candidates"
 )
 
 const outboxColumns = "due_at, id, user_id, job_id, match_key, attempts, dispatch_state, payload, expires_at, version"

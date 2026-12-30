@@ -8,9 +8,9 @@ import (
 	"os"
 	"testing"
 
+	"github.com/LESdylan/automate/internal/config"
+	awsclient "github.com/LESdylan/automate/internal/infrastructure/aws/client"
 	sdk "github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/univers42/jobRadar42/internal/config"
-	awsclient "github.com/univers42/jobRadar42/internal/infrastructure/aws/client"
 )
 
 func TestCreateTableRequiresACustomEndpoint(t *testing.T) {

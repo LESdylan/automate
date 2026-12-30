@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
 )
 
 func ptr[T any](v T) *T { return &v }

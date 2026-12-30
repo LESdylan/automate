@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
 
 func governorKey() key { return key{"SYS", "GOVERNOR"} }

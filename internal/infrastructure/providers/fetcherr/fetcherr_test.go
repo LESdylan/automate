@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
 )
 
 func TestClassify(t *testing.T) {

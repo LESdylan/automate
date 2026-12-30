@@ -8,8 +8,8 @@ import (
 	"math"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain"
 )
 
 func optionalInteger(v *int64) any {

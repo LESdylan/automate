@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"maps"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func cloneSource(v sources.Source) sources.Source {

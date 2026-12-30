@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
 )
 
 func TestPostgresDSNNotInError(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/config"
+	"github.com/LESdylan/automate/internal/config"
 )
 
 func referenceConfig(t *testing.T) config.Config {

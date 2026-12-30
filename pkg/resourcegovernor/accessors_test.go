@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 func TestResourceModeAgreesWithTheGovernor(t *testing.T) {

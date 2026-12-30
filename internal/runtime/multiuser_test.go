@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
 )
 
 func countingMock(t *testing.T) (string, *atomic.Int64) {

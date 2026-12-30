@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	normalizer "github.com/univers42/jobRadar42/internal/domain/normalize"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	normalizer "github.com/LESdylan/automate/internal/domain/normalize"
 )
 
 func locationParts(value string) []string {

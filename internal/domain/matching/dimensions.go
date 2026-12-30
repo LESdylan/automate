@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
 )
 
 func dimensionResult(d Dimension, verdict candidates.Result, score float64, reason string) DimensionResult {

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
 )
 
 const (

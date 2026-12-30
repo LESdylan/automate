@@ -16,11 +16,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpapi"
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
-	"github.com/univers42/jobRadar42/internal/runtime"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/infrastructure/httpapi"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
+	"github.com/LESdylan/automate/internal/runtime"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 var version = "dev"

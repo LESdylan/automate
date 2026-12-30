@@ -4,9 +4,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	normalizer "github.com/univers42/jobRadar42/internal/domain/normalize"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	normalizer "github.com/LESdylan/automate/internal/domain/normalize"
 )
 
 type prefilter struct {

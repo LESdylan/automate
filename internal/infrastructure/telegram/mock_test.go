@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
-	"github.com/univers42/jobRadar42/internal/infrastructure/telegram"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
+	"github.com/LESdylan/automate/internal/infrastructure/telegram"
 )
 
 const mockToken = "123456:mock-token"

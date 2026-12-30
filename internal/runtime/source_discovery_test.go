@@ -14,13 +14,13 @@ import (
 	"sync/atomic"
 	"testing"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/memstore"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/memory"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/memstore"
 )
 
 func sourceDiscoveryConfig(t *testing.T, url string, auto bool) config.Config {

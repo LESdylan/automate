@@ -8,9 +8,9 @@ import (
 	"reflect"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func live(v jobs.Job, now time.Time) bool {

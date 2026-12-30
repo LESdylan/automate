@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/events/schematest"
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/events/schematest"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 func storedEvents(t *testing.T, r *Runtime, kinds ...events.Type) []events.Envelope {

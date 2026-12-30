@@ -3,10 +3,10 @@ package automation_test
 import (
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/application/automation"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/events/schematest"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/application/automation"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/events/schematest"
+	"github.com/LESdylan/automate/internal/domain/jobs"
 )
 
 func TestEmittedEventsConform(t *testing.T) {

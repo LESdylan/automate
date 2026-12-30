@@ -4,13 +4,13 @@ import (
 	"context"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain"
-	"github.com/univers42/jobRadar42/internal/domain/applications"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/internal/domain"
+	"github.com/LESdylan/automate/internal/domain/applications"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 type failure string

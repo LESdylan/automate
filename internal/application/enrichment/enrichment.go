@@ -10,11 +10,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/matching"
-	"github.com/univers42/jobRadar42/internal/domain/normalize"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/matching"
+	"github.com/LESdylan/automate/internal/domain/normalize"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 const (

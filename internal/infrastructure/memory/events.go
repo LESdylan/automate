@@ -7,9 +7,9 @@ import (
 	"slices"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain"
-	"github.com/univers42/jobRadar42/internal/domain/events"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain"
+	"github.com/LESdylan/automate/internal/domain/events"
 )
 
 func cloneEvent(e events.Envelope) events.Envelope {

@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
-	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/memstore"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/sourcediscovery"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/memory"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/memstore"
 )
 
 func epoch() time.Time { return time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC) }

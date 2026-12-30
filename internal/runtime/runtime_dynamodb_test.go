@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LESdylan/automate/internal/config"
+	awsclient "github.com/LESdylan/automate/internal/infrastructure/aws/client"
+	"github.com/LESdylan/automate/internal/infrastructure/dynamodb"
 	sdk "github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	"github.com/univers42/jobRadar42/internal/config"
-	awsclient "github.com/univers42/jobRadar42/internal/infrastructure/aws/client"
-	"github.com/univers42/jobRadar42/internal/infrastructure/dynamodb"
 )
 
 func dynamoConfig(t *testing.T) config.Config {

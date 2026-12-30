@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/tests/contracts"
+	"github.com/LESdylan/automate/tests/contracts"
 )
 
 type fixedClock struct{ at time.Time }

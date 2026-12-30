@@ -5,10 +5,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/application/enrichment"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/matching"
-	"github.com/univers42/jobRadar42/internal/infrastructure/ollama"
+	"github.com/LESdylan/automate/internal/application/enrichment"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/matching"
+	"github.com/LESdylan/automate/internal/infrastructure/ollama"
 )
 
 func generateBody(t *testing.T, prompt string, stream bool) string {

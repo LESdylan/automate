@@ -8,9 +8,9 @@ import (
 	"math"
 	"strings"
 
-	"github.com/univers42/jobRadar42/internal/application/enrichment"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/matching"
+	"github.com/LESdylan/automate/internal/application/enrichment"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/matching"
 )
 
 type wireVerdict struct {

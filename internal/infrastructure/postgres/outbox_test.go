@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/univers42/jobRadar42/tests/contracts"
+	"github.com/LESdylan/automate/tests/contracts"
 )
 
 func TestFailClearsOutbox(t *testing.T) {

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/matching"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/matching"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 func allDimensions() []matching.Dimension {

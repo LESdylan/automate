@@ -3,7 +3,7 @@ package metrics
 import (
 	"fmt"
 
-	"github.com/univers42/jobRadar42/internal/domain/scheduling"
+	"github.com/LESdylan/automate/internal/domain/scheduling"
 )
 
 type Families struct {

@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
+	app "github.com/LESdylan/automate/internal/application"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	sdk "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	app "github.com/univers42/jobRadar42/internal/application"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
 
 type API interface {

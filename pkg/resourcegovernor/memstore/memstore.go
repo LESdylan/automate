@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 type Store struct {

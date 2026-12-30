@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/application/control"
-	"github.com/univers42/jobRadar42/internal/domain/events/schematest"
-	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/memstore"
+	"github.com/LESdylan/automate/internal/application/control"
+	"github.com/LESdylan/automate/internal/domain/events/schematest"
+	"github.com/LESdylan/automate/internal/infrastructure/memory"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/memstore"
 )
 
 func TestTransitionEventsConform(t *testing.T) {

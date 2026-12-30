@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/tests/contracts"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/tests/contracts"
 )
 
 func TestUnreliableCounters(t *testing.T) {

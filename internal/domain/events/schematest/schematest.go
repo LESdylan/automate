@@ -15,7 +15,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/univers42/jobRadar42/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/events"
 )
 
 func Check(t testing.TB, envelopes ...events.Envelope) {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	app "github.com/LESdylan/automate/internal/application"
 	sdk "github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	app "github.com/univers42/jobRadar42/internal/application"
 )
 
 type query struct{ pk, prefix, after, before string }

@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/univers42/jobRadar42/internal/infrastructure/telegram"
+	"github.com/LESdylan/automate/internal/infrastructure/telegram"
 )
 
 const replyLimit = 4095

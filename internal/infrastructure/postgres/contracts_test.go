@@ -3,10 +3,10 @@ package postgres
 import (
 	"testing"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/storetest"
-	"github.com/univers42/jobRadar42/tests/contracts"
+	app "github.com/LESdylan/automate/internal/application"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/storetest"
+	"github.com/LESdylan/automate/tests/contracts"
 )
 
 func TestContracts(t *testing.T) {

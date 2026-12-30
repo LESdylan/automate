@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	app "github.com/LESdylan/automate/internal/application"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	driver "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )

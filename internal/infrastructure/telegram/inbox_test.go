@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/infrastructure/telegram"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/infrastructure/telegram"
 )
 
 func updateIDs(updates []app.Update) []int64 {

@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/univers42/jobRadar42/internal/application/enrichment"
+	"github.com/LESdylan/automate/internal/application/enrichment"
 )
 
 const (

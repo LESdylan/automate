@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/events/schematest"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/events/schematest"
 )
 
 var eventTypes = []events.Type{

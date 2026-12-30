@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/config"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/config"
 )
 
 func exampleUser(id, telegram, role string) config.User {

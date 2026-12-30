@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/internal/application/tick"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 const testSecret = "123456:secret-token"

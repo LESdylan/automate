@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/LESdylan/automate/internal/config"
+	awsclient "github.com/LESdylan/automate/internal/infrastructure/aws/client"
+	"github.com/LESdylan/automate/internal/infrastructure/aws/ssm"
+	"github.com/LESdylan/automate/internal/runtime"
 	"github.com/aws/aws-lambda-go/lambda"
-	"github.com/univers42/jobRadar42/internal/config"
-	awsclient "github.com/univers42/jobRadar42/internal/infrastructure/aws/client"
-	"github.com/univers42/jobRadar42/internal/infrastructure/aws/ssm"
-	"github.com/univers42/jobRadar42/internal/runtime"
 )
 
 func main() {

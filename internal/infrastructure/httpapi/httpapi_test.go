@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/application/automation"
+	"github.com/LESdylan/automate/internal/application/automation"
 )
 
 func TestConstantTimeEqual(t *testing.T) {

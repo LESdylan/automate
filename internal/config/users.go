@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/candidates"
 )
 
 const (

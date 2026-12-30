@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/storetest"
 	sdk "github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/storetest"
 )
 
 func TestStorage(t *testing.T) {

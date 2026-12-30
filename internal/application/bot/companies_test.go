@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func TestAddCompany(t *testing.T) {

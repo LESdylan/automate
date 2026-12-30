@@ -9,7 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/config"
+	"github.com/LESdylan/automate/internal/config"
 )
 
 const (

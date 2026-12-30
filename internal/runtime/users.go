@@ -7,9 +7,9 @@ import (
 	"reflect"
 	"slices"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/domain/candidates"
 )
 
 func noticeChat(c config.Config) int64 {

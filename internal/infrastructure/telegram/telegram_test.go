@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
+	app "github.com/LESdylan/automate/internal/application"
 )
 
 const testToken = "1234567:TEST-TOKEN-abcdef"

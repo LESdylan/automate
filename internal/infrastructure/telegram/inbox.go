@@ -6,7 +6,7 @@ import (
 	"slices"
 	"sync"
 
-	app "github.com/univers42/jobRadar42/internal/application"
+	app "github.com/LESdylan/automate/internal/application"
 )
 
 const inboxCapacity = 200

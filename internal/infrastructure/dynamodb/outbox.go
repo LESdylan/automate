@@ -10,9 +10,9 @@ import (
 	"slices"
 	"time"
 
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/candidates"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
 )
 
 func (s *Store) intent(ctx context.Context, k key, digest []byte) (bool, error) {

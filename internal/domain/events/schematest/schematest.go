@@ -129,53 +129,68 @@ func (d document) verify(node any) error {
 		return errors.New("subschema is not an object")
 	}
 	for keyword, arg := range schema {
-		var valid bool
-		switch keyword {
-		case "$schema", "title", "description", "format":
-			_, valid = arg.(string)
-		case "const":
-			valid = true
-		case "enum":
-			_, valid = arg.([]any)
-		case "required":
-			_, valid = stringList(arg)
-		case "type":
-			names, isList := stringList(arg)
-			if name, isString := arg.(string); isString {
-				names, isList = []string{name}, true
-			}
-			valid = isList && !slices.ContainsFunc(names, func(n string) bool {
-				return !slices.Contains([]string{"object", "array", "string", "integer", "number", "boolean", "null"}, n)
-			})
-		case "pattern":
-			s, isString := arg.(string)
-			_, err := regexp.Compile(s)
-			valid = isString && err == nil
-		case "minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems":
-			_, valid = number(arg)
-		case "additionalProperties":
-			_, valid = arg.(bool)
-		case "$ref":
-			_, err := d.resolve(arg)
-			valid = err == nil
-		case "items":
-			if err := d.verify(arg); err != nil {
-				return err
-			}
-			valid = true
-		case "properties", "$defs":
-			children, isObject := arg.(map[string]any)
-			for _, child := range children {
-				if err := d.verify(child); err != nil {
-					return err
-				}
-			}
-			valid = isObject
-		default:
-			return fmt.Errorf("unsupported keyword %q", keyword)
+		if err := d.verifyKeyword(keyword, arg); err != nil {
+			return err
 		}
-		if !valid {
-			return fmt.Errorf("unsupported value for %q", keyword)
+	}
+	return nil
+}
+
+func (d document) verifyKeyword(keyword string, arg any) error {
+	var valid bool
+	switch keyword {
+	case "$schema", "title", "description", "format":
+		_, valid = arg.(string)
+	case "const":
+		valid = true
+	case "enum":
+		_, valid = arg.([]any)
+	case "required":
+		_, valid = stringList(arg)
+	case "type":
+		valid = validTypeSpec(arg)
+	case "pattern":
+		s, isString := arg.(string)
+		_, err := regexp.Compile(s)
+		valid = isString && err == nil
+	case "minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems":
+		_, valid = number(arg)
+	case "additionalProperties":
+		_, valid = arg.(bool)
+	case "$ref":
+		_, err := d.resolve(arg)
+		valid = err == nil
+	case "items":
+		return d.verify(arg)
+	case "properties", "$defs":
+		return d.verifyChildren(arg, keyword)
+	default:
+		return fmt.Errorf("unsupported keyword %q", keyword)
+	}
+	if !valid {
+		return fmt.Errorf("unsupported value for %q", keyword)
+	}
+	return nil
+}
+
+func validTypeSpec(arg any) bool {
+	names, isList := stringList(arg)
+	if name, isString := arg.(string); isString {
+		names, isList = []string{name}, true
+	}
+	return isList && !slices.ContainsFunc(names, func(n string) bool {
+		return !slices.Contains([]string{"object", "array", "string", "integer", "number", "boolean", "null"}, n)
+	})
+}
+
+func (d document) verifyChildren(arg any, keyword string) error {
+	children, isObject := arg.(map[string]any)
+	if !isObject {
+		return fmt.Errorf("unsupported value for %q", keyword)
+	}
+	for _, child := range children {
+		if err := d.verify(child); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -206,90 +221,124 @@ func validate(schema, value []byte) error {
 
 func (d document) check(schema map[string]any, v any, path string) error {
 	for keyword, arg := range schema {
-		ok := true
-		switch keyword {
-		case "$ref":
-			target, err := d.resolve(arg)
-			if err != nil {
-				return err
-			}
-			if err := d.check(target, v, path); err != nil {
-				return err
-			}
-		case "type":
-			names, _ := stringList(arg)
-			if name, single := arg.(string); single {
-				names = []string{name}
-			}
-			ok = slices.ContainsFunc(names, func(n string) bool { return isType(n, v) })
-		case "const":
-			ok = equal(arg, v)
-		case "enum":
-			list, _ := arg.([]any)
-			ok = slices.ContainsFunc(list, func(x any) bool { return equal(x, v) })
-		case "pattern":
-			if s, is := v.(string); is {
-				pattern, _ := arg.(string)
-				ok = regexp.MustCompile(pattern).MatchString(s)
-			}
-		case "minLength", "maxLength":
-			if s, is := v.(string); is {
-				ok = bounded(keyword, float64(utf8.RuneCountInString(s)), arg)
-			}
-		case "minItems", "maxItems":
-			if list, is := v.([]any); is {
-				ok = bounded(keyword, float64(len(list)), arg)
-			}
-		case "minimum", "maximum":
-			if n, is := number(v); is {
-				ok = bounded(keyword, n, arg)
-			}
-		case "items":
-			list, _ := v.([]any)
-			item, _ := arg.(map[string]any)
-			for i, x := range list {
-				if err := d.check(item, x, path+"["+strconv.Itoa(i)+"]"); err != nil {
-					return err
-				}
-			}
-		case "required":
-			if object, is := v.(map[string]any); is {
-				names, _ := stringList(arg)
-				for _, name := range names {
-					if _, present := object[name]; !present {
-						return fmt.Errorf("%s: missing %q", path, name)
-					}
-				}
-			}
-		case "properties":
-			object, _ := v.(map[string]any)
-			children, _ := arg.(map[string]any)
-			for name, child := range children {
-				x, present := object[name]
-				if !present {
-					continue
-				}
-				sub, _ := child.(map[string]any)
-				if err := d.check(sub, x, path+"."+name); err != nil {
-					return err
-				}
-			}
-		case "additionalProperties":
-			if allowed, _ := arg.(bool); !allowed {
-				object, _ := v.(map[string]any)
-				declared, _ := schema["properties"].(map[string]any)
-				for name := range object {
-					if _, known := declared[name]; !known {
-						return fmt.Errorf("%s: unexpected property %q", path, name)
-					}
-				}
-			}
-		}
-		if !ok {
-			return fmt.Errorf("%s: violates %s", path, keyword)
+		if err := d.checkKeyword(schema, keyword, arg, v, path); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (d document) checkKeyword(schema map[string]any, keyword string, arg, v any, path string) error {
+	switch keyword {
+	case "$ref":
+		target, err := d.resolve(arg)
+		if err != nil {
+			return err
+		}
+		return d.check(target, v, path)
+	case "items":
+		return d.checkItems(arg, v, path)
+	case "required":
+		return checkRequired(arg, v, path)
+	case "properties":
+		return d.checkProperties(arg, v, path)
+	case "additionalProperties":
+		return checkAdditionalProperties(schema, arg, v, path)
+	default:
+		if !checkScalarKeyword(keyword, arg, v) {
+			return fmt.Errorf("%s: violates %s", path, keyword)
+		}
+		return nil
+	}
+}
+
+func (d document) checkItems(arg, v any, path string) error {
+	list, _ := v.([]any)
+	item, _ := arg.(map[string]any)
+	for i, x := range list {
+		if err := d.check(item, x, path+"["+strconv.Itoa(i)+"]"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkRequired(arg, v any, path string) error {
+	object, is := v.(map[string]any)
+	if !is {
+		return nil
+	}
+	names, _ := stringList(arg)
+	for _, name := range names {
+		if _, present := object[name]; !present {
+			return fmt.Errorf("%s: missing %q", path, name)
+		}
+	}
+	return nil
+}
+
+func (d document) checkProperties(arg, v any, path string) error {
+	object, _ := v.(map[string]any)
+	children, _ := arg.(map[string]any)
+	for name, child := range children {
+		x, present := object[name]
+		if !present {
+			continue
+		}
+		sub, _ := child.(map[string]any)
+		if err := d.check(sub, x, path+"."+name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkAdditionalProperties(schema map[string]any, arg, v any, path string) error {
+	if allowed, _ := arg.(bool); allowed {
+		return nil
+	}
+	object, _ := v.(map[string]any)
+	declared, _ := schema["properties"].(map[string]any)
+	for name := range object {
+		if _, known := declared[name]; !known {
+			return fmt.Errorf("%s: unexpected property %q", path, name)
+		}
+	}
+	return nil
+}
+
+func checkScalarKeyword(keyword string, arg, v any) bool {
+	switch keyword {
+	case "type":
+		names, _ := stringList(arg)
+		if name, single := arg.(string); single {
+			names = []string{name}
+		}
+		return slices.ContainsFunc(names, func(n string) bool { return isType(n, v) })
+	case "const":
+		return equal(arg, v)
+	case "enum":
+		list, _ := arg.([]any)
+		return slices.ContainsFunc(list, func(x any) bool { return equal(x, v) })
+	case "pattern":
+		if s, is := v.(string); is {
+			pattern, _ := arg.(string)
+			return regexp.MustCompile(pattern).MatchString(s)
+		}
+	case "minLength", "maxLength":
+		if s, is := v.(string); is {
+			return bounded(keyword, float64(utf8.RuneCountInString(s)), arg)
+		}
+	case "minItems", "maxItems":
+		if list, is := v.([]any); is {
+			return bounded(keyword, float64(len(list)), arg)
+		}
+	case "minimum", "maximum":
+		if n, is := number(v); is {
+			return bounded(keyword, n, arg)
+		}
+	}
+	return true
 }
 
 func stringList(v any) ([]string, bool) {

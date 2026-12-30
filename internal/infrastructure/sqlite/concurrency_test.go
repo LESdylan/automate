@@ -99,23 +99,32 @@ func countGrantedReservations(t *testing.T, outcomes []error, observed []int64, 
 	return granted
 }
 
-func verifyReservationOutcomes(t *testing.T, ctx context.Context, gov rg.Store, periods []string, now time.Time, cost, ceiling int64, outcomes []error, observed []int64) {
+type reservationExpectation struct {
+	periods  []string
+	now      time.Time
+	cost     int64
+	ceiling  int64
+	outcomes []error
+	observed []int64
+}
+
+func verifyReservationOutcomes(t *testing.T, ctx context.Context, gov rg.Store, want reservationExpectation) {
 	t.Helper()
-	granted := countGrantedReservations(t, outcomes, observed, ceiling)
-	ledger, err := gov.LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
+	granted := countGrantedReservations(t, want.outcomes, want.observed, want.ceiling)
+	ledger, err := gov.LoadCounters(ctx, want.periods, want.now, want.now.Add(-24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range periods {
+	for _, key := range want.periods {
 		counters := ledger.Periods[key]
-		if counters.Claimed["requests"] != int64(granted)*cost || counters.Claimed["requests"] > ceiling {
+		if counters.Claimed["requests"] != int64(granted)*want.cost || counters.Claimed["requests"] > want.ceiling {
 			t.Fatalf("%s: %+v after %d grants", key, counters, granted)
 		}
 		if counters.Used["requests"] != 0 {
 			t.Fatalf("%s: used %+v", key, counters)
 		}
 	}
-	for i, err := range outcomes {
+	for i, err := range want.outcomes {
 		if err != nil {
 			continue
 		}
@@ -123,7 +132,7 @@ func verifyReservationOutcomes(t *testing.T, ctx context.Context, gov rg.Store, 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.State != rg.Open || r.Reserved["requests"] != cost {
+		if r.State != rg.Open || r.Reserved["requests"] != want.cost {
 			t.Fatalf("%+v", r)
 		}
 	}
@@ -143,5 +152,5 @@ func TestConcurrentReservations(t *testing.T) {
 	}
 	periods := []string{"M#1970-01", "D#1970-01-01"}
 	outcomes, observed := runReservationContenders(ctx, db.Governor(), governor, periods, now, cost)
-	verifyReservationOutcomes(t, ctx, db.Governor(), periods, now, cost, ceiling, outcomes, observed)
+	verifyReservationOutcomes(t, ctx, db.Governor(), reservationExpectation{periods: periods, now: now, cost: cost, ceiling: ceiling, outcomes: outcomes, observed: observed})
 }

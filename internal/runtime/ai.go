@@ -196,7 +196,7 @@ func (s *aiStep) consider(ctx context.Context, run *tick.Run, user candidates.Us
 	if updated.Score == result.Score && slices.Equal(updated.Dimensions, result.Dimensions) {
 		return
 	}
-	s.storeUpdatedMatch(ctx, user, prefs, job, match, result, updated, cfg.Matching.NotifyThreshold, now)
+	s.storeUpdatedMatch(ctx, updatedMatchInput{user: user, prefs: prefs, job: job, match: match, result: result, updated: updated, threshold: cfg.Matching.NotifyThreshold}, now)
 }
 
 func (s *aiStep) analyzeMatch(ctx context.Context, run *tick.Run, request enrichment.Request, result matching.Result, jobID string, now time.Time) (enrichment.Result, bool) {
@@ -228,29 +228,39 @@ func (s *aiStep) analyzeMatch(ctx context.Context, run *tick.Run, request enrich
 	return analyzed, true
 }
 
-func (s *aiStep) storeUpdatedMatch(ctx context.Context, user candidates.User, prefs candidates.UserPreferences, job jobs.Job, match candidates.JobMatch, result, updated matching.Result, threshold int, now time.Time) {
-	stored := match
-	stored.Verdicts = verdictMap(updated)
-	stored.Score = float64(updated.Score)
-	stored.Explanation = strings.Join(updated.Explanation, "\n")
-	stored.MatchedSkills = updated.MatchedSkills
-	stored.MissingSkills = updated.MissingSkills
-	if err := s.matches.PutMatch(ctx, stored, match.Version); err != nil {
+type updatedMatchInput struct {
+	user      candidates.User
+	prefs     candidates.UserPreferences
+	job       jobs.Job
+	match     candidates.JobMatch
+	result    matching.Result
+	updated   matching.Result
+	threshold int
+}
+
+func (s *aiStep) storeUpdatedMatch(ctx context.Context, in updatedMatchInput, now time.Time) {
+	stored := in.match
+	stored.Verdicts = verdictMap(in.updated)
+	stored.Score = float64(in.updated.Score)
+	stored.Explanation = strings.Join(in.updated.Explanation, "\n")
+	stored.MatchedSkills = in.updated.MatchedSkills
+	stored.MissingSkills = in.updated.MissingSkills
+	if err := s.matches.PutMatch(ctx, stored, in.match.Version); err != nil {
 		s.warn(ctx, "ai store match", err)
 		return
 	}
-	notified := discovery.HasIntent(match)
-	quiet := s.silent(ctx, job.JobID)
+	notified := discovery.HasIntent(in.match)
+	quiet := s.silent(ctx, in.job.JobID)
 	switch {
-	case updated.Notify && !result.Notify && match.IntentID == nil && user.Enabled && prefs.AlertsEnabled && !quiet:
-		notified = s.enqueue(ctx, user, job, stored, match.Version+1, now)
-	case !updated.Notify && result.Notify && match.IntentID != nil:
-		if s.withdraw(ctx, *match.IntentID, now) {
+	case in.updated.Notify && !in.result.Notify && in.match.IntentID == nil && in.user.Enabled && in.prefs.AlertsEnabled && !quiet:
+		notified = s.enqueue(ctx, in.user, in.job, stored, in.match.Version+1, now)
+	case !in.updated.Notify && in.result.Notify && in.match.IntentID != nil:
+		if s.withdraw(ctx, *in.match.IntentID, now) {
 			notified = false
 		}
 	}
-	if !quiet && discovery.ResultChanged(match, stored) {
-		s.announce(ctx, job, stored, threshold, notified, now)
+	if !quiet && discovery.ResultChanged(in.match, stored) {
+		s.announce(ctx, in.job, stored, in.threshold, notified, now)
 	}
 }
 

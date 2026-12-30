@@ -159,9 +159,16 @@ func TestGovernorRetention(t *testing.T) {
 	}
 }
 
-func verifyLedgerAgePhase(t *testing.T, ctx context.Context, db *DB, s rg.Store, g *rg.Governor, day time.Time, periods []string, now *time.Time, age time.Duration, wantBuckets bool) {
+type ledgerAgePhase struct {
+	day         time.Time
+	periods     []string
+	age         time.Duration
+	wantBuckets bool
+}
+
+func verifyLedgerAgePhase(t *testing.T, ctx context.Context, db *DB, s rg.Store, g *rg.Governor, now *time.Time, phase ledgerAgePhase) {
 	t.Helper()
-	*now = day.Add(age)
+	*now = phase.day.Add(phase.age)
 	if _, err := s.ListExpired(ctx, *now); err != nil {
 		t.Fatal(err)
 	}
@@ -172,12 +179,12 @@ func verifyLedgerAgePhase(t *testing.T, ctx context.Context, db *DB, s rg.Store,
 		t.Fatal(err)
 	}
 	var buckets sql.NullString
-	if err := db.handle.QueryRowContext(ctx, "SELECT buckets FROM resource_usage_ledger").Scan(&buckets); err != nil || buckets.Valid != wantBuckets {
-		t.Fatalf("age %v: buckets %+v, error %v", age, buckets, err)
+	if err := db.handle.QueryRowContext(ctx, "SELECT buckets FROM resource_usage_ledger").Scan(&buckets); err != nil || buckets.Valid != phase.wantBuckets {
+		t.Fatalf("age %v: buckets %+v, error %v", phase.age, buckets, err)
 	}
-	l, err := s.LoadCounters(ctx, periods, *now, day)
+	l, err := s.LoadCounters(ctx, phase.periods, *now, phase.day)
 	if err != nil || l.Overlap["requests"] != 1 {
-		t.Fatalf("age %v: %+v, %v", age, l, err)
+		t.Fatalf("age %v: %+v, %v", phase.age, l, err)
 	}
 }
 
@@ -204,7 +211,7 @@ func TestGovernorLedgerRetention(t *testing.T) {
 	}{
 		{8*24*time.Hour - time.Second, true}, {8 * 24 * time.Hour, false},
 	} {
-		verifyLedgerAgePhase(t, ctx, db, s, g, day, r.Periods, &now, tc.age, tc.buckets)
+		verifyLedgerAgePhase(t, ctx, db, s, g, &now, ledgerAgePhase{day: day, periods: r.Periods, age: tc.age, wantBuckets: tc.buckets})
 	}
 	now = day.Add(time.Hour)
 	if err := g.ResetClock(ctx, now, "operator", "repair"); err != nil {

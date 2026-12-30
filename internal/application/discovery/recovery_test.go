@@ -542,28 +542,37 @@ func assertClosingKeepsJob(t *testing.T, shared string, closeOwner, closeAlias b
 	if err := runStep(t, f); err != nil {
 		t.Fatal(err)
 	}
-	assertClosedMembersAndJob(t, f, log, a.SourceID, b.SourceID, jobID, closeOwner, closeAlias, want)
+	assertClosedMembersAndJob(t, f, log, closedJobExpectation{ownerID: a.SourceID, aliasID: b.SourceID, jobID: jobID, closeOwner: closeOwner, closeAlias: closeAlias, want: want})
 }
 
-func assertClosedMembersAndJob(t *testing.T, f fixture, log *callLog, ownerID, aliasID, jobID string, closeOwner, closeAlias bool, want jobs.Status) {
+type closedJobExpectation struct {
+	ownerID    string
+	aliasID    string
+	jobID      string
+	closeOwner bool
+	closeAlias bool
+	want       jobs.Status
+}
+
+func assertClosedMembersAndJob(t *testing.T, f fixture, log *callLog, exp closedJobExpectation) {
 	t.Helper()
-	job, err := f.store.GetJob(t.Context(), jobID)
+	job, err := f.store.GetJob(t.Context(), exp.jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if job.Status != want {
-		t.Fatalf("job status %s, want %s", job.Status, want)
+	if job.Status != exp.want {
+		t.Fatalf("job status %s, want %s", job.Status, exp.want)
 	}
-	ownerMember := membership(t, f.store, ownerID, "1")
-	aliasMember := membership(t, f.store, aliasID, "9")
-	if ownerMember.State != stateOf(!closeOwner) || aliasMember.State != stateOf(!closeAlias) {
+	ownerMember := membership(t, f.store, exp.ownerID, "1")
+	aliasMember := membership(t, f.store, exp.aliasID, "9")
+	if ownerMember.State != stateOf(!exp.closeOwner) || aliasMember.State != stateOf(!exp.closeAlias) {
 		t.Fatalf("members: %+v %+v", ownerMember, aliasMember)
 	}
 	if log.total("ListJobMemberships") == 0 {
 		t.Fatal("closing did not read the job's memberships")
 	}
 	wantEvents := 0
-	if want == jobs.Expired {
+	if exp.want == jobs.Expired {
 		wantEvents = 1
 	}
 	if eventCount(t, f.store, events.JobExpired) != wantEvents {

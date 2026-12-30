@@ -205,7 +205,13 @@ func outboxOrder(t *testing.T, s app.OutboxStore, list func(int, string) (app.Pa
 	check(t, err, app.ErrInvalidCursor)
 }
 
-func outboxClaimed(t *testing.T, s app.OutboxStore, name string, row candidates.NotificationOutbox, n candidates.Notification, list func(int, string) (app.Page[candidates.NotificationOutbox], error), id func(candidates.NotificationOutbox) string, get func() candidates.JobMatch) {
+type outboxHelpers struct {
+	list func(int, string) (app.Page[candidates.NotificationOutbox], error)
+	id   func(candidates.NotificationOutbox) string
+	get  func() candidates.JobMatch
+}
+
+func outboxClaimed(t *testing.T, s app.OutboxStore, name string, row candidates.NotificationOutbox, n candidates.Notification, h outboxHelpers) {
 	ctx := t.Context()
 	claimed, err := s.Claim(ctx, row.DueAt, row.ID, 1)
 	check(t, err, nil)
@@ -213,39 +219,39 @@ func outboxClaimed(t *testing.T, s app.OutboxStore, name string, row candidates.
 	equal(t, claimed.Attempts, int64(1))
 	_, err = s.Claim(ctx, row.DueAt, row.ID, 1)
 	check(t, err, app.ErrConflict)
-	order(t, list, id)
+	order(t, h.list, h.id)
 	switch name {
 	case "delivery":
 		check(t, s.Deliver(ctx, claimed.DueAt, claimed.ID, 1, Now()), app.ErrConflict)
 		check(t, s.Deliver(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), nil)
-		m := get()
+		m := h.get()
 		equal(t, m.Notification.Status, "delivered")
 		equal(t, *m.Notification.NotifiedAt, Now())
 		check(t, s.Enqueue(ctx, row, n, 1), nil)
-		order(t, list, id)
+		order(t, h.list, h.id)
 	case "retry":
 		next := Now().Add(time.Second)
 		check(t, s.Retry(ctx, claimed.DueAt, claimed.ID, claimed.Version, next), nil)
-		order(t, list, id)
+		order(t, h.list, h.id)
 		p, err := s.ListDue(ctx, next, 2, "")
 		check(t, err, nil)
 		equal(t, len(p.Items), 1)
 		equal(t, p.Items[0].DueAt, next)
 	case "uncertain":
 		check(t, s.MarkUncertain(ctx, claimed.DueAt, claimed.ID, claimed.Version), nil)
-		equal(t, get().Notification.Status, "uncertain")
-		order(t, list, id)
+		equal(t, h.get().Notification.Status, "uncertain")
+		order(t, h.list, h.id)
 	case "failure":
 		check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, 1, Now()), app.ErrConflict)
 		check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, time.Time{}), app.ErrConflict)
 		check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), nil)
-		m := get()
+		m := h.get()
 		equal(t, m.Notification.Status, "failed")
 		equal(t, *m.Notification.NotifiedAt, Now())
 		equal(t, m.IntentID, new(row.ID))
-		order(t, list, id)
+		order(t, h.list, h.id)
 		check(t, s.Enqueue(ctx, row, n, 1), nil)
-		order(t, list, id)
+		order(t, h.list, h.id)
 		check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), app.ErrNotFound)
 	}
 }
@@ -290,7 +296,7 @@ func RunOutboxStore(t *testing.T, newStore func(*testing.T) app.OutboxStore) {
 				equal(t, get().Version, int64(2))
 				order(t, list, id, "a")
 			default:
-				outboxClaimed(t, s, name, row, n, list, id, get)
+				outboxClaimed(t, s, name, row, n, outboxHelpers{list: list, id: id, get: get})
 			}
 		})
 	}

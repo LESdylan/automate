@@ -127,7 +127,7 @@ func (s *Step) matchUser(ctx context.Context, u *matchContext, job jobs.Job, now
 	}
 	notify := !match.Rejected && match.Score >= float64(u.threshold)
 	if !silent {
-		if err := s.emitMatchSideEffects(ctx, u, job, match, previous, existed, notify, now); err != nil {
+		if err := s.emitMatchSideEffects(ctx, u, job, matchEffect{match: match, previous: previous, existed: existed, notify: notify}, now); err != nil {
 			return false, false, err
 		}
 	}
@@ -157,16 +157,23 @@ func (s *Step) loadOrEvaluateMatch(ctx context.Context, u *matchContext, job job
 	return match, previous, existed, false, nil
 }
 
-func (s *Step) emitMatchSideEffects(ctx context.Context, u *matchContext, job jobs.Job, match, previous candidates.JobMatch, existed, notify bool, now time.Time) error {
-	intended := HasIntent(match)
-	if notify && u.prefs.AlertsEnabled && match.IntentID == nil {
-		if err := s.enqueue(ctx, u, job, match, match.Version, now); err != nil {
+type matchEffect struct {
+	match    candidates.JobMatch
+	previous candidates.JobMatch
+	existed  bool
+	notify   bool
+}
+
+func (s *Step) emitMatchSideEffects(ctx context.Context, u *matchContext, job jobs.Job, eff matchEffect, now time.Time) error {
+	intended := HasIntent(eff.match)
+	if eff.notify && u.prefs.AlertsEnabled && eff.match.IntentID == nil {
+		if err := s.enqueue(ctx, u, job, eff.match, eff.match.Version, now); err != nil {
 			return err
 		}
 		intended = true
 	}
-	if !existed || previous.JobHash == job.ContentHash || ResultChanged(previous, match) {
-		return s.appendMatched(ctx, match, job.SourceID, u.threshold, intended, now)
+	if !eff.existed || eff.previous.JobHash == job.ContentHash || ResultChanged(eff.previous, eff.match) {
+		return s.appendMatched(ctx, eff.match, job.SourceID, u.threshold, intended, now)
 	}
 	return nil
 }

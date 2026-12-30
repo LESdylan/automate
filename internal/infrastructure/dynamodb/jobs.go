@@ -270,20 +270,29 @@ func (s *Store) applyDeltaKeys(ctx context.Context, b *batch, j jobs.Job, d app.
 	return changed, nil
 }
 
-func (s *Store) writeDeltaState(ctx context.Context, b *batch, oldJob, j jobs.Job, oldMember, m sources.Membership, jobChanged, memberChanged bool, seen map[key]bool) error {
-	if jobChanged {
-		if err := s.refreshPointers(ctx, b, oldJob, j, seen); err != nil {
+type deltaState struct {
+	oldJob        jobs.Job
+	job           jobs.Job
+	oldMember     sources.Membership
+	member        sources.Membership
+	jobChanged    bool
+	memberChanged bool
+}
+
+func (s *Store) writeDeltaState(ctx context.Context, b *batch, state deltaState, seen map[key]bool) error {
+	if state.jobChanged {
+		if err := s.refreshPointers(ctx, b, state.oldJob, state.job, seen); err != nil {
 			return err
 		}
-		b.put(jobKey(j.JobID), &j, oldJob.Version)
+		b.put(jobKey(state.job.JobID), &state.job, state.oldJob.Version)
 	} else {
-		b.check(jobKey(j.JobID), oldJob.Version)
+		b.check(jobKey(state.job.JobID), state.oldJob.Version)
 	}
-	if memberChanged {
-		b.put(memberKey(m), &m, m.Version)
-		memberPointer(b, oldMember, m, m.Version)
+	if state.memberChanged {
+		b.put(memberKey(state.member), &state.member, state.member.Version)
+		memberPointer(b, state.oldMember, state.member, state.member.Version)
 	} else {
-		b.check(memberKey(m), m.Version)
+		b.check(memberKey(state.member), state.member.Version)
 	}
 	return s.commit(ctx, b)
 }
@@ -319,5 +328,5 @@ func (s *Store) ApplyDelta(ctx context.Context, d app.JobDelta) error {
 	if j.Version != oldJob.Version || m.Version != oldVersion {
 		return app.ErrConflict
 	}
-	return s.writeDeltaState(ctx, b, oldJob, j, old, m, jobChanged, memberChanged, seen)
+	return s.writeDeltaState(ctx, b, deltaState{oldJob: oldJob, job: j, oldMember: old, member: m, jobChanged: jobChanged, memberChanged: memberChanged}, seen)
 }

@@ -226,15 +226,23 @@ func applyOutboxFinish(ctx context.Context, tx *sql.Tx, v candidates.Notificatio
 	return insertOutbox(ctx, tx, v)
 }
 
-func finishOutboxTx(ctx context.Context, tx *sql.Tx, now func() time.Time, due time.Time, id string, expected int64, status string, at time.Time) error {
-	v, found, err := outboxRow(ctx, tx, due, id)
+type outboxFinish struct {
+	due      time.Time
+	id       string
+	expected int64
+	status   string
+	at       time.Time
+}
+
+func finishOutboxTx(ctx context.Context, tx *sql.Tx, now func() time.Time, fin outboxFinish) error {
+	v, found, err := outboxRow(ctx, tx, fin.due, fin.id)
 	if err != nil {
 		return err
 	}
 	if !found || !now().Before(v.ExpiresAt) {
 		return app.ErrNotFound
 	}
-	if v.Version != expected || v.DispatchState != "in_flight" {
+	if v.Version != fin.expected || v.DispatchState != "in_flight" {
 		return app.ErrConflict
 	}
 	inverted, jobID, ok := splitMatchKey(v.MatchKey)
@@ -245,10 +253,10 @@ func finishOutboxTx(ctx context.Context, tx *sql.Tx, now func() time.Time, due t
 	if err != nil {
 		return err
 	}
-	if m.Notification == nil || m.Notification.ID != id || status != "uncertain" && at.IsZero() {
+	if m.Notification == nil || m.Notification.ID != fin.id || fin.status != "uncertain" && fin.at.IsZero() {
 		return app.ErrConflict
 	}
-	return applyOutboxFinish(ctx, tx, v, m, status, at)
+	return applyOutboxFinish(ctx, tx, v, m, fin.status, fin.at)
 }
 
 func (s store) finish(ctx context.Context, due time.Time, id string, expected int64, status string, at time.Time) error {
@@ -256,6 +264,6 @@ func (s store) finish(ctx context.Context, due time.Time, id string, expected in
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		return finishOutboxTx(ctx, tx, s.db.now, due, id, expected, status, at)
+		return finishOutboxTx(ctx, tx, s.db.now, outboxFinish{due: due, id: id, expected: expected, status: status, at: at})
 	})
 }

@@ -412,14 +412,23 @@ func validateDeltaKeys(ctx context.Context, tx *sql.Tx, jobID string, d app.JobD
 	return changed, nil
 }
 
-func writeDelta(ctx context.Context, tx *sql.Tx, oldJob, job jobs.Job, jobChanged bool, oldMember, member sources.Membership, memberChanged bool, d app.JobDelta) error {
-	if jobChanged {
-		if err := writeJob(ctx, tx, job, oldJob.Version); err != nil {
+type deltaState struct {
+	oldJob        jobs.Job
+	job           jobs.Job
+	jobChanged    bool
+	oldMember     sources.Membership
+	member        sources.Membership
+	memberChanged bool
+}
+
+func writeDelta(ctx context.Context, tx *sql.Tx, state deltaState, d app.JobDelta) error {
+	if state.jobChanged {
+		if err := writeJob(ctx, tx, state.job, state.oldJob.Version); err != nil {
 			return err
 		}
 	}
-	if memberChanged {
-		if err := put(ctx, tx, oldMember.Version, memberSQL.insert, memberSQL.update, memberValues(member), member.SourceID, member.ExternalID); err != nil {
+	if state.memberChanged {
+		if err := put(ctx, tx, state.oldMember.Version, memberSQL.insert, memberSQL.update, memberValues(state.member), state.member.SourceID, state.member.ExternalID); err != nil {
 			return err
 		}
 	}
@@ -467,7 +476,7 @@ func applyDeltaTx(ctx context.Context, tx *sql.Tx, d app.JobDelta) error {
 	if oldMember.Version != m.Version || oldJob.Version != j.Version {
 		return app.ErrConflict
 	}
-	return writeDelta(ctx, tx, oldJob, job, jobChanged, oldMember, member, memberChanged, d)
+	return writeDelta(ctx, tx, deltaState{oldJob: oldJob, job: job, jobChanged: jobChanged, oldMember: oldMember, member: member, memberChanged: memberChanged}, d)
 }
 
 func (s store) ApplyDelta(ctx context.Context, d app.JobDelta) error {

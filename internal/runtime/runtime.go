@@ -259,7 +259,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 			_, _ = r.Run(ctx)
 		}()
 	}
-	steps := buildRuntimeSteps(r, c, s, ctl, g, usage, messenger, logger, disc, ai, srcDisc, budget)
+	steps := buildRuntimeSteps(r, c, s, runtimeStepsDeps{ctl: ctl, g: g, usage: usage, messenger: messenger, logger: logger, disc: disc, ai: ai, srcDisc: srcDisc, budget: budget})
 	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: r.measure},
 		tick.Deps{Governor: g, State: s.state, Reservations: s.ledger, Control: ctl}, steps...).Execute
 	ok = true
@@ -326,23 +326,35 @@ func maybeBuildSourceDiscovery(c config.Config, s storage, g *rg.Governor, provi
 	return buildSourceDiscovery(c, s, g, providers)
 }
 
-func buildRuntimeSteps(r *Runtime, c config.Config, s storage, ctl *control.Control, g *rg.Governor, usage app.UsageProvider, messenger app.Messenger, logger *slog.Logger, disc tick.Step, ai *aiStep, srcDisc *sourcediscovery.Service, budget time.Duration) []tick.Step {
-	steps := []tick.Step{controlStep{ctl: ctl, clock: clock{}, log: logger}}
-	if usage != nil {
-		steps = append(steps, usageStep{provider: usage, governor: g, log: logger})
+type runtimeStepsDeps struct {
+	ctl       *control.Control
+	g         *rg.Governor
+	usage     app.UsageProvider
+	messenger app.Messenger
+	logger    *slog.Logger
+	disc      tick.Step
+	ai        *aiStep
+	srcDisc   *sourcediscovery.Service
+	budget    time.Duration
+}
+
+func buildRuntimeSteps(r *Runtime, c config.Config, s storage, deps runtimeStepsDeps) []tick.Step {
+	steps := []tick.Step{controlStep{ctl: deps.ctl, clock: clock{}, log: deps.logger}}
+	if deps.usage != nil {
+		steps = append(steps, usageStep{provider: deps.usage, governor: deps.g, log: deps.logger})
 	}
-	if messenger != nil {
-		steps = append(steps, buildBot(c, s, g, ctl, messenger, logger, srcDisc))
+	if deps.messenger != nil {
+		steps = append(steps, buildBot(c, s, deps.g, deps.ctl, deps.messenger, deps.logger, deps.srcDisc))
 	}
-	steps = append(steps, disc)
-	if ai != nil {
-		steps = append(steps, ai)
+	steps = append(steps, deps.disc)
+	if deps.ai != nil {
+		steps = append(steps, deps.ai)
 	}
 	if c.SourceDiscovery.Enabled {
-		steps = append(steps, srcDisc)
+		steps = append(steps, deps.srcDisc)
 	}
-	if messenger != nil {
-		r.notify = buildNotify(c, s, messenger, logger, budget)
+	if deps.messenger != nil {
+		r.notify = buildNotify(c, s, deps.messenger, deps.logger, deps.budget)
 		steps = append(steps, r.notify)
 	}
 	steps = append(steps, heartbeat{s.state})

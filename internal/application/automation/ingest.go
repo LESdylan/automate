@@ -88,50 +88,58 @@ func (s *Service) ingestOne(ctx context.Context, users []matchContext, source so
 		item.Reason = new(string(outcome.Kind))
 		return item, false, nil
 	}
-	return s.applyIngestedJob(ctx, users, source, job, member, outcome, key, now, item)
+	return s.applyIngestedJob(ctx, users, ingestedJobInput{source: source, job: job, member: member, outcome: outcome, item: item}, key, now)
 }
 
-func (s *Service) applyIngestedJob(ctx context.Context, users []matchContext, source sources.Source, job jobs.Job, member sources.Membership, outcome dedup.Outcome, key string, now time.Time, item IngestResultItem) (IngestResultItem, bool, error) {
-	created := outcome.Kind == dedup.New
+type ingestedJobInput struct {
+	source  sources.Source
+	job     jobs.Job
+	member  sources.Membership
+	outcome dedup.Outcome
+	item    IngestResultItem
+}
+
+func (s *Service) applyIngestedJob(ctx context.Context, users []matchContext, in ingestedJobInput, key string, now time.Time) (IngestResultItem, bool, error) {
+	created := in.outcome.Kind == dedup.New
 	var previous *jobs.Job
 	if !created {
-		old, err := s.deps.Jobs.GetJob(ctx, outcome.Of)
+		old, err := s.deps.Jobs.GetJob(ctx, in.outcome.Of)
 		if err != nil {
-			return item, false, fmt.Errorf("reload job: %w", err)
+			return in.item, false, fmt.Errorf("reload job: %w", err)
 		}
-		job.JobID = old.JobID
-		job.Version = old.Version
-		job.FirstObservedAt = old.FirstObservedAt
-		job.RepostOf, job.PossibleDuplicateOf = old.RepostOf, old.PossibleDuplicateOf
+		in.job.JobID = old.JobID
+		in.job.Version = old.Version
+		in.job.FirstObservedAt = old.FirstObservedAt
+		in.job.RepostOf, in.job.PossibleDuplicateOf = old.RepostOf, old.PossibleDuplicateOf
 		previous = &old
 	}
-	job.LastObservedAt, job.LastUpdatedAt = now, now
-	add, remove := dedupKeys(job), []jobs.DedupKey(nil)
+	in.job.LastObservedAt, in.job.LastUpdatedAt = now, now
+	add, remove := dedupKeys(in.job), []jobs.DedupKey(nil)
 	if !created {
-		old, err := s.deps.Jobs.GetJob(ctx, job.JobID)
+		old, err := s.deps.Jobs.GetJob(ctx, in.job.JobID)
 		if err != nil {
-			return item, false, fmt.Errorf("reload job keys: %w", err)
+			return in.item, false, fmt.Errorf("reload job keys: %w", err)
 		}
-		add, remove = diffKeys(dedupKeys(old), dedupKeys(job))
+		add, remove = diffKeys(dedupKeys(old), dedupKeys(in.job))
 	}
-	member.SourceID, member.ExternalID, member.JobID = source.SourceID, job.ExternalID, job.JobID
-	member.ContentHash, member.State, member.PendingMatch = job.ContentHash, "active", true
-	delta := app.JobDelta{Member: member, Job: job, Add: add, Remove: remove}
+	in.member.SourceID, in.member.ExternalID, in.member.JobID = in.source.SourceID, in.job.ExternalID, in.job.JobID
+	in.member.ContentHash, in.member.State, in.member.PendingMatch = in.job.ContentHash, "active", true
+	delta := app.JobDelta{Member: in.member, Job: in.job, Add: add, Remove: remove}
 	if err := s.deps.Jobs.ApplyDelta(ctx, delta); err != nil {
-		return item, false, fmt.Errorf("apply job delta: %w", err)
+		return in.item, false, fmt.Errorf("apply job delta: %w", err)
 	}
-	if err := s.storeMatches(ctx, users, job, now); err != nil {
-		return item, false, err
+	if err := s.storeMatches(ctx, users, in.job, now); err != nil {
+		return in.item, false, err
 	}
 	kind, status := events.JobDiscovered, "created"
 	if !created {
 		kind, status = events.JobUpdated, "updated"
 	}
-	if err := s.appendJobEvent(ctx, kind, job, previous, key, now); err != nil {
-		return item, false, err
+	if err := s.appendJobEvent(ctx, kind, in.job, previous, key, now); err != nil {
+		return in.item, false, err
 	}
-	item.JobID, item.Status = new(job.JobID), status
-	return item, true, nil
+	in.item.JobID, in.item.Status = new(in.job.JobID), status
+	return in.item, true, nil
 }
 
 func toPosting(p IngestPosting) (jobs.Posting, error) {

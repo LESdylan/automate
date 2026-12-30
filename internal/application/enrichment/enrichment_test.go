@@ -155,19 +155,21 @@ func TestBudgetRejectsIneligible(t *testing.T) {
 	}
 }
 
+type applyCase struct {
+	name        string
+	confidence  float64
+	verdicts    []Verdict
+	base        map[matching.Dimension]candidates.Result
+	rejected    bool
+	wantScore   int
+	wantNotify  bool
+	wantVerdict map[matching.Dimension]candidates.Result
+	unchanged   bool
+}
+
 func TestApply(t *testing.T) {
 	confirmed := map[matching.Dimension]candidates.Result{matching.Skills: candidates.Compatible}
-	for _, tc := range []struct {
-		name        string
-		confidence  float64
-		verdicts    []Verdict
-		base        map[matching.Dimension]candidates.Result
-		rejected    bool
-		wantScore   int
-		wantNotify  bool
-		wantVerdict map[matching.Dimension]candidates.Result
-		unchanged   bool
-	}{
+	for _, tc := range []applyCase{
 		{
 			name:        "fills unknown",
 			confidence:  0.9,
@@ -248,34 +250,39 @@ func TestApply(t *testing.T) {
 				}
 				return
 			}
-			if got.Score != tc.wantScore {
-				t.Errorf("score = %d, want %d", got.Score, tc.wantScore)
-			}
-			if got.Notify != tc.wantNotify {
-				t.Errorf("notify = %t, want %t", got.Notify, tc.wantNotify)
-			}
-			if got.Rejected != before.Rejected || !reflect.DeepEqual(got.RejectedBy, before.RejectedBy) {
-				t.Errorf("rejection changed: %t %v", got.Rejected, got.RejectedBy)
-			}
-			for d, want := range tc.wantVerdict {
-				dr := dimensionOf(t, got, d)
-				if dr.Verdict != want {
-					t.Errorf("%s verdict = %s, want %s", d, dr.Verdict, want)
-				}
-				if !strings.Contains(dr.Reason, "ai") || !strings.Contains(dr.Reason, "local-test") {
-					t.Errorf("%s reason %q is not marked AI-derived", d, dr.Reason)
-				}
-			}
-			for d, want := range tc.base {
-				if dr := dimensionOf(t, got, d); dr.Verdict != want {
-					t.Errorf("confirmed %s changed to %s", d, dr.Verdict)
-				}
-			}
-			line := explanationLine(t, got, tc.verdicts[0].Dimension)
-			if !strings.Contains(line, "ai") || !strings.Contains(line, "local-test") {
-				t.Errorf("explanation line %q is not marked AI-derived", line)
-			}
+			assertApplyOutcome(t, before, got, tc)
 		})
+	}
+}
+
+func assertApplyOutcome(t *testing.T, before, got matching.Result, tc applyCase) {
+	t.Helper()
+	if got.Score != tc.wantScore {
+		t.Errorf("score = %d, want %d", got.Score, tc.wantScore)
+	}
+	if got.Notify != tc.wantNotify {
+		t.Errorf("notify = %t, want %t", got.Notify, tc.wantNotify)
+	}
+	if got.Rejected != before.Rejected || !reflect.DeepEqual(got.RejectedBy, before.RejectedBy) {
+		t.Errorf("rejection changed: %t %v", got.Rejected, got.RejectedBy)
+	}
+	for d, want := range tc.wantVerdict {
+		dr := dimensionOf(t, got, d)
+		if dr.Verdict != want {
+			t.Errorf("%s verdict = %s, want %s", d, dr.Verdict, want)
+		}
+		if !strings.Contains(dr.Reason, "ai") || !strings.Contains(dr.Reason, "local-test") {
+			t.Errorf("%s reason %q is not marked AI-derived", d, dr.Reason)
+		}
+	}
+	for d, want := range tc.base {
+		if dr := dimensionOf(t, got, d); dr.Verdict != want {
+			t.Errorf("confirmed %s changed to %s", d, dr.Verdict)
+		}
+	}
+	line := explanationLine(t, got, tc.verdicts[0].Dimension)
+	if !strings.Contains(line, "ai") || !strings.Contains(line, "local-test") {
+		t.Errorf("explanation line %q is not marked AI-derived", line)
 	}
 }
 

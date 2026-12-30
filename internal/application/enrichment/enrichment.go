@@ -194,21 +194,8 @@ func Apply(cfg Config, match matching.Result, result Result) matching.Result {
 	out.Dimensions = slices.Clone(match.Dimensions)
 	changed := false
 	for _, v := range result.Verdicts {
-		if v.Verdict != candidates.Compatible && v.Verdict != candidates.Incompatible {
-			continue
-		}
-		for i := range out.Dimensions {
-			d := &out.Dimensions[i]
-			if d.Dimension != v.Dimension || d.Verdict != candidates.Unknown {
-				continue
-			}
-			d.Verdict, d.Score = v.Verdict, 1
-			if v.Verdict == candidates.Incompatible {
-				d.Score = 0
-			}
-			d.Reason = aiReason(result, v.Reason)
+		if applyVerdict(out.Dimensions, v, result) {
 			changed = true
-			break
 		}
 	}
 	if !changed {
@@ -218,6 +205,25 @@ func Apply(cfg Config, match matching.Result, result Result) matching.Result {
 	out.Notify = !out.Rejected && out.Score >= cfg.Matching.NotifyThreshold
 	out.Explanation = explain(cfg, out, result.Requirements)
 	return out
+}
+
+func applyVerdict(dimensions []matching.DimensionResult, v Verdict, result Result) bool {
+	if v.Verdict != candidates.Compatible && v.Verdict != candidates.Incompatible {
+		return false
+	}
+	for i := range dimensions {
+		d := &dimensions[i]
+		if d.Dimension != v.Dimension || d.Verdict != candidates.Unknown {
+			continue
+		}
+		d.Verdict, d.Score = v.Verdict, 1
+		if v.Verdict == candidates.Incompatible {
+			d.Score = 0
+		}
+		d.Reason = aiReason(result, v.Reason)
+		return true
+	}
+	return false
 }
 
 func aiReason(result Result, reason string) string {

@@ -39,7 +39,7 @@ Resource safety outranks availability in every row: when the governor cannot pro
 
 | Assumption | Status |
 |---|---|
-| Whether calling `GetFreeTierUsage` is free and how fresh its data is (assumed up to 24 h late) | Unverified assumption (facts.md item 4); the 36 h and 72 h caps are the design response to that uncertainty |
+| How fresh `GetFreeTierUsage` data is (assumed up to 24 h late); calls are free of charge ([AWS announcement, 2023-11-26](https://aws.amazon.com/about-aws/whats-new/2023/11/aws-free-tier-usage-getfreetierusage-api)) | Unverified assumption (facts.md item 4); the 36 h and 72 h caps are the design response to that uncertainty |
 | The concurrency limit of a brand-new AWS account (reported as 10 by third-party sources) | Unverified assumption (facts.md item 11); the database lease is the fallback when reserved concurrency 1 is refused |
 | Real rate limits, ETag and Last-Modified support of Greenhouse, Lever and Ashby | Unverified assumption (facts.md item 7); the request-storm row relies on the self-imposed 2 requests/s per host, not on a provider guarantee |
 | Average job-board response size (assumed 150 KB) and fetch latency (assumed 400 ms) | Unverified assumption (facts.md item 10); the 72-request ceiling is derived from the rate limit and the deadline, not from latency |

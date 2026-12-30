@@ -45,20 +45,25 @@ func TestCommands(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newBotFixture(t)
 			got := f.command(t, tc.text)
-			for _, want := range tc.want {
-				if !strings.Contains(got, want) {
-					t.Errorf("reply %q is missing %q", got, want)
-				}
-			}
-			for _, absent := range tc.absent {
-				if strings.Contains(got, absent) {
-					t.Errorf("reply %q must not contain %q", got, absent)
-				}
-			}
+			assertReplyMatches(t, got, tc.want, tc.absent)
 			if len(f.messenger.acknowledgements()) != 0 {
 				t.Errorf("a command acknowledged a callback: %+v", f.messenger.acknowledgements())
 			}
 		})
+	}
+}
+
+func assertReplyMatches(t *testing.T, got string, want, absent []string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("reply %q is missing %q", got, w)
+		}
+	}
+	for _, a := range absent {
+		if strings.Contains(got, a) {
+			t.Errorf("reply %q must not contain %q", got, a)
+		}
 	}
 }
 
@@ -77,25 +82,30 @@ func TestPauseAndResumeReachControl(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newBotFixture(t)
 			f.command(t, tc.text)
-			if len(f.control.pauses) != tc.wantPauses || len(f.control.resumes) != tc.wantResumes {
-				t.Fatalf("pauses = %+v, resumes = %v", f.control.pauses, f.control.resumes)
-			}
-			if tc.wantPauses == 1 {
-				call := f.control.pauses[0]
-				if call.actor != "1001" {
-					t.Errorf("actor = %q, want the Telegram user ID", call.actor)
-				}
-				if tc.wantReason != "" && call.reason != tc.wantReason {
-					t.Errorf("reason = %q, want %q", call.reason, tc.wantReason)
-				}
-				if tc.wantReason == "" && strings.TrimSpace(call.reason) == "" {
-					t.Error("a pause without a reason must still record one")
-				}
-			}
-			if tc.wantResumes == 1 && f.control.resumes[0] != "1001" {
-				t.Errorf("actor = %q", f.control.resumes[0])
-			}
+			assertControlCalls(t, f, tc.wantPauses, tc.wantResumes, tc.wantReason)
 		})
+	}
+}
+
+func assertControlCalls(t *testing.T, f botFixture, wantPauses, wantResumes int, wantReason string) {
+	t.Helper()
+	if len(f.control.pauses) != wantPauses || len(f.control.resumes) != wantResumes {
+		t.Fatalf("pauses = %+v, resumes = %v", f.control.pauses, f.control.resumes)
+	}
+	if wantPauses == 1 {
+		call := f.control.pauses[0]
+		if call.actor != "1001" {
+			t.Errorf("actor = %q, want the Telegram user ID", call.actor)
+		}
+		if wantReason != "" && call.reason != wantReason {
+			t.Errorf("reason = %q, want %q", call.reason, wantReason)
+		}
+		if wantReason == "" && strings.TrimSpace(call.reason) == "" {
+			t.Error("a pause without a reason must still record one")
+		}
+	}
+	if wantResumes == 1 && f.control.resumes[0] != "1001" {
+		t.Errorf("actor = %q", f.control.resumes[0])
 	}
 }
 

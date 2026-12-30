@@ -5,13 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	app "github.com/LESdylan/automate/internal/application"
 	"github.com/LESdylan/automate/internal/domain/applications"
 	"github.com/LESdylan/automate/internal/domain/candidates"
 )
 
-const maxCallbackBytes = 64
+const (
+	maxCallbackBytes = 64
+	alreadyRecorded  = "Already recorded."
+)
 
 func (s *Step) callback(ctx context.Context, user string, update app.Update) error {
 	action, jobID, ok := parseCallback(update.Callback)
@@ -54,35 +58,14 @@ func (s *Step) acknowledge(ctx context.Context, callbackID, text string) error {
 }
 
 func (s *Step) transition(ctx context.Context, userID, jobID, action string, update app.Update) (string, error) {
-	to := applications.Saved
-	switch action {
-	case "ignore":
-		to = applications.Ignored
-	case "applied":
-		to = applications.Applied
-	}
+	to := targetState(action)
 	now, actor := s.deps.Clock.Now(), actorOf(update)
-	current, err := s.deps.Applications.GetApplication(ctx, userID, jobID)
-	existed := err == nil
-	if err != nil && !errors.Is(err, app.ErrNotFound) {
-		return "", fmt.Errorf("load application %s: %w", jobID, err)
+	current, existed, err := s.ensureApplication(ctx, userID, jobID, now, actor, update)
+	if err != nil {
+		return "", err
 	}
-	if !existed {
-		var initial applications.Application
-		initial, err = applications.NewApplication(userID, jobID, now, actor, actionID(update, "discovered"))
-		if err != nil {
-			return "", fmt.Errorf("new application %s: %w", jobID, err)
-		}
-		if err := s.deps.Applications.PutApplication(ctx, initial, 0); err != nil {
-			if errors.Is(err, app.ErrConflict) {
-				return "Already recorded.", nil
-			}
-			return "", fmt.Errorf("create application %s: %w", jobID, err)
-		}
-		current, err = s.deps.Applications.GetApplication(ctx, userID, jobID)
-		if err != nil {
-			return "", fmt.Errorf("reload application %s: %w", jobID, err)
-		}
+	if current.JobID == "" {
+		return alreadyRecorded, nil
 	}
 	updated, err := applications.TransitionBy(current, to, now, actor, actionID(update, action))
 	if err != nil {
@@ -90,7 +73,7 @@ func (s *Step) transition(ctx context.Context, userID, jobID, action string, upd
 	}
 	if err := s.deps.Applications.PutApplication(ctx, updated, current.Version); err != nil {
 		if errors.Is(err, app.ErrConflict) {
-			return "Already recorded.", nil
+			return alreadyRecorded, nil
 		}
 		return "", fmt.Errorf("store application %s: %w", jobID, err)
 	}
@@ -98,6 +81,42 @@ func (s *Step) transition(ctx context.Context, userID, jobID, action string, upd
 		return "Already " + string(to) + ".", nil
 	}
 	return "Marked " + string(to) + ".", nil
+}
+
+func targetState(action string) applications.State {
+	switch action {
+	case "ignore":
+		return applications.Ignored
+	case "applied":
+		return applications.Applied
+	default:
+		return applications.Saved
+	}
+}
+
+func (s *Step) ensureApplication(ctx context.Context, userID, jobID string, now time.Time, actor string, update app.Update) (applications.Application, bool, error) {
+	current, err := s.deps.Applications.GetApplication(ctx, userID, jobID)
+	if err == nil {
+		return current, true, nil
+	}
+	if !errors.Is(err, app.ErrNotFound) {
+		return applications.Application{}, false, fmt.Errorf("load application %s: %w", jobID, err)
+	}
+	initial, err := applications.NewApplication(userID, jobID, now, actor, actionID(update, "discovered"))
+	if err != nil {
+		return applications.Application{}, false, fmt.Errorf("new application %s: %w", jobID, err)
+	}
+	if err := s.deps.Applications.PutApplication(ctx, initial, 0); err != nil {
+		if errors.Is(err, app.ErrConflict) {
+			return applications.Application{}, false, nil
+		}
+		return applications.Application{}, false, fmt.Errorf("create application %s: %w", jobID, err)
+	}
+	current, err = s.deps.Applications.GetApplication(ctx, userID, jobID)
+	if err != nil {
+		return applications.Application{}, false, fmt.Errorf("reload application %s: %w", jobID, err)
+	}
+	return current, false, nil
 }
 
 func (s *Step) feedback(ctx context.Context, userID, jobID, action string, update app.Update) (string, error) {
@@ -115,7 +134,7 @@ func (s *Step) feedback(ctx context.Context, userID, jobID, action string, updat
 	}
 	if err := s.deps.Applications.PutFeedback(ctx, entry, current.Version); err != nil {
 		if errors.Is(err, app.ErrConflict) {
-			return "Already recorded.", nil
+			return alreadyRecorded, nil
 		}
 		return "", fmt.Errorf("store feedback %s: %w", jobID, err)
 	}

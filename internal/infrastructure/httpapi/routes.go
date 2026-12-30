@@ -12,6 +12,8 @@ import (
 	"github.com/LESdylan/automate/internal/application/automation"
 )
 
+const missingIdempotencyKeyMessage = "the Idempotency-Key header is required"
+
 type operation struct {
 	id      string
 	method  string
@@ -218,7 +220,7 @@ func (a *API) listEvents(w http.ResponseWriter, r *http.Request) {
 func (a *API) acknowledgeEvents(w http.ResponseWriter, r *http.Request) {
 	key, ok := idempotencyKey(r)
 	if !ok {
-		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, "the Idempotency-Key header is required", nil)
+		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, missingIdempotencyKeyMessage, nil)
 		return
 	}
 	var req automation.AckRequest
@@ -261,7 +263,7 @@ func (a *API) listApplications(w http.ResponseWriter, r *http.Request) {
 func (a *API) recordApplicationStatus(w http.ResponseWriter, r *http.Request) {
 	key, ok := idempotencyKey(r)
 	if !ok {
-		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, "the Idempotency-Key header is required", nil)
+		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, missingIdempotencyKeyMessage, nil)
 		return
 	}
 	var req automation.ApplicationStatusRequest
@@ -275,7 +277,7 @@ func (a *API) recordApplicationStatus(w http.ResponseWriter, r *http.Request) {
 func (a *API) ingestJobs(w http.ResponseWriter, r *http.Request) {
 	key, ok := idempotencyKey(r)
 	if !ok {
-		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, "the Idempotency-Key header is required", nil)
+		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, missingIdempotencyKeyMessage, nil)
 		return
 	}
 	var req automation.IngestRequest
@@ -289,7 +291,7 @@ func (a *API) ingestJobs(w http.ResponseWriter, r *http.Request) {
 func (a *API) proposeSourceCandidates(w http.ResponseWriter, r *http.Request) {
 	key, ok := idempotencyKey(r)
 	if !ok {
-		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, "the Idempotency-Key header is required", nil)
+		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, missingIdempotencyKeyMessage, nil)
 		return
 	}
 	var req automation.SourceCandidatesRequest
@@ -308,7 +310,7 @@ func (a *API) getStatus(w http.ResponseWriter, r *http.Request) {
 func (a *API) submitEnrichment(w http.ResponseWriter, r *http.Request) {
 	key, ok := idempotencyKey(r)
 	if !ok {
-		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, "the Idempotency-Key header is required", nil)
+		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, missingIdempotencyKeyMessage, nil)
 		return
 	}
 	var req automation.EnrichmentRequest
@@ -322,7 +324,7 @@ func (a *API) submitEnrichment(w http.ResponseWriter, r *http.Request) {
 func (a *API) requestRun(w http.ResponseWriter, r *http.Request) {
 	key, ok := idempotencyKey(r)
 	if !ok {
-		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, "the Idempotency-Key header is required", nil)
+		writeError(w, http.StatusBadRequest, automation.CodeInvalidRequest, missingIdempotencyKeyMessage, nil)
 		return
 	}
 	var req automation.RunRequest

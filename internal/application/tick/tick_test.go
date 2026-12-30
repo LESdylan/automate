@@ -180,6 +180,24 @@ func assertExecuteAccounting(t *testing.T, f fixture, worker *tick.Tick, tc exec
 	}
 }
 
+func TestDeadlineDuringMeasureSettlesAtWorstCase(t *testing.T) {
+	f := setup(t)
+	f.cfg.Deadline = 20 * time.Millisecond
+	f.cfg.Measure = func(time.Duration, tick.Counters) rg.ResourceCost {
+		time.Sleep(40 * time.Millisecond)
+		return rg.ResourceCost{"requests": 2}
+	}
+	worker := tick.New(f.cfg, f.deps, step{"work", false, func(context.Context, *tick.Run) error { return nil }})
+	report, err := worker.Execute(t.Context(), "slot", f.now)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%+v %v", report, err)
+	}
+	res, err := f.deps.Reservations.Get(t.Context(), "slot")
+	if err != nil || res.State != rg.Committed || res.Actual["requests"] != f.cfg.WorstCase["requests"] {
+		t.Fatalf("committed %v want worst case %v: %v", res.Actual, f.cfg.WorstCase, err)
+	}
+}
+
 func TestConcurrentExecute(t *testing.T) {
 	for _, id := range []string{"same", "different"} {
 		t.Run(id, func(t *testing.T) {

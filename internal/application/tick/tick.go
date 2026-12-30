@@ -186,10 +186,7 @@ func (t *Tick) executeOrdinary(work, ordinary context.Context, id string, report
 	if errors.Is(stepErr, rg.ErrPaused) {
 		report.Mode = rg.Paused
 	}
-	actual := t.actualCost(work, start, counts, stepErr)
-	if cause := context.Cause(work); cause != nil && !errors.Is(stepErr, cause) {
-		stepErr = errors.Join(stepErr, cause)
-	}
+	actual, stepErr := t.settle(work, start, counts, stepErr)
 	commitErr := t.commit(work, id, actual)
 	if stepErr != nil || commitErr != nil {
 		return report, errors.Join(stepErr, commitErr)
@@ -198,11 +195,18 @@ func (t *Tick) executeOrdinary(work, ordinary context.Context, id string, report
 	return report, nil
 }
 
-func (t *Tick) actualCost(work context.Context, start time.Time, counts Counters, stepErr error) rg.ResourceCost {
-	if !errors.Is(stepErr, context.DeadlineExceeded) && work.Err() == nil && context.Cause(work) == nil {
-		return t.cfg.Measure(time.Since(start), counts)
+func (t *Tick) settle(work context.Context, start time.Time, counts Counters, stepErr error) (rg.ResourceCost, error) {
+	actual := t.cfg.WorstCase
+	if !errors.Is(stepErr, context.DeadlineExceeded) && work.Err() == nil {
+		actual = t.cfg.Measure(time.Since(start), counts)
 	}
-	return t.cfg.WorstCase
+	if cause := context.Cause(work); cause != nil {
+		actual = t.cfg.WorstCase
+		if !errors.Is(stepErr, cause) {
+			stepErr = errors.Join(stepErr, cause)
+		}
+	}
+	return actual, stepErr
 }
 
 func (r *Report) refusal(err error) error {

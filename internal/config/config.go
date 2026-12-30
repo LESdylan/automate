@@ -292,6 +292,7 @@ func (c Config) Validate() error {
 		c.validateAI,
 		c.validateProviders,
 		c.validateFeeds,
+		c.validateTelegramAPI,
 		c.validateDiscovery,
 		c.validateSourceDiscovery,
 		c.validateTelegram,
@@ -376,10 +377,11 @@ func (c Config) validateProviders() error {
 	return nil
 }
 
+func (c Config) validateTelegramAPI() error {
+	return validateAPIBaseURL(c.Telegram.APIBaseURL, c.Providers.AllowPrivateNetworks)
+}
+
 func (c Config) validateTelegram() error {
-	if err := validateAPIBaseURL(c.Telegram.APIBaseURL, c.Providers.AllowPrivateNetworks); err != nil {
-		return err
-	}
 	if ok, _ := regexp.MatchString(envVarNamePattern, c.Telegram.TokenEnv); !ok {
 		return errors.New("invalid token environment variable name")
 	}
@@ -789,7 +791,7 @@ func overrideKey(key string) bool {
 	return true
 }
 
-type rawTickStrings struct {
+type rawTickStrings = struct {
 	Interval string `json:"interval"`
 	Deadline string `json:"deadline"`
 	LeaseTTL string `json:"lease_ttl"`

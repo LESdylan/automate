@@ -29,11 +29,11 @@ const helpText = `JobRadar42 commands
 /applied - applied jobs
 /preferences - current preferences, read-only
 /companies - tracked companies
-/addcompany <provider> <token> [name] - track a board (admin)
-/removecompany <provider> <token> - stop tracking a board (admin)
-/suggest <url or provider:token> - submit a source candidate
-/approve <source id> - activate a validated candidate (admin)
-/reject <source id> [reason] - reject a candidate (admin)
+/addcompany &lt;provider&gt; &lt;token&gt; [name] - track a board (admin)
+/removecompany &lt;provider&gt; &lt;token&gt; - stop tracking a board (admin)
+/suggest &lt;url or provider:token&gt; - submit a source candidate
+/approve &lt;source id&gt; - activate a validated candidate (admin)
+/reject &lt;source id&gt; [reason] - reject a candidate (admin)
 /sources - per-source state, last success, next attempt, failures
 /stats - job, match, notification and application counts
 /health - last tick, mode and open breakers (admin)
@@ -42,11 +42,11 @@ const helpText = `JobRadar42 commands
 /resume - resume collection (admin)`
 
 const (
-	addUsage     = "Usage: /addcompany <provider> <token> [name]"
-	removeUsage  = "Usage: /removecompany <provider> <token>"
-	suggestUsage = "Usage: /suggest <url or provider:token>"
-	approveUsage = "Usage: /approve <source id>"
-	rejectUsage  = "Usage: /reject <source id> [reason]"
+	addUsage     = "Usage: /addcompany &lt;provider&gt; &lt;token&gt; [name]"
+	removeUsage  = "Usage: /removecompany &lt;provider&gt; &lt;token&gt;"
+	suggestUsage = "Usage: /suggest &lt;url or provider:token&gt;"
+	approveUsage = "Usage: /approve &lt;source id&gt;"
+	rejectUsage  = "Usage: /reject &lt;source id&gt; [reason]"
 	rejected     = "Rejected: "
 	noDiscovery  = "Source discovery is not configured."
 	ruleText     = ". Providers: greenhouse, lever, ashby. Token: 1-64 characters from A-Z, a-z, 0-9, _ or -."

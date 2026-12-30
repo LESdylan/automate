@@ -15,6 +15,7 @@ import (
 	"github.com/LESdylan/automate/internal/application/tick"
 	"github.com/LESdylan/automate/internal/domain/candidates"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/telegram"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
@@ -183,7 +184,12 @@ func (s *Step) handle(ctx context.Context, run *tick.Run, users []candidates.Use
 }
 
 func (s *Step) reply(ctx context.Context, run *tick.Run, chatID int64, text string) error {
-	if err := s.deps.Messenger.Send(ctx, app.Message{ChatID: chatID, Text: fitReply(text)}); err != nil {
+	err := s.deps.Messenger.Send(ctx, app.Message{ChatID: chatID, Text: fitReply(text)})
+	if telegram.Permanent(err) {
+		s.deps.Log.WarnContext(ctx, "telegram refused a reply", "error", err)
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("send telegram reply: %w", err)
 	}
 	run.Counters.Add(tick.Counters{Messages: 1})

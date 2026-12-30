@@ -17,6 +17,7 @@ import (
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
 	"github.com/LESdylan/automate/internal/infrastructure/memory"
+	"github.com/LESdylan/automate/internal/infrastructure/telegram"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	"github.com/LESdylan/automate/pkg/resourcegovernor/memstore"
 )
@@ -73,6 +74,9 @@ func (m *fakeMessenger) Send(ctx context.Context, message app.Message) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := telegram.CheckHTML(message.Text); err != nil {
+		return err
+	}
 	m.sent = append(m.sent, message)
 	return m.sendErr
 }

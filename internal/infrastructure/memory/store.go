@@ -209,13 +209,22 @@ func resumeKey(query, after, cursor string) (string, error) {
 	return key, nil
 }
 
-func page[T any](ctx context.Context, p *partition[T], query, after, through string, limit int, cursor string, visible func(T) (T, bool)) (app.Page[T], error) {
+type pageQuery[T any] struct {
+	query   string
+	after   string
+	through string
+	limit   int
+	cursor  string
+	visible func(T) (T, bool)
+}
+
+func page[T any](ctx context.Context, p *partition[T], q pageQuery[T]) (app.Page[T], error) {
 	var out app.Page[T]
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
-	after, err := resumeKey(query, after, cursor)
-	if limit <= 0 || err != nil || through != "" && after >= through {
+	after, err := resumeKey(q.query, q.after, q.cursor)
+	if q.limit <= 0 || err != nil || q.through != "" && after >= q.through {
 		return out, app.ErrInvalidCursor
 	}
 	start, found := slices.BinarySearch(p.keys, after)
@@ -223,18 +232,18 @@ func page[T any](ctx context.Context, p *partition[T], query, after, through str
 		start++
 	}
 	end := len(p.keys)
-	if through != "" {
-		end, _ = slices.BinarySearch(p.keys, through)
+	if q.through != "" {
+		end, _ = slices.BinarySearch(p.keys, q.through)
 	}
 	if start >= end {
 		return out, nil
 	}
-	stop := start + min(end-start, limit)
+	stop := start + min(end-start, q.limit)
 	for _, key := range p.keys[start:stop] {
 		row := p.rows[key]
-		if visible != nil {
+		if q.visible != nil {
 			var ok bool
-			row, ok = visible(row)
+			row, ok = q.visible(row)
 			if !ok {
 				continue
 			}
@@ -242,7 +251,7 @@ func page[T any](ctx context.Context, p *partition[T], query, after, through str
 		out.Items = append(out.Items, row)
 	}
 	if stop < end {
-		out.Cursor = base64.RawURLEncoding.EncodeToString([]byte(query + p.keys[stop-1]))
+		out.Cursor = base64.RawURLEncoding.EncodeToString([]byte(q.query + p.keys[stop-1]))
 	}
 	return out, nil
 }

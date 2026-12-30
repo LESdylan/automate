@@ -37,7 +37,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$bin"
 
 fetch() {
-  curl -fsSL --retry 3 --max-time 600 -o "$3" "$1"
+  curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 -o "$3" "$1"
   echo "$2  $3" | sha256sum -c - >/dev/null
 }
 

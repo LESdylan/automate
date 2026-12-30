@@ -25,7 +25,7 @@ variable "audience" {
 variable "repository" {
   description = "The only GitHub repository allowed to assume these roles, in owner/name form."
   type        = string
-  default     = "univers42/jobRadar42"
+  default     = "LESdylan/automate"
 }
 
 variable "environment" {

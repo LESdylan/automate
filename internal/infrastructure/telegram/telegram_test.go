@@ -129,25 +129,30 @@ func TestNew(t *testing.T) {
 		{name: "negative cap", cfg: Config{Token: testToken, MaxBodyBytes: -1}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.cfg)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatal("expected an error")
-				}
-				if strings.Contains(err.Error(), tc.cfg.Token) && tc.cfg.Token != "" {
-					t.Errorf("error leaks the token: %v", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if c.cfg != tc.want {
-				t.Errorf("cfg = %+v, want %+v", c.cfg, tc.want)
-			}
-			var _ app.Messenger = c
+			assertNewClient(t, tc.cfg, tc.want, tc.wantErr)
 		})
 	}
+}
+
+func assertNewClient(t *testing.T, cfg, want Config, wantErr bool) {
+	t.Helper()
+	c, err := New(cfg)
+	if wantErr {
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		if strings.Contains(err.Error(), cfg.Token) && cfg.Token != "" {
+			t.Errorf("error leaks the token: %v", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.cfg != want {
+		t.Errorf("cfg = %+v, want %+v", c.cfg, want)
+	}
+	var _ app.Messenger = c
 }
 
 func TestRequests(t *testing.T) {
@@ -210,20 +215,24 @@ func TestRequests(t *testing.T) {
 			if err := tc.call(t.Context(), c); err != nil {
 				t.Fatal(err)
 			}
-			got := rec.last(t)
-			if got.method != http.MethodPost {
-				t.Errorf("method = %q, want POST", got.method)
-			}
-			if want := "/bot" + testToken + "/" + tc.method; got.path != want {
-				t.Errorf("path = %q, want %q", got.path, want)
-			}
-			if ct := got.header.Get("Content-Type"); ct != "application/json" {
-				t.Errorf("content type = %q", ct)
-			}
-			if !reflect.DeepEqual(got.body, tc.body) {
-				t.Errorf("body = %#v, want %#v", got.body, tc.body)
-			}
+			assertRecordedRequest(t, rec.last(t), tc.method, tc.body)
 		})
+	}
+}
+
+func assertRecordedRequest(t *testing.T, got recorded, method string, body map[string]any) {
+	t.Helper()
+	if got.method != http.MethodPost {
+		t.Errorf("method = %q, want POST", got.method)
+	}
+	if want := "/bot" + testToken + "/" + method; got.path != want {
+		t.Errorf("path = %q, want %q", got.path, want)
+	}
+	if ct := got.header.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("content type = %q", ct)
+	}
+	if !reflect.DeepEqual(got.body, body) {
+		t.Errorf("body = %#v, want %#v", got.body, body)
 	}
 }
 
@@ -390,7 +399,8 @@ func TestRedirectNotFollowed(t *testing.T) {
 	}
 }
 
-func TestUncertain(t *testing.T) {
+func closedAddr(t *testing.T) string {
+	t.Helper()
 	closed, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -399,6 +409,11 @@ func TestUncertain(t *testing.T) {
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return address
+}
+
+func TestUncertain(t *testing.T) {
+	address := closedAddr(t)
 	for _, tc := range []struct {
 		name      string
 		cfg       Config
@@ -449,25 +464,29 @@ func TestUncertain(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var c *Client
-			if tc.handler != nil {
-				c, _ = serverClient(t, tc.cfg, tc.handler)
-			} else {
-				cfg := tc.cfg
-				cfg.Token = testToken
-				c = newClient(t, cfg)
-			}
-			err := c.Send(t.Context(), app.Message{ChatID: 42, Text: "hello"})
-			if err == nil {
-				t.Fatal("expected an error")
-			}
-			if got := Uncertain(err); got != tc.uncertain {
-				t.Errorf("Uncertain = %v, want %v (%v)", got, tc.uncertain, err)
-			}
-			if strings.Contains(err.Error(), testToken) {
-				t.Errorf("error leaks the token: %v", err)
-			}
+			assertUncertainCase(t, tc.cfg, tc.handler, tc.uncertain)
 		})
+	}
+}
+
+func assertUncertainCase(t *testing.T, cfg Config, handler http.HandlerFunc, uncertain bool) {
+	t.Helper()
+	var c *Client
+	if handler != nil {
+		c, _ = serverClient(t, cfg, handler)
+	} else {
+		cfg.Token = testToken
+		c = newClient(t, cfg)
+	}
+	err := c.Send(t.Context(), app.Message{ChatID: 42, Text: "hello"})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if got := Uncertain(err); got != uncertain {
+		t.Errorf("Uncertain = %v, want %v (%v)", got, uncertain, err)
+	}
+	if strings.Contains(err.Error(), testToken) {
+		t.Errorf("error leaks the token: %v", err)
 	}
 }
 
@@ -558,33 +577,38 @@ func TestSendValidation(t *testing.T) {
 		{name: "http url", text: "x", rows: one(app.Button{Text: "a", URL: "http://example.org/apply"}), ok: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, rec := serverClient(t, Config{}, okHandler(`{"message_id":1}`))
-			err := c.Send(t.Context(), app.Message{ChatID: 42, Text: tc.text, Buttons: tc.rows})
-			if tc.ok {
-				if err != nil {
-					t.Fatal(err)
-				}
-				if rec.count() != 1 {
-					t.Errorf("requests = %d, want 1", rec.count())
-				}
-				return
-			}
-			if err == nil {
-				t.Fatal("expected a validation error")
-			}
-			if !Permanent(err) {
-				t.Errorf("validation error is not permanent: %v", err)
-			}
-			if Uncertain(err) {
-				t.Errorf("validation error is uncertain: %v", err)
-			}
-			if rec.count() != 0 {
-				t.Errorf("invalid input sent %d requests", rec.count())
-			}
-			if strings.Contains(err.Error(), testToken) {
-				t.Errorf("error leaks the token: %v", err)
-			}
+			assertSendValidation(t, tc.text, tc.rows, tc.ok)
 		})
+	}
+}
+
+func assertSendValidation(t *testing.T, text string, rows [][]app.Button, ok bool) {
+	t.Helper()
+	c, rec := serverClient(t, Config{}, okHandler(`{"message_id":1}`))
+	err := c.Send(t.Context(), app.Message{ChatID: 42, Text: text, Buttons: rows})
+	if ok {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.count() != 1 {
+			t.Errorf("requests = %d, want 1", rec.count())
+		}
+		return
+	}
+	if err == nil {
+		t.Fatal("expected a validation error")
+	}
+	if !Permanent(err) {
+		t.Errorf("validation error is not permanent: %v", err)
+	}
+	if Uncertain(err) {
+		t.Errorf("validation error is uncertain: %v", err)
+	}
+	if rec.count() != 0 {
+		t.Errorf("invalid input sent %d requests", rec.count())
+	}
+	if strings.Contains(err.Error(), testToken) {
+		t.Errorf("error leaks the token: %v", err)
 	}
 }
 

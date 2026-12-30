@@ -33,112 +33,35 @@ func main() {
 	os.Exit(code)
 }
 
+const resetClockAction = "reset-clock"
+
+type cliOptions struct {
+	configPath string
+	command    string
+	action     string
+	reason     string
+	actor      string
+	operation  string
+	target     string
+	allowOver  bool
+}
+
 func run(ctx context.Context, args []string, out, logs io.Writer) int {
 	var level slog.LevelVar
 	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: &level}))
-	flags := flag.NewFlagSet("jobradar", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	path := flags.String("config", "", "JSON file")
-	if flags.Parse(args) != nil || flags.NArg() == 0 {
-		logger.ErrorContext(ctx, "expected tick, serve, admin, mock, estimate, health or version")
-		return 2
+	cli, code, done := parseCLI(ctx, args, out, logger)
+	if done {
+		return code
 	}
-	command := flags.Arg(0)
-	rest := flags.Args()[1:]
-	if command == "version" && len(rest) == 0 {
-		if _, err := fmt.Fprintln(out, version); err != nil {
-			return 1
-		}
-		return 0
-	}
-	var allowOver bool
-	if command == "estimate" {
-		flags.BoolVar(&allowOver, "allow-over", false, "report scenarios above the cutoff without failing")
-	}
-	if flags.Parse(rest) != nil {
-		return 2
-	}
-	rest = flags.Args()
-	var action, reason, actor, operation, target string
-	if command == "admin" && len(rest) > 0 {
-		action = rest[0]
-		if action == "pause" {
-			flags.StringVar(&reason, "reason", "", "pause reason")
-		}
-		rest = rest[1:]
-		if action == "telegram-webhook" {
-			if len(rest) == 0 {
-				return 2
-			}
-			operation, rest = rest[0], rest[1:]
-			switch operation {
-			case "set":
-				flags.StringVar(&target, "url", "", "public https URL")
-			case "delete", "info":
-			default:
-				return 2
-			}
-		}
-		if action == "reset-clock" {
-			flags.StringVar(&actor, "actor", "", "reset actor")
-			flags.StringVar(&reason, "reason", "", "reset reason")
-		}
-		if flags.Parse(rest) != nil || flags.NArg() != 0 {
-			return 2
-		}
-		if action == "reset-clock" && (strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "") {
-			logger.ErrorContext(ctx, "reset-clock requires -actor and -reason")
-			return 2
-		}
-	}
-	if command != "admin" && len(rest) != 0 {
-		return 2
-	}
-	c, err := config.Load(ctx, *path)
-	if err != nil {
-		msg := "invalid configuration"
-		if errors.Is(err, config.ErrWebhookSecret) {
-			msg = err.Error()
-		}
-		logger.ErrorContext(ctx, msg)
+	c, ok := loadConfiguredRuntime(ctx, cli.configPath, &level, logger)
+	if !ok {
 		return 1
 	}
-	var configured slog.Level
-	if err := configured.UnmarshalText([]byte(c.Log.Level)); err != nil {
-		return 1
-	}
-	level.Set(configured)
-	logger.DebugContext(ctx, "configuration", "config", c.Redacted())
-	if command == "health" {
-		if err := probe(ctx, c.HTTP.Listen); err != nil {
-			logger.ErrorContext(ctx, "health probe failed", "error", err)
-			return 1
-		}
-		return 0
-	}
-	if command == "estimate" {
-		if err := estimate(ctx, c, out, allowOver); err != nil {
-			logger.ErrorContext(ctx, "estimate failed", "error", err)
-			return 1
-		}
-		return 0
-	}
-	if command == "admin" && action == "create-table" {
-		if err := createTable(ctx, c, out); err != nil {
-			logger.ErrorContext(ctx, "create table failed", "error", err)
-			return 1
-		}
-		return 0
-	}
-	if command == "admin" && action == "telegram-webhook" {
-		if err := telegramWebhook(ctx, c, operation, target, out); err != nil {
-			logger.ErrorContext(ctx, "telegram webhook command failed", "error", err)
-			return 1
-		}
-		return 0
+	if handled, exitCode := runStandaloneCommand(ctx, c, cli, out, logger); handled {
+		return exitCode
 	}
 	opts := []runtime.Option{runtime.WithVersion(version)}
-	if command != "tick" {
+	if cli.command != "tick" {
 		opts = append(opts, runtime.AllowWebhook())
 	}
 	r, err := runtime.New(ctx, c, logger, opts...)
@@ -151,57 +74,193 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 		return 1
 	}
 	defer func() { _ = r.Close() }()
-	switch command {
-	case "tick":
-		_, err = r.Run(ctx)
-	case "admin":
-		err = admin(ctx, r, action, reason, actor, out)
-	case "serve", "mock":
-		var lc net.ListenConfig
-		var l net.Listener
-		l, err = lc.Listen(ctx, "tcp", c.HTTP.Listen)
-		if err == nil {
-			if command == "mock" {
-				err = serve(ctx, l, mockHandler(r), nil, logger)
-			} else {
-				h := health(r)
-				var opts []func(*http.Server)
-				if c.HTTP.Enabled {
-					api, apiErr := buildAPI(r, c)
-					if apiErr != nil {
-						logger.ErrorContext(ctx, "automation API initialization failed", "error", apiErr)
-						return 1
-					}
-					h.Handle("/", api.Handler())
-					opts = append(opts, api.Apply)
-				}
-				stopMetrics, metricsErr := startMetrics(ctx, c, r, logger)
-				if metricsErr != nil {
-					logger.ErrorContext(ctx, "metrics listener failed", "error", metricsErr)
-					return 1
-				}
-				schedule, listenErr := scheduler(ctx, r, c, logger)
-				if listenErr != nil {
-					stopMetrics()
-					_ = l.Close()
-					logger.ErrorContext(ctx, "telegram webhook initialization failed", "error", listenErr)
-					return 1
-				}
-				err = serve(ctx, l, h, schedule, logger, opts...)
-				stopMetrics()
-			}
-		}
-	default:
-		logger.ErrorContext(ctx, "unknown command")
-		return 2
-	}
+	err = dispatchRuntimeCommand(ctx, c, r, cli, out, logger)
 	if err != nil {
-		if command != "tick" {
-			logger.ErrorContext(ctx, "command failed", "command", command)
+		if cli.command != "tick" {
+			logger.ErrorContext(ctx, "command failed", "command", cli.command)
 		}
 		return 1
 	}
 	return 0
+}
+
+func parseCLI(ctx context.Context, args []string, out io.Writer, logger *slog.Logger) (cliOptions, int, bool) {
+	flags := flag.NewFlagSet("jobradar", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	path := flags.String("config", "", "JSON file")
+	if flags.Parse(args) != nil || flags.NArg() == 0 {
+		logger.ErrorContext(ctx, "expected tick, serve, admin, mock, estimate, health or version")
+		return cliOptions{}, 2, true
+	}
+	cli := cliOptions{
+		command: flags.Arg(0),
+	}
+	rest := flags.Args()[1:]
+	if cli.command == "version" && len(rest) == 0 {
+		if _, err := fmt.Fprintln(out, version); err != nil {
+			return cliOptions{}, 1, true
+		}
+		return cli, 0, true
+	}
+	if cli.command == "estimate" {
+		flags.BoolVar(&cli.allowOver, "allow-over", false, "report scenarios above the cutoff without failing")
+	}
+	if flags.Parse(rest) != nil {
+		return cliOptions{}, 2, true
+	}
+	cli.configPath = *path
+	rest = flags.Args()
+	if cli.command == "admin" && len(rest) > 0 {
+		if !parseAdminCLI(ctx, flags, rest, &cli, logger) {
+			return cliOptions{}, 2, true
+		}
+		cli.configPath = *path
+		return cli, 0, false
+	}
+	if cli.command != "admin" && len(rest) != 0 {
+		return cliOptions{}, 2, true
+	}
+	return cli, 0, false
+}
+
+func parseAdminCLI(ctx context.Context, flags *flag.FlagSet, rest []string, cli *cliOptions, logger *slog.Logger) bool {
+	cli.action = rest[0]
+	rest = rest[1:]
+	switch cli.action {
+	case "pause":
+		flags.StringVar(&cli.reason, "reason", "", "pause reason")
+	case "telegram-webhook":
+		if !parseWebhookAdminCLI(flags, &rest, cli) {
+			return false
+		}
+	case resetClockAction:
+		flags.StringVar(&cli.actor, "actor", "", "reset actor")
+		flags.StringVar(&cli.reason, "reason", "", "reset reason")
+	}
+	if flags.Parse(rest) != nil || flags.NArg() != 0 {
+		return false
+	}
+	if cli.action == resetClockAction && (strings.TrimSpace(cli.actor) == "" || strings.TrimSpace(cli.reason) == "") {
+		logger.ErrorContext(ctx, "reset-clock requires -actor and -reason")
+		return false
+	}
+	return true
+}
+
+func parseWebhookAdminCLI(flags *flag.FlagSet, rest *[]string, cli *cliOptions) bool {
+	if len(*rest) == 0 {
+		return false
+	}
+	cli.operation, *rest = (*rest)[0], (*rest)[1:]
+	switch cli.operation {
+	case "set":
+		flags.StringVar(&cli.target, "url", "", "public https URL")
+	case "delete", "info":
+	default:
+		return false
+	}
+	return true
+}
+
+func loadConfiguredRuntime(ctx context.Context, configPath string, level *slog.LevelVar, logger *slog.Logger) (config.Config, bool) {
+	c, err := config.Load(ctx, configPath)
+	if err != nil {
+		msg := "invalid configuration"
+		if errors.Is(err, config.ErrWebhookSecret) {
+			msg = err.Error()
+		}
+		logger.ErrorContext(ctx, msg)
+		return config.Config{}, false
+	}
+	var configured slog.Level
+	if err := configured.UnmarshalText([]byte(c.Log.Level)); err != nil {
+		return config.Config{}, false
+	}
+	level.Set(configured)
+	logger.DebugContext(ctx, "configuration", "config", c.Redacted())
+	return c, true
+}
+
+func runStandaloneCommand(ctx context.Context, c config.Config, cli cliOptions, out io.Writer, logger *slog.Logger) (bool, int) {
+	var err error
+	var errMsg string
+	switch {
+	case cli.command == "health":
+		err = probe(ctx, c.HTTP.Listen)
+		errMsg = "health probe failed"
+	case cli.command == "estimate":
+		err = estimate(ctx, c, out, cli.allowOver)
+		errMsg = "estimate failed"
+	case cli.command == "admin" && cli.action == "create-table":
+		err = createTable(ctx, c, out)
+		errMsg = "create table failed"
+	case cli.command == "admin" && cli.action == "telegram-webhook":
+		err = telegramWebhook(ctx, c, cli.operation, cli.target, out)
+		errMsg = "telegram webhook command failed"
+	default:
+		return false, 0
+	}
+	if err != nil {
+		logger.ErrorContext(ctx, errMsg, "error", err)
+		return true, 1
+	}
+	return true, 0
+}
+
+func dispatchRuntimeCommand(ctx context.Context, c config.Config, r *runtime.Runtime, cli cliOptions, out io.Writer, logger *slog.Logger) error {
+	switch cli.command {
+	case "tick":
+		_, err := r.Run(ctx)
+		return err
+	case "admin":
+		return admin(ctx, r, cli.action, cli.reason, cli.actor, out)
+	case "serve", "mock":
+		return runServerCommand(ctx, c, r, cli.command, logger)
+	default:
+		logger.ErrorContext(ctx, "unknown command")
+		return errors.New("unknown command")
+	}
+}
+
+func runServerCommand(ctx context.Context, c config.Config, r *runtime.Runtime, command string, logger *slog.Logger) error {
+	var lc net.ListenConfig
+	l, err := lc.Listen(ctx, "tcp", c.HTTP.Listen)
+	if err != nil {
+		return err
+	}
+	if command == "mock" {
+		return serve(ctx, l, mockHandler(r), nil, logger)
+	}
+	h := health(r)
+	var opts []func(*http.Server)
+	if c.HTTP.Enabled {
+		api, apiErr := buildAPI(r, c)
+		if apiErr != nil {
+			logger.ErrorContext(ctx, "automation API initialization failed", "error", apiErr)
+			return apiErr
+		}
+		h.Handle("/", api.Handler())
+		opts = append(opts, api.Apply)
+	}
+	stopMetrics, metricsErr := startMetrics(ctx, c, r, logger)
+	if metricsErr != nil {
+		logger.ErrorContext(ctx, "metrics listener failed", "error", metricsErr)
+		return metricsErr
+	}
+	schedule, listenErr := scheduler(ctx, r, c, logger)
+	if listenErr != nil {
+		if stopMetrics != nil {
+			stopMetrics()
+		}
+		_ = l.Close()
+		logger.ErrorContext(ctx, "telegram webhook initialization failed", "error", listenErr)
+		return listenErr
+	}
+	err = serve(ctx, l, h, schedule, logger, opts...)
+	if stopMetrics != nil {
+		stopMetrics()
+	}
+	return err
 }
 
 func admin(ctx context.Context, r *runtime.Runtime, action, reason, actor string, out io.Writer) error {
@@ -215,7 +274,7 @@ func admin(ctx context.Context, r *runtime.Runtime, action, reason, actor string
 		err = r.Control.Pause(ctx, reason, "admin")
 	case "resume":
 		err = r.Control.Resume(ctx, "admin")
-	case "reset-clock":
+	case resetClockAction:
 		if err = r.Governor.ResetClock(ctx, time.Now().UTC(), actor, reason); err == nil {
 			result, err = r.Control.Status(ctx)
 		}

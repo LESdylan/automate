@@ -1,5 +1,10 @@
 package normalize
 
+const (
+	skillMachineLearning = "machine learning"
+	skillDeepLearning    = "deep learning"
+)
+
 type Terms struct {
 	Value string   `json:"value"`
 	Words []string `json:"words"`
@@ -126,8 +131,8 @@ func DefaultLexicon() Lexicon {
 		skill("siem", "siem"),
 		skill("iam", "iam"),
 		skill("cryptography", "cryptography"),
-		skill("machine learning", "machine learning", "ml"),
-		skill("deep learning", "deep learning"),
+		skill(skillMachineLearning, skillMachineLearning, "ml"),
+		skill(skillDeepLearning, skillDeepLearning),
 		skill("ai", "ai", "artificial intelligence"),
 		skill("nlp", "nlp", "natural language processing"),
 		skill("llm", "llm", "llms", "large language models", "large language model"),
@@ -162,33 +167,33 @@ func DefaultLexicon() Lexicon {
 	localized := map[string]map[string][]string{
 		"en": {},
 		"fr": {
-			"security":         {"securite"},
-			"cryptography":     {"cryptographie"},
-			"machine learning": {"apprentissage automatique", "apprentissage statistique"},
-			"deep learning":    {"apprentissage profond"},
-			"ai":               {"intelligence artificielle", "ia"},
-			"nlp":              {"traitement du langage naturel"},
-			"llm":              {"grands modeles de langage"},
-			"embedded":         {"systemes embarques", "embarque"},
-			"observability":    {"observabilite"},
-			"cloud":            {"nuage"},
-			"agile":            {"methodes agiles"},
-			"testing":          {"tests unitaires"},
+			"security":           {"securite"},
+			"cryptography":       {"cryptographie"},
+			skillMachineLearning: {"apprentissage automatique", "apprentissage statistique"},
+			skillDeepLearning:    {"apprentissage profond"},
+			"ai":                 {"intelligence artificielle", "ia"},
+			"nlp":                {"traitement du langage naturel"},
+			"llm":                {"grands modeles de langage"},
+			"embedded":           {"systemes embarques", "embarque"},
+			"observability":      {"observabilite"},
+			"cloud":              {"nuage"},
+			"agile":              {"methodes agiles"},
+			"testing":            {"tests unitaires"},
 		},
 		"es": {
-			"security":         {"seguridad"},
-			"cryptography":     {"criptografia"},
-			"machine learning": {"aprendizaje automático"},
-			"deep learning":    {"aprendizaje profundo"},
-			"ai":               {"inteligencia artificial", "ia"},
-			"nlp":              {"procesamiento del lenguaje natural"},
-			"llm":              {"modelos de lenguaje"},
-			"embedded":         {"sistemas embebidos"},
-			"observability":    {"observabilidad"},
-			"cloud":            {"nube"},
-			"microservices":    {"microservicios"},
-			"agile":            {"metodologias agiles", "agil"},
-			"testing":          {"pruebas unitarias"},
+			"security":           {"seguridad"},
+			"cryptography":       {"criptografia"},
+			skillMachineLearning: {"aprendizaje automático"},
+			skillDeepLearning:    {"aprendizaje profundo"},
+			"ai":                 {"inteligencia artificial", "ia"},
+			"nlp":                {"procesamiento del lenguaje natural"},
+			"llm":                {"modelos de lenguaje"},
+			"embedded":           {"sistemas embebidos"},
+			"observability":      {"observabilidad"},
+			"cloud":              {"nube"},
+			"microservices":      {"microservicios"},
+			"agile":              {"metodologias agiles", "agil"},
+			"testing":            {"pruebas unitarias"},
 		},
 	}
 	seniority := map[string][]Terms{

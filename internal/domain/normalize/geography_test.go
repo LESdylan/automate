@@ -142,32 +142,36 @@ func TestRegionOf(t *testing.T) {
 		{"APAC", "apac", nil},
 	} {
 		t.Run(c.text, func(t *testing.T) {
-			key, members, ok := RegionOf(c.text)
-			if !ok || key != c.key {
-				t.Fatalf("RegionOf(%q) = %q %t, want %q true", c.text, key, ok, c.key)
-			}
-			if len(members) == 0 {
-				t.Fatalf("RegionOf(%q) has no members", c.text)
-			}
-			if c.members != nil && !slices.Equal(members, c.members) {
-				t.Errorf("members = %v, want %v", members, c.members)
-			}
-			if !slices.Contains(members, "ES") && (c.key == "europe" || c.key == "emea" || c.key == "eu") {
-				t.Errorf("%s does not contain ES: %v", c.key, members)
-			}
-			if c.key == "americas" && !slices.Contains(members, "US") {
-				t.Errorf("americas does not contain US: %v", members)
-			}
-			if c.key == "apac" && !slices.Contains(members, "SG") {
-				t.Errorf("apac does not contain SG: %v", members)
-			}
-			if c.key == "latam" && !slices.Contains(members, "BR") {
-				t.Errorf("latam does not contain BR: %v", members)
-			}
+			checkRegionCase(t, c.text, c.key, c.members)
 		})
 	}
 	if _, _, ok := RegionOf("Narnia"); ok {
 		t.Error("Narnia recognized as a region")
+	}
+}
+
+func checkRegionCase(t *testing.T, text, wantKey string, wantMembers []string) {
+	t.Helper()
+	key, members, ok := RegionOf(text)
+	if !ok || key != wantKey {
+		t.Fatalf("RegionOf(%q) = %q %t, want %q true", text, key, ok, wantKey)
+	}
+	if len(members) == 0 {
+		t.Fatalf("RegionOf(%q) has no members", text)
+	}
+	if wantMembers != nil && !slices.Equal(members, wantMembers) {
+		t.Errorf("members = %v, want %v", members, wantMembers)
+	}
+	expectedMember := map[string]string{
+		"europe":   "ES",
+		"emea":     "ES",
+		"eu":       "ES",
+		"americas": "US",
+		"apac":     "SG",
+		"latam":    "BR",
+	}
+	if code, check := expectedMember[wantKey]; check && !slices.Contains(members, code) {
+		t.Errorf("%s does not contain %s: %v", wantKey, code, members)
 	}
 }
 

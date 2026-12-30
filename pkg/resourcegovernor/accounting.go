@@ -137,11 +137,11 @@ func (s *State) updateMode(now time.Time, hold time.Duration, target OperatingMo
 }
 
 func (g *Governor) measureSnapshot(now time.Time, snapshot UsageSnapshot) (UsageSnapshot, OperatingMode, string, error) {
-	if snapshot.Period != now.Format(monthKeyLayout) && !g.policy.RequireSnapshot {
-		snapshot = UsageSnapshot{}
-	}
-	if snapshot.Period == "" && !g.policy.RequireSnapshot {
-		return snapshot, Normal, "within budget", nil
+	if snapshot.Period != now.Format(monthKeyLayout) {
+		if g.policy.RequireSnapshot {
+			return UsageSnapshot{}, Paused, "no usage snapshot for this month", nil
+		}
+		return UsageSnapshot{}, Normal, "within budget", nil
 	}
 	if err := g.validateSnapshot(snapshot, now); err != nil {
 		return UsageSnapshot{}, "", "", fmt.Errorf("%w: %w", ErrUnreliable, err)

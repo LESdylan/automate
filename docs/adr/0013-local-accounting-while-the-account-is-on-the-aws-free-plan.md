@@ -32,7 +32,8 @@ The owner sets `free_plan=true` only for an account on the Free plan, and sets i
 | Positive | The strict rule stays the default, so a root planned without `free_plan` behaves as before |
 | Negative | Usage by other workloads in the same account is not seen by the governor while the setting is off |
 | Negative | Turning the rule back on is a manual step tied to a date the code does not know |
-| Open | With the setting on, a missing snapshot stops the control step as well as ordinary work, so the watcher cannot fetch its first snapshot or answer Telegram. That is to be repaired before the rule is turned back on |
+| Repaired | With the setting on, a missing snapshot used to stop the control step as well as ordinary work, so the watcher could not fetch its first snapshot or answer Telegram. The governor now treats a missing or earlier-month snapshot as paused, not as an error |
+| Open | With the setting on, ordinary work pauses at each month change until the provider reports rows for the new month |
 
 ## Alternatives considered
 

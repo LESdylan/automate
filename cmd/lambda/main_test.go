@@ -78,7 +78,7 @@ func TestOneTickPerEventAndColdStartReuse(t *testing.T) {
 	if rt.calls != 3 || builds != 1 {
 		t.Fatalf("ticks = %d, builds = %d", rt.calls, builds)
 	}
-	if lines := strings.Count(strings.TrimSpace(logs.String()), "\n") + 1; lines != 3 {
+	if strings.Count(strings.TrimSpace(logs.String()), "\n")+1 != 3 {
 		t.Fatalf("expected one summary line per invocation: %s", logs.String())
 	}
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {

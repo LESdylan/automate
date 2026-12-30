@@ -127,6 +127,7 @@ probe_blocked() {
 
 create_probe_pod() {
   local name="$1" label="$2"
+  [[ -n "$label" ]] || fail "probe pod $name needs a label"
   k create -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Pod

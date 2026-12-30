@@ -26,7 +26,7 @@ func TestResetClockFlags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, logs bytes.Buffer
-			if code := run(t.Context(), tc.args, &out, &logs); code == 0 {
+			if run(t.Context(), tc.args, &out, &logs) == 0 {
 				t.Fatalf("accepted incomplete reset-clock: %s", logs.String())
 			}
 		})

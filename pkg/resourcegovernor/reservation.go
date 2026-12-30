@@ -176,10 +176,12 @@ func (g *Governor) changeAttempt(ctx context.Context, id, action string, actual 
 	if err != nil {
 		return false, err
 	}
-	requested := g.clock().UTC()
+	var requested time.Time
 	if expiry != nil {
 		requested = expiry.at
 		s.skipMaintenance = s.Version != expiry.firstVersion
+	} else {
+		requested = g.clock().UTC()
 	}
 	if err := g.checkClock(s, requested, action == Committed || action == Released); err != nil {
 		return false, err

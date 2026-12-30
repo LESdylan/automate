@@ -370,43 +370,42 @@ func applyReservedCost(ledger Ledger, keys []string, cost ResourceCost) {
 	}
 }
 
-func (g *Governor) reserveAttempt(ctx context.Context, id string, cost ResourceCost, emergency bool, carried *int64) (Reservation, bool, error) {
+func (g *Governor) reserveAttempt(ctx context.Context, id string, cost ResourceCost, emergency bool, carried *int64) (Reservation, *int64, error) {
 	now := g.clock().UTC()
 	view, err := g.read(ctx, now, nil, carried)
 	if err != nil {
-		return Reservation{}, false, err
+		return Reservation{}, nil, err
 	}
-	*carried = view.firstVersion
 	now = view.state.LastActedAt
 	stored, err := g.store.Get(ctx, id)
 	if err == nil {
 		if stored.RetentionExpired(now) {
-			return Reservation{}, false, fmt.Errorf("%w: reservation %s retention expired", ErrConflict, id)
+			return Reservation{}, nil, fmt.Errorf("%w: reservation %s retention expired", ErrConflict, id)
 		}
 		res, replayErr := replay(stored, cost, emergency)
-		return res, false, replayErr
+		return res, nil, replayErr
 	}
 	if !errors.Is(err, ErrNotFound) {
-		return Reservation{}, false, unreliable(err)
+		return Reservation{}, nil, unreliable(err)
 	}
 	claims, err := g.admit(now, view, cost, emergency)
 	if err != nil {
-		return Reservation{}, false, err
+		return Reservation{}, nil, err
 	}
 	r := Reservation{ID: id, Periods: periods(now), Reserved: maps.Clone(cost), Emergency: emergency, State: Open, ValidUntil: now.Add(g.policy.ReservationTTL)}
 	applyReservedCost(view.ledger, r.Periods, cost)
 	if _, err = g.measure(now, &view.state, view.ledger); err != nil {
-		return Reservation{}, false, err
+		return Reservation{}, nil, err
 	}
 	stored, err = g.store.Create(ctx, r, claims, view.state)
 	if g.stale(ctx, view.state.Version, err) {
-		return Reservation{}, true, nil
+		return Reservation{}, &view.firstVersion, nil
 	}
 	if err != nil {
-		return Reservation{}, false, fmt.Errorf("create %s: %w", id, err)
+		return Reservation{}, nil, fmt.Errorf("create %s: %w", id, err)
 	}
 	res, replayErr := replay(stored, cost, emergency)
-	return res, false, replayErr
+	return res, nil, replayErr
 }
 
 func (g *Governor) reserve(ctx context.Context, id string, cost ResourceCost, emergency bool) (Reservation, error) {
@@ -417,20 +416,11 @@ func (g *Governor) reserve(ctx context.Context, id string, cost ResourceCost, em
 		return Reservation{}, err
 	}
 	var carried *int64
-	var firstVersion int64
 	for {
-		if carried == nil {
-			res, retry, err := g.reserveAttempt(ctx, id, cost, emergency, &firstVersion)
-			carried = &firstVersion
-			if retry {
-				continue
-			}
+		res, retry, err := g.reserveAttempt(ctx, id, cost, emergency, carried)
+		if retry == nil {
 			return res, err
 		}
-		res, retry, err := g.reserveAttempt(ctx, id, cost, emergency, carried)
-		if retry {
-			continue
-		}
-		return res, err
+		carried = retry
 	}
 }

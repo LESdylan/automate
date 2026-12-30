@@ -603,6 +603,17 @@ func TestTerminalRetention(t *testing.T) {
 	}
 }
 
+func TestReservePrunesExpiredRetention(t *testing.T) {
+	f := setup(t)
+	f.reserve("old", 10)
+	check(t, f.Commit(f.ctx(), "old", units(5)), nil)
+	f.now = f.now.Add(10 * 24 * time.Hour)
+	f.reserve("next", 1)
+	f.reserve("last", 1)
+	_, err := f.store.Get(f.ctx(), "old")
+	check(t, err, rg.ErrNotFound)
+}
+
 type interruptedCreation struct {
 	rg.Store
 	pause func() error

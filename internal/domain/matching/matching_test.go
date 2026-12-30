@@ -51,6 +51,20 @@ func checkResult(t *testing.T, got Result, want expectation) {
 	if !reflect.DeepEqual(got.RejectedBy, want.rejectedBy) {
 		t.Errorf("rejectedBy = %v, want %v", got.RejectedBy, want.rejectedBy)
 	}
+	checkResultDimensions(t, got, want)
+	if !reflect.DeepEqual(got.MatchedSkills, want.matched) {
+		t.Errorf("matched = %v, want %v", got.MatchedSkills, want.matched)
+	}
+	if !reflect.DeepEqual(got.MissingSkills, want.missing) {
+		t.Errorf("missing = %v, want %v", got.MissingSkills, want.missing)
+	}
+	if len(got.Explanation) == 0 {
+		t.Error("empty explanation")
+	}
+}
+
+func checkResultDimensions(t *testing.T, got Result, want expectation) {
+	t.Helper()
 	if len(got.Dimensions) != len(allDimensions()) {
 		t.Fatalf("dimensions = %d, want %d", len(got.Dimensions), len(allDimensions()))
 	}
@@ -64,13 +78,12 @@ func checkResult(t *testing.T, got Result, want expectation) {
 			t.Errorf("%s verdict = %s, want %s (reason %q)", d, dr.Verdict, v, dr.Reason)
 		}
 	}
-	if !reflect.DeepEqual(got.MatchedSkills, want.matched) {
-		t.Errorf("matched = %v, want %v", got.MatchedSkills, want.matched)
-	}
-	if !reflect.DeepEqual(got.MissingSkills, want.missing) {
-		t.Errorf("missing = %v, want %v", got.MissingSkills, want.missing)
-	}
-	for _, dr := range got.Dimensions {
+	checkDimensionBounds(t, got.Dimensions)
+}
+
+func checkDimensionBounds(t *testing.T, dimensions []DimensionResult) {
+	t.Helper()
+	for _, dr := range dimensions {
 		if dr.Reason == "" {
 			t.Errorf("%s has no reason", dr.Dimension)
 		}
@@ -80,9 +93,6 @@ func checkResult(t *testing.T, got Result, want expectation) {
 		if dr.Verdict == candidates.Unknown && dr.Score != DefaultConfig().UnknownScore {
 			t.Errorf("%s unknown score = %v", dr.Dimension, dr.Score)
 		}
-	}
-	if len(got.Explanation) == 0 {
-		t.Error("empty explanation")
 	}
 }
 

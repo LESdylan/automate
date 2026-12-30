@@ -69,16 +69,9 @@ func remoteRestrictionVerdict(cfg Config, restrictions, countries, eligibility [
 			}
 			continue
 		}
-		if region, members, ok := normalizer.RegionOf(restriction); ok {
-			for _, code := range candidateCountries {
-				if slices.Contains(members, code) {
-					return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("remote eligibility region %s includes candidate country %s", region, code))
-				}
-			}
-			for _, entry := range eligibility {
-				if named, _, ok := normalizer.RegionOf(entry); ok && named == region {
-					return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("remote eligibility region %s is accepted", region))
-				}
+		if res, known, matched := matchRestrictionRegion(restriction, candidateCountries, eligibility); known {
+			if matched {
+				return res
 			}
 			continue
 		}
@@ -90,4 +83,22 @@ func remoteRestrictionVerdict(cfg Config, restrictions, countries, eligibility [
 		return unknown(Geography, cfg, fmt.Sprintf("remote eligibility restriction %q is not a known country or region", unknownWord))
 	}
 	return dimensionResult(Geography, candidates.Incompatible, 0, fmt.Sprintf("remote eligibility restricted to %s", strings.Join(restrictions, ", ")))
+}
+
+func matchRestrictionRegion(restriction string, candidateCountries, eligibility []string) (DimensionResult, bool, bool) {
+	region, members, ok := normalizer.RegionOf(restriction)
+	if !ok {
+		return DimensionResult{}, false, false
+	}
+	for _, code := range candidateCountries {
+		if slices.Contains(members, code) {
+			return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("remote eligibility region %s includes candidate country %s", region, code)), true, true
+		}
+	}
+	for _, entry := range eligibility {
+		if named, _, ok := normalizer.RegionOf(entry); ok && named == region {
+			return dimensionResult(Geography, candidates.Compatible, 1, fmt.Sprintf("remote eligibility region %s is accepted", region)), true, true
+		}
+	}
+	return DimensionResult{}, true, false
 }

@@ -200,16 +200,19 @@ Manual. Requires the owner's explicit approval. No script here runs apply.
 1. Complete the account checks above and record the results.
 2. Create the secret parameters out of band.
 3. Build the arm64 artifact and check it against the zip limits.
-4. Copy `terraform.example.tfvars` to a gitignored `terraform.tfvars` and set real values:
+4. Copy `terraform.example.tfvars` to a gitignored `production.tfvars` and set real values:
    `account_id`, `region`, `name_prefix`, `table_name`, `package_path`, `parameter_names`,
    `telegram_token_param`, `budget_email`, `usage_limit`, `usage_unit`, `config`. Keep
    `offline=false`. Production refuses to plan unless `config` encodes JSON with
    `governor.require_snapshot` set to `true`, so the function never runs without provider usage
-   data.
+   data. The one exception is `free_plan=true`, described under
+   [Free plan accounts](#free-plan-accounts).
 5. Set `reserve_concurrency=true` only when unreserved − 100 ≥ 1. Otherwise keep the database
    lease, zero retries and the 15 s timeout shorter than the 60 s interval, and request a free
    quota increase.
-6. `terraform init`, then `terraform plan -out=plan`. Review the exact plan.
+6. `terraform init`, then `terraform plan -var-file=production.tfvars -out=plan`. Review the exact
+   plan. The file is not named `terraform.tfvars` because Terraform would then load it into the
+   offline plans of `make infra-policy` as well.
 7. Gate the real plan before apply:
 
    ```bash
@@ -414,8 +417,21 @@ unknown until read from the account (Unverified assumption U). Fill the table fr
 
 A read on 2026-12-30 from an account on the credit-based Free plan, with no usage that month,
 returned zero rows. Whether the API reports usage for an account on that plan is not yet known. With
-`governor.require_snapshot` set and no row for a billing-class monthly limit, the governor stays
-paused: a paused tick still answers Telegram and fetches no source.
+`governor.require_snapshot` set and no stored snapshot for the current month, every governor read
+fails with `missing or misdated snapshot`. The function invoked that way on 2026-12-30 ended with
+that error before it polled Telegram, and before the step that would fetch a snapshot.
+
+### Free plan accounts
+
+An account on the AWS Free plan is not charged until it is upgraded (see
+[Account checks before apply](#account-checks-before-apply)). For such an account only, set
+`free_plan=true` and leave `governor.require_snapshot` `false`. The governor then enforces every
+configured limit from its own ledger and does not wait for account-wide usage rows. The cost budget
+and its alerts are unchanged.
+
+Set `free_plan=false` and `governor.require_snapshot` `true` again before the account is upgraded to
+a paid plan or the Free plan ends, and fill `aws.free_tier.mappings` first. The decision is recorded in
+[ADR 0013](../adr/0013-local-accounting-while-the-account-is-on-the-aws-free-plan.md).
 
 `internal/infrastructure/aws/schedule` exposes `Disable(ctx)` only. It reads the schedule and updates it
 to `DISABLED`, preserving every other field, and does nothing when it is already disabled. The runtime

@@ -18,3 +18,4 @@ Each record states one binding decision, the context that forced it, its consequ
 | [0010](0010-no-comments-in-source-files.md) | No comments in source files | Accepted |
 | [0011](0011-pure-go-sqlite-driver.md) | Pure-Go SQLite driver | Accepted |
 | [0012](0012-infrastructure-policy-checks-with-jq-over-the-plan-json.md) | Infrastructure policy checks with jq over the plan JSON | Accepted |
+| [0013](0013-local-accounting-while-the-account-is-on-the-aws-free-plan.md) | Local accounting while the account is on the AWS Free plan | Accepted |

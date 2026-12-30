@@ -152,7 +152,7 @@ def target_arn_ok($arn; $unknown; $funcs):
         end)
   end;
 
-def valuechecks($a; $u; $funcs):
+def valuechecks($a; $u; $funcs; $inline):
   . as $t
   | if $t == "aws_lambda_function" then
       [ (if (unk($u; ["architectures"]) or unk($u; ["architectures", 0])) then "unknown architectures"
@@ -236,10 +236,10 @@ def valuechecks($a; $u; $funcs):
     elif $t == "aws_iam_role" then
       (if unk($u; ["assume_role_policy"]) then ["unknown assume_role_policy"] else iamcheck($a.assume_role_policy) end)
       + [ (if (($a.managed_policy_arns // []) | length) > 0 then "managed_policy_arns prohibited" else empty end),
-          (if (($a.inline_policy // []) | length) > 0 then "inline_policy prohibited" else empty end) ]
+          (if ([ ($a.inline_policy // [])[] | "\($a.name // "")/\(.name // "")" ] - $inline | length) > 0 then "inline_policy prohibited" else empty end) ]
     else [] end;
 
-def rccheck($funcs):
+def rccheck($funcs; $inline):
   .type as $t
   | (.change // {}) as $c
   | ($c.actions // []) as $actions
@@ -251,7 +251,7 @@ def rccheck($funcs):
       | if $d != null then [$d]
         else
           [ (if ($actions | index("delete")) != null then "delete or replace" else empty end) ]
-          + (if $u == true then ["unknown after"] else ($t | valuechecks($a; $u; $funcs)) end)
+          + (if $u == true then ["unknown after"] else ($t | valuechecks($a; $u; $funcs; $inline)) end)
         end
     end;
 
@@ -259,7 +259,8 @@ def rcchecks:
   . as $rcs
   | [ $rcs[] | select(.type == "aws_lambda_function") | (.change.after // {}) | { name: (.function_name // null), arn: (.arn // null) } ] as $funcs
   | ([$rcs[] | select(.type == "aws_lambda_function_event_invoke_config")] | length) as $configs
-  | [ ($rcs[] | rccheck($funcs) | .[]) ]
+  | [ $rcs[] | select(.type == "aws_iam_role_policy") | (.change.after // {}) | select((.role // "") != "" and (.name // "") != "") | "\(.role)/\(.name)" ] as $inline
+  | [ ($rcs[] | rccheck($funcs; $inline) | .[]) ]
     + [ (if ([$rcs[] | select(.type == "aws_dynamodb_table")] | length) > 1 then "more than one table" else empty end),
         (if ([$rcs[] | select(.type == "aws_scheduler_schedule")] | length) > 1 then "more than one schedule" else empty end),
         (if ([$rcs[] | select(.type == "aws_lambda_function")] | length) > 1 then "more than one function" else empty end),

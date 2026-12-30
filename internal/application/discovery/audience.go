@@ -121,39 +121,54 @@ func (s *Step) matchUser(ctx context.Context, u *matchContext, job jobs.Job, now
 	if !wanted && fresh {
 		return false, false, nil
 	}
-	match, err := s.deps.Matches.GetMatchByJob(ctx, u.userID, job.JobID)
-	existed := err == nil
-	if err != nil && !errors.Is(err, app.ErrNotFound) {
-		return false, false, fmt.Errorf("load match: %w", err)
-	}
-	if !wanted && !existed {
-		return false, false, nil
-	}
-	previous := match
-	if !existed || !u.current(match, job) {
-		if u.spent() {
-			return false, true, nil
-		}
-		u.remaining--
-		match, err = s.evaluate(ctx, u, job, match, existed, now)
-		if err != nil {
-			return false, false, err
-		}
+	match, previous, existed, deferred, err := s.loadOrEvaluateMatch(ctx, u, job, now, wanted)
+	if err != nil || deferred || (!wanted && !existed) {
+		return false, deferred, err
 	}
 	notify := !match.Rejected && match.Score >= float64(u.threshold)
-	intended := HasIntent(match)
-	if notify && !silent && u.prefs.AlertsEnabled && match.IntentID == nil {
-		if err := s.enqueue(ctx, u, job, match, match.Version, now); err != nil {
-			return false, false, err
-		}
-		intended = true
-	}
-	if !silent && (!existed || previous.JobHash == job.ContentHash || ResultChanged(previous, match)) {
-		if err := s.appendMatched(ctx, match, job.SourceID, u.threshold, intended, now); err != nil {
+	if !silent {
+		if err := s.emitMatchSideEffects(ctx, u, job, match, previous, existed, notify, now); err != nil {
 			return false, false, err
 		}
 	}
 	return notify, false, nil
+}
+
+func (s *Step) loadOrEvaluateMatch(ctx context.Context, u *matchContext, job jobs.Job, now time.Time, wanted bool) (candidates.JobMatch, candidates.JobMatch, bool, bool, error) {
+	match, err := s.deps.Matches.GetMatchByJob(ctx, u.userID, job.JobID)
+	existed := err == nil
+	if err != nil && !errors.Is(err, app.ErrNotFound) {
+		return candidates.JobMatch{}, candidates.JobMatch{}, false, false, fmt.Errorf("load match: %w", err)
+	}
+	if !wanted && !existed {
+		return candidates.JobMatch{}, candidates.JobMatch{}, false, false, nil
+	}
+	previous := match
+	if !existed || !u.current(match, job) {
+		if u.spent() {
+			return candidates.JobMatch{}, candidates.JobMatch{}, existed, true, nil
+		}
+		u.remaining--
+		match, err = s.evaluate(ctx, u, job, match, existed, now)
+		if err != nil {
+			return candidates.JobMatch{}, candidates.JobMatch{}, existed, false, err
+		}
+	}
+	return match, previous, existed, false, nil
+}
+
+func (s *Step) emitMatchSideEffects(ctx context.Context, u *matchContext, job jobs.Job, match, previous candidates.JobMatch, existed, notify bool, now time.Time) error {
+	intended := HasIntent(match)
+	if notify && u.prefs.AlertsEnabled && match.IntentID == nil {
+		if err := s.enqueue(ctx, u, job, match, match.Version, now); err != nil {
+			return err
+		}
+		intended = true
+	}
+	if !existed || previous.JobHash == job.ContentHash || ResultChanged(previous, match) {
+		return s.appendMatched(ctx, match, job.SourceID, u.threshold, intended, now)
+	}
+	return nil
 }
 
 func (s *Step) evaluate(ctx context.Context, u *matchContext, job jobs.Job, previous candidates.JobMatch, existed bool, now time.Time) (candidates.JobMatch, error) {

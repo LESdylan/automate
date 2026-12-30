@@ -351,21 +351,26 @@ func TestClosing(t *testing.T) {
 			redue(t, f.store, src.SourceID, f.now)
 			tc.second(provider)
 			f.run(t, rg.Normal)
-			member := membership(t, f.store, src.SourceID, "1")
-			job, err := f.store.GetJob(t.Context(), jobID)
-			if tc.wantClosed {
-				if err != nil || member.State != "expired" || job.Status != jobs.Expired {
-					t.Fatalf("not closed: member %+v job %+v err %v", member, job, err)
-				}
-				if eventCount(t, f.store, events.JobExpired) != 1 {
-					t.Fatalf("closed events: %d", eventCount(t, f.store, events.JobExpired))
-				}
-			} else {
-				if err != nil || member.State != "active" || job.Status != jobs.Active {
-					t.Fatalf("closed unexpectedly: member %+v job %+v err %v", member, job, err)
-				}
-			}
+			assertClosingOutcome(t, f, src.SourceID, jobID, tc.wantClosed)
 		})
+	}
+}
+
+func assertClosingOutcome(t *testing.T, f fixture, sourceID, jobID string, wantClosed bool) {
+	t.Helper()
+	member := membership(t, f.store, sourceID, "1")
+	job, err := f.store.GetJob(t.Context(), jobID)
+	if wantClosed {
+		if err != nil || member.State != "expired" || job.Status != jobs.Expired {
+			t.Fatalf("not closed: member %+v job %+v err %v", member, job, err)
+		}
+		if eventCount(t, f.store, events.JobExpired) != 1 {
+			t.Fatalf("closed events: %d", eventCount(t, f.store, events.JobExpired))
+		}
+		return
+	}
+	if err != nil || member.State != "active" || job.Status != jobs.Active {
+		t.Fatalf("closed unexpectedly: member %+v job %+v err %v", member, job, err)
 	}
 }
 

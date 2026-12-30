@@ -285,6 +285,14 @@ state and that emergency disablement still works.
 While the schedule stays enabled, fund only bounded control polling and recovery from the
 emergency allocation (the band from 90% to 95%). Keep paused while quota data is unreliable.
 
+As built, a run that ends at the control step is not charged to the ledger: its reserved cost is
+zero for every resource. Read on the first deployment, 2026-12-30: 24 such runs and the ordinary run
+after them consumed 1,824 read units and 788 write units together, about 73 and 32 a run, and each
+paused run was one invocation of about 0.35 s. At one run a minute a paused month is 44,640 invocations that the ledger does not
+count. The first ordinary run after that stretch was charged all of it, exceeded its reservation and
+made the governor pause with `reservation overrun for dynamodb_read_units`; the capacity meter is
+now reset at the start of every run. A pause set that way is manual and ends only with `/resume`.
+
 ## Destroy
 
 Manual. Requires the owner's explicit approval. No script here runs destroy.

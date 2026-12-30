@@ -5,13 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
-	"strings"
-	"sync"
 	"time"
 
 	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/infrastructure/sqlstore"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -29,6 +27,7 @@ const (
 	defaultSchema       = "public"
 	defaultMaxOpenConns = 4
 	writeAttempts       = 3
+	purgeBatch          = sqlstore.PurgeBatch
 )
 
 func (o Options) normalize() (Options, error) {
@@ -51,15 +50,34 @@ func (o Options) normalize() (Options, error) {
 }
 
 type DB struct {
+	*sqlstore.DB
 	handle *sql.DB
 	schema string
-	mu     sync.RWMutex
-	clock  app.Clock
 }
 
-type systemClock struct{}
-
-func (systemClock) Now() time.Time { return time.Now() }
+var dialect = sqlstore.Dialect{
+	Name:           "postgres",
+	ForUpdate:      " FOR UPDATE",
+	Greatest:       "greatest",
+	OpenPeriodsSQL: "SELECT json_object_agg(period, true)::text FROM resource_reservations CROSS JOIN LATERAL json_array_elements_text(periods::json) AS p(period) WHERE state = 'OPEN'",
+	MinTime:        time.Time{},
+	Rebind:         sqlstore.RebindDollar,
+	TimeArg: func(t time.Time) any {
+		if t.IsZero() {
+			return nil
+		}
+		return t.UTC()
+	},
+	ScanTime: func(src any) (time.Time, error) {
+		v, ok := src.(time.Time)
+		if !ok {
+			return time.Time{}, fmt.Errorf("postgres time: unexpected %T", src)
+		}
+		return v.UTC(), nil
+	},
+	EncodeTimestamp: func(t time.Time) int64 { return t.UnixMicro() },
+	DecodeTimestamp: func(v int64) time.Time { return time.UnixMicro(v) },
+}
 
 func Open(ctx context.Context, dsn string, options Options) (*DB, error) {
 	options, err := options.normalize()
@@ -79,61 +97,17 @@ func Open(ctx context.Context, dsn string, options Options) (*DB, error) {
 	handle.SetMaxOpenConns(options.MaxOpenConns)
 	handle.SetMaxIdleConns(options.MaxOpenConns)
 	handle.SetConnMaxLifetime(options.ConnMaxLifetime)
-	db := &DB{handle: handle, schema: options.Schema, clock: systemClock{}}
+	db := &DB{handle: handle, schema: options.Schema}
 	if err := db.migrate(ctx); err != nil {
 		_ = handle.Close()
 		return nil, fmt.Errorf("open postgres schema %s: %w", options.Schema, err)
 	}
+	db.DB = sqlstore.New(handle, dialect, db.write, db.writeGovernor)
 	return db, nil
 }
 
-func (db *DB) Close() error {
-	if err := db.handle.Close(); err != nil {
-		return fmt.Errorf("close postgres: %w", err)
-	}
-	return nil
-}
-
-func (db *DB) SetClock(clock app.Clock) {
-	db.mu.Lock()
-	defer db.mu.Unlock()
-	db.clock = clock
-}
-
-func (db *DB) now() time.Time {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-	return db.clock.Now()
-}
-
-func (db *DB) Sources() app.SourceStore           { return store{db: db} }
-func (db *DB) Jobs() app.JobStore                 { return store{db: db} }
-func (db *DB) Matches() app.MatchStore            { return store{db: db} }
-func (db *DB) Applications() app.ApplicationStore { return store{db: db} }
-func (db *DB) Outbox() app.OutboxStore            { return store{db: db} }
-func (db *DB) Events() app.EventStore             { return store{db: db} }
-func (db *DB) State() app.StateStore              { return store{db: db} }
-func (db *DB) Governor() rg.Store                 { return store{db: db} }
-
-type store struct{ db *DB }
-
-const sqlSelect = "SELECT "
-
-var (
-	_ app.SourceStore      = store{}
-	_ app.JobStore         = store{}
-	_ app.MatchStore       = store{}
-	_ app.ApplicationStore = store{}
-	_ app.OutboxStore      = store{}
-	_ app.EventStore       = store{}
-	_ app.StateStore       = store{}
-	_ rg.Store             = store{}
-)
-
 type session interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 func exec(ctx context.Context, s session, query string, args ...any) (int64, error) {
@@ -226,69 +200,4 @@ func (db *DB) writeGovernor(ctx context.Context, fn func(*sql.Tx) error) error {
 		return fmt.Errorf("%w: %w", rg.ErrConflict, err)
 	}
 	return err
-}
-
-func (db *DB) writable(ctx context.Context, s session) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	want, ok := app.LeaseFromContext(ctx)
-	if !ok {
-		return nil
-	}
-	current, err := leaseRow(ctx, s, want.Name, true)
-	if err != nil {
-		return err
-	}
-	if !owns(current, want) || !db.now().Before(current.ValidUntil) {
-		return app.ErrConflict
-	}
-	return nil
-}
-
-type relation struct {
-	insert string
-	update string
-}
-
-func newRelation(name, columns string, key int) relation {
-	names := strings.Split(columns, ", ")
-	values := names[key : len(names)-1]
-	args := make([]string, len(names)-1)
-	for i := range args {
-		args[i] = "$" + strconv.Itoa(i+1)
-	}
-	sets := make([]string, 0, len(values)+1)
-	for _, column := range values {
-		sets = append(sets, column+" = excluded."+column)
-	}
-	insert := "INSERT INTO " + name + " (" + columns + ") VALUES (" + strings.Join(args, ", ") + ", 1) ON CONFLICT (" +
-		strings.Join(names[:key], ", ") + ") DO UPDATE SET " + strings.Join(append(sets, "version = 1"), ", ") + " WHERE " + name + ".version = 0"
-	updates := make([]string, 0, len(values)+1)
-	for i, column := range values {
-		updates = append(updates, column+" = $"+strconv.Itoa(i+1))
-	}
-	where := make([]string, 0, key+1)
-	n := len(values)
-	for _, column := range names[:key] {
-		n++
-		where = append(where, column+" = $"+strconv.Itoa(n))
-	}
-	where = append(where, "version = $"+strconv.Itoa(n+1))
-	update := "UPDATE " + name + " SET " + strings.Join(append(updates, "version = version + 1"), ", ") + " WHERE " + strings.Join(where, " AND ")
-	return relation{insert: insert, update: update}
-}
-
-func put(ctx context.Context, s session, expected int64, insert, update string, vals []any, key ...any) error {
-	if expected == 0 {
-		return written(exec(ctx, s, insert, append(slices.Clone(key), vals...)...))
-	}
-	return written(exec(ctx, s, update, append(append(slices.Clone(vals), key...), expected)...))
-}
-
-func forUpdate(query string, lock bool) string {
-	if lock {
-		return query + " FOR UPDATE"
-	}
-	return query
 }

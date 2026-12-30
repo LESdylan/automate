@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"encoding/base64"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/LESdylan/automate/internal/domain/events"
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/sqlstore"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
@@ -225,5 +227,17 @@ func TestPurgeBatchBound(t *testing.T) {
 				t.Fatalf("%d jobs left, want %d", got, phase.left)
 			}
 		})
+	}
+}
+
+func TestListDueResumesFromACursorAtTheZeroTime(t *testing.T) {
+	db, _ := openInternal(t, filepath.Join(t.TempDir(), "jobradar.db"))
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	enqueueRetention(t, db, "n1", "job1", at, at.Add(time.Hour))
+	through := at.Add(time.Minute)
+	cursor := base64.RawURLEncoding.EncodeToString([]byte(sqlstore.Scope("due", sqlstore.Stamp(through)) + sqlstore.Stamp(time.Time{}) + "#a"))
+	page, err := db.Outbox().ListDue(t.Context(), through, 10, cursor)
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("items %d, err %v", len(page.Items), err)
 	}
 }

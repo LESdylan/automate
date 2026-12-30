@@ -1,4 +1,4 @@
-package postgres
+package sqlstore
 
 import (
 	"context"
@@ -23,14 +23,12 @@ type stateRow struct {
 
 const stateColumns = "paused, manual_pause, reason, actor, changed_at, mode, margin_since, notice_version, event_count, host_cooldowns, events_lost_through, version"
 
-const saveStateSQL = "INSERT INTO system_state (state_key, " + stateColumns + ") VALUES ('STATE', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (state_key) DO UPDATE SET paused = excluded.paused, manual_pause = excluded.manual_pause, reason = excluded.reason, actor = excluded.actor, changed_at = excluded.changed_at, mode = excluded.mode, margin_since = excluded.margin_since, notice_version = excluded.notice_version, event_count = excluded.event_count, host_cooldowns = excluded.host_cooldowns, events_lost_through = excluded.events_lost_through, version = excluded.version WHERE system_state.version = excluded.version - 1"
-
-func readState(ctx context.Context, s session) (stateRow, error) {
+func (db *DB) readState(ctx context.Context, s session) (stateRow, error) {
 	var r stateRow
 	var reason, actor, cooldowns sql.NullString
-	var changed, margin sql.NullTime
+	changed, margin := db.dialect.timeTarget(), db.dialect.timeTarget()
 	var notice sql.NullInt64
-	err := s.QueryRowContext(ctx, "SELECT "+stateColumns+" FROM system_state WHERE state_key = 'STATE' FOR UPDATE").
+	err := s.QueryRowContext(ctx, db.stmts.readState).
 		Scan(&r.state.Paused, &r.state.ManualPause, &reason, &actor, &changed, &r.state.Mode, &margin,
 			&notice, &r.state.EventCount, &cooldowns, &r.lostThrough, &r.state.Version)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -39,29 +37,29 @@ func readState(ctx context.Context, s session) (stateRow, error) {
 	if err != nil {
 		return stateRow{}, err
 	}
-	var d decoder
+	var dec decoder
 	stamps := map[string]int64{}
-	d.json(cooldowns, &stamps)
-	if d.err != nil {
-		return stateRow{}, d.err
+	dec.json(cooldowns, &stamps)
+	if dec.err != nil {
+		return stateRow{}, dec.err
 	}
 	if cooldowns.Valid {
 		r.state.HostCooldowns = make(map[string]time.Time, len(stamps))
 		for host, at := range stamps {
-			r.state.HostCooldowns[host] = time.UnixMicro(at).UTC()
+			r.state.HostCooldowns[host] = db.dialect.DecodeTimestamp(at).UTC()
 		}
 	}
 	r.state.Reason, r.state.Actor = text(reason), text(actor)
-	r.state.ChangedAt, r.state.MarginSince = utcPtr(changed), utcPtr(margin)
+	r.state.ChangedAt, r.state.MarginSince = changed.instantPtr(), margin.instantPtr()
 	r.state.NoticeVersion = integer(notice)
 	return r, nil
 }
 
-func saveState(ctx context.Context, s session, r stateRow) error {
+func (db *DB) saveState(ctx context.Context, s session, r stateRow) error {
 	var e encoder
 	stamps := map[string]int64{}
 	for host, at := range r.state.HostCooldowns {
-		stamps[host] = at.UnixMicro()
+		stamps[host] = db.dialect.EncodeTimestamp(at)
 	}
 	var cooldowns any
 	if r.state.HostCooldowns != nil {
@@ -69,13 +67,13 @@ func saveState(ctx context.Context, s session, r stateRow) error {
 	}
 	args := []any{
 		r.state.Paused, r.state.ManualPause, optionalText(r.state.Reason), optionalText(r.state.Actor),
-		instantPtr(r.state.ChangedAt), r.state.Mode, instantPtr(r.state.MarginSince),
+		db.dialect.timePtrArg(r.state.ChangedAt), r.state.Mode, db.dialect.timePtrArg(r.state.MarginSince),
 		optionalInteger(r.state.NoticeVersion), r.state.EventCount, cooldowns, r.lostThrough, r.state.Version,
 	}
 	if e.err != nil {
 		return e.err
 	}
-	return written(exec(ctx, s, saveStateSQL, args...))
+	return written(db.exec(ctx, s, db.stmts.saveState, args...))
 }
 
 func (s store) GetState(ctx context.Context) (domain.SystemState, error) {
@@ -84,7 +82,7 @@ func (s store) GetState(ctx context.Context) (domain.SystemState, error) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		row, err := readState(ctx, tx)
+		row, err := s.db.readState(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -106,7 +104,7 @@ func (s store) PutState(ctx context.Context, v domain.SystemState, expected int6
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		row, err := readState(ctx, tx)
+		row, err := s.db.readState(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -117,40 +115,37 @@ func (s store) PutState(ctx context.Context, v domain.SystemState, expected int6
 			return fmt.Errorf("state: %w", err)
 		}
 		v.Version, v.EventCount = expected+1, row.state.EventCount
-		return saveState(ctx, tx, stateRow{state: v, lostThrough: row.lostThrough})
+		return s.db.saveState(ctx, tx, stateRow{state: v, lostThrough: row.lostThrough})
 	})
 }
 
 const leaseColumns = "name, owner, fence, acquired_at, valid_until, version"
 
-const saveLeaseSQL = "INSERT INTO scheduler_leases (" + leaseColumns + ") VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (name) DO UPDATE SET owner = excluded.owner, fence = excluded.fence, acquired_at = excluded.acquired_at, valid_until = excluded.valid_until, version = excluded.version WHERE scheduler_leases.version = excluded.version - 1"
-
-func scanLease(row scanner) (domain.SchedulerLease, error) {
+func (d Dialect) scanLease(row scanner) (domain.SchedulerLease, error) {
 	var v domain.SchedulerLease
 	var owner sql.NullString
-	var acquired, valid sql.NullTime
+	acquired, valid := d.timeTarget(), d.timeTarget()
 	if err := row.Scan(&v.Name, &owner, &v.Fence, &acquired, &valid, &v.Version); err != nil {
 		return domain.SchedulerLease{}, err
 	}
-	v.Owner, v.AcquiredAt, v.ValidUntil = text(owner), utc(acquired), utc(valid)
+	v.Owner, v.AcquiredAt, v.ValidUntil = text(owner), acquired.instant(), valid.instant()
 	return v, nil
 }
 
-func leaseRow(ctx context.Context, s session, name string, lock bool) (domain.SchedulerLease, error) {
-	v, err := scanLease(s.QueryRowContext(ctx,
-		forUpdate("SELECT "+leaseColumns+" FROM scheduler_leases WHERE name = $1", lock), name))
+func (db *DB) leaseRow(ctx context.Context, s session, query, name string) (domain.SchedulerLease, error) {
+	v, err := db.dialect.scanLease(s.QueryRowContext(ctx, query, name))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.SchedulerLease{}, nil
 	}
 	return v, err
 }
 
-func saveLease(ctx context.Context, s session, v domain.SchedulerLease) error {
-	return written(exec(ctx, s, saveLeaseSQL, v.Name, optionalText(v.Owner), v.Fence, instant(v.AcquiredAt), instant(v.ValidUntil), v.Version))
+func (db *DB) saveLease(ctx context.Context, s session, v domain.SchedulerLease) error {
+	return written(db.exec(ctx, s, db.stmts.saveLease, v.Name, optionalText(v.Owner), v.Fence, db.dialect.TimeArg(v.AcquiredAt), db.dialect.TimeArg(v.ValidUntil), v.Version))
 }
 
 func (s store) GetLease(ctx context.Context, name string) (domain.SchedulerLease, error) {
-	v, err := leaseRow(ctx, s.db.handle, name, false)
+	v, err := s.db.leaseRow(ctx, s.db.handle, s.db.stmts.selectLease, name)
 	if err != nil {
 		return domain.SchedulerLease{}, err
 	}
@@ -166,7 +161,7 @@ func (s store) AcquireLease(ctx context.Context, name, owner string, ttl time.Du
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		old, err := leaseRow(ctx, tx, name, true)
+		old, err := s.db.leaseRow(ctx, tx, s.db.stmts.selectLeaseLock, name)
 		if err != nil {
 			return err
 		}
@@ -180,7 +175,7 @@ func (s store) AcquireLease(ctx context.Context, name, owner string, ttl time.Du
 		if err := v.Validate(); err != nil {
 			return fmt.Errorf("acquire lease: %w", err)
 		}
-		if err := saveLease(ctx, tx, v); err != nil {
+		if err := s.db.saveLease(ctx, tx, v); err != nil {
 			return err
 		}
 		out = v
@@ -195,7 +190,7 @@ func (s store) RenewLease(ctx context.Context, l domain.SchedulerLease, ttl time
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		v, err := leaseRow(ctx, tx, l.Name, true)
+		v, err := s.db.leaseRow(ctx, tx, s.db.stmts.selectLeaseLock, l.Name)
 		if err != nil {
 			return err
 		}
@@ -203,7 +198,7 @@ func (s store) RenewLease(ctx context.Context, l domain.SchedulerLease, ttl time
 			return app.ErrConflict
 		}
 		v.ValidUntil, v.Version = now.Add(ttl), v.Version+1
-		if err := saveLease(ctx, tx, v); err != nil {
+		if err := s.db.saveLease(ctx, tx, v); err != nil {
 			return err
 		}
 		out = v
@@ -217,7 +212,7 @@ func (s store) ReleaseLease(ctx context.Context, l domain.SchedulerLease) error 
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		v, err := leaseRow(ctx, tx, l.Name, true)
+		v, err := s.db.leaseRow(ctx, tx, s.db.stmts.selectLeaseLock, l.Name)
 		if err != nil {
 			return err
 		}
@@ -225,17 +220,14 @@ func (s store) ReleaseLease(ctx context.Context, l domain.SchedulerLease) error 
 			return app.ErrConflict
 		}
 		v.Owner, v.Version = nil, v.Version+1
-		return saveLease(ctx, tx, v)
+		return s.db.saveLease(ctx, tx, v)
 	})
 }
 
-const saveCursorSQL = "INSERT INTO cursors (consumer, after_id, version) VALUES ($1, $2, $3) ON CONFLICT (consumer) DO UPDATE SET after_id = excluded.after_id, version = excluded.version WHERE cursors.version = excluded.version - 1"
-
-func cursorRow(ctx context.Context, s session, consumer string, lock bool) (domain.Cursor, error) {
+func cursorRow(ctx context.Context, s session, query, consumer string) (domain.Cursor, error) {
 	var v domain.Cursor
 	var after sql.NullString
-	err := s.QueryRowContext(ctx, forUpdate("SELECT consumer, after_id, version FROM cursors WHERE consumer = $1", lock), consumer).
-		Scan(&v.Consumer, &after, &v.Version)
+	err := s.QueryRowContext(ctx, query, consumer).Scan(&v.Consumer, &after, &v.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Cursor{}, nil
 	}
@@ -244,7 +236,7 @@ func cursorRow(ctx context.Context, s session, consumer string, lock bool) (doma
 }
 
 func (s store) GetCursor(ctx context.Context, consumer string) (domain.Cursor, error) {
-	v, err := cursorRow(ctx, s.db.handle, consumer, false)
+	v, err := cursorRow(ctx, s.db.handle, s.db.stmts.selectCursor, consumer)
 	if err != nil {
 		return domain.Cursor{}, err
 	}
@@ -274,7 +266,7 @@ func (s store) AdvanceCursor(ctx context.Context, consumer, after string, expect
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		c, err := cursorRow(ctx, tx, consumer, true)
+		c, err := cursorRow(ctx, tx, s.db.stmts.selectCursorLock, consumer)
 		if err != nil {
 			return err
 		}
@@ -285,16 +277,14 @@ func (s store) AdvanceCursor(ctx context.Context, consumer, after string, expect
 		if err := next.Validate(); err != nil {
 			return fmt.Errorf("advance cursor: %w", err)
 		}
-		return written(exec(ctx, tx, saveCursorSQL, next.Consumer, after, next.Version))
+		return written(s.db.exec(ctx, tx, s.db.stmts.saveCursor, next.Consumer, after, next.Version))
 	})
 }
 
-const saveOffsetSQL = "INSERT INTO telegram_offsets (bot_key, next_update_id, version) VALUES ('OFFSET', $1, $2) ON CONFLICT (bot_key) DO UPDATE SET next_update_id = excluded.next_update_id, version = excluded.version WHERE telegram_offsets.version = excluded.version - 1"
-
-func offsetRow(ctx context.Context, s session, lock bool) (domain.TelegramOffset, error) {
+func offsetRow(ctx context.Context, s session, query string) (domain.TelegramOffset, error) {
 	var v domain.TelegramOffset
 	var next sql.NullInt64
-	err := s.QueryRowContext(ctx, forUpdate("SELECT next_update_id, version FROM telegram_offsets WHERE bot_key = 'OFFSET'", lock)).Scan(&next, &v.Version)
+	err := s.QueryRowContext(ctx, query).Scan(&next, &v.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.TelegramOffset{}, nil
 	}
@@ -303,7 +293,7 @@ func offsetRow(ctx context.Context, s session, lock bool) (domain.TelegramOffset
 }
 
 func (s store) GetTelegramOffset(ctx context.Context) (domain.TelegramOffset, error) {
-	v, err := offsetRow(ctx, s.db.handle, false)
+	v, err := offsetRow(ctx, s.db.handle, s.db.stmts.selectOffset)
 	if err != nil {
 		return domain.TelegramOffset{}, err
 	}
@@ -318,7 +308,7 @@ func (s store) AdvanceTelegramOffset(ctx context.Context, next int64, expected *
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		current, err := offsetRow(ctx, tx, true)
+		current, err := offsetRow(ctx, tx, s.db.stmts.selectOffsetLock)
 		if err != nil {
 			return err
 		}
@@ -329,6 +319,6 @@ func (s store) AdvanceTelegramOffset(ctx context.Context, next int64, expected *
 		if old != nil && next == *old {
 			return nil
 		}
-		return written(exec(ctx, tx, saveOffsetSQL, next, current.Version+1))
+		return written(s.db.exec(ctx, tx, s.db.stmts.saveOffset, next, current.Version+1))
 	})
 }

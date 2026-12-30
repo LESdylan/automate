@@ -15,6 +15,7 @@ import (
 	"github.com/LESdylan/automate/internal/domain/events"
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/sqlstore"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	"github.com/LESdylan/automate/tests/contracts"
 )
@@ -195,7 +196,7 @@ func TestCursorUpperBound(t *testing.T) {
 	seedPages(t, db)
 	ctx := t.Context()
 	now := contracts.Now()
-	beyond := base64.RawURLEncoding.EncodeToString([]byte(scope("due", stamp(now)) + stamp(now) + "$"))
+	beyond := base64.RawURLEncoding.EncodeToString([]byte(sqlstore.Scope("due", sqlstore.Stamp(now)) + sqlstore.Stamp(now) + "$"))
 	if _, err := db.Outbox().ListDue(ctx, now, 1, beyond); !errors.Is(err, app.ErrInvalidCursor) {
 		t.Fatalf("got %v, want %v", err, app.ErrInvalidCursor)
 	}

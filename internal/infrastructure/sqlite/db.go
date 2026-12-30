@@ -5,24 +5,44 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sync"
+	"math"
 	"time"
 
 	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/infrastructure/sqlstore"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	driver "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
 type DB struct {
+	*sqlstore.DB
 	handle *sql.DB
-	mu     sync.RWMutex
-	clock  app.Clock
 }
 
-type systemClock struct{}
+const purgeBatch = sqlstore.PurgeBatch
 
-func (systemClock) Now() time.Time { return time.Now() }
+var dialect = sqlstore.Dialect{
+	Name:           "sqlite",
+	Greatest:       "MAX",
+	OpenPeriodsSQL: "SELECT json_group_object(p.value, json('true')) FROM resource_reservations AS r, json_each(r.periods) AS p WHERE r.state = 'OPEN'",
+	MinTime:        int64(math.MinInt64),
+	TimeArg: func(t time.Time) any {
+		if t.IsZero() {
+			return nil
+		}
+		return t.UnixMilli()
+	},
+	ScanTime: func(src any) (time.Time, error) {
+		v, ok := src.(int64)
+		if !ok {
+			return time.Time{}, fmt.Errorf("sqlite time: unexpected %T", src)
+		}
+		return time.UnixMilli(v).UTC(), nil
+	},
+	EncodeTimestamp: func(t time.Time) int64 { return t.UnixMilli() },
+	DecodeTimestamp: func(v int64) time.Time { return time.UnixMilli(v) },
+}
 
 func Open(ctx context.Context, path string) (*DB, error) {
 	handle, err := sql.Open("sqlite", path)
@@ -31,7 +51,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	}
 	handle.SetMaxOpenConns(1)
 	handle.SetMaxIdleConns(1)
-	db := &DB{handle: handle, clock: systemClock{}}
+	db := &DB{handle: handle}
 	for _, pragma := range []string{
 		"PRAGMA journal_mode=WAL",
 		"PRAGMA busy_timeout=5000",
@@ -47,78 +67,8 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		_ = handle.Close()
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
+	db.DB = sqlstore.New(handle, dialect, db.write, db.writeGovernor)
 	return db, nil
-}
-
-func (db *DB) Close() error {
-	if err := db.handle.Close(); err != nil {
-		return fmt.Errorf("close sqlite: %w", err)
-	}
-	return nil
-}
-
-func (db *DB) SetClock(clock app.Clock) {
-	db.mu.Lock()
-	defer db.mu.Unlock()
-	db.clock = clock
-}
-
-func (db *DB) now() time.Time {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-	return db.clock.Now()
-}
-
-func (db *DB) Sources() app.SourceStore           { return store{db: db} }
-func (db *DB) Jobs() app.JobStore                 { return store{db: db} }
-func (db *DB) Matches() app.MatchStore            { return store{db: db} }
-func (db *DB) Applications() app.ApplicationStore { return store{db: db} }
-func (db *DB) Outbox() app.OutboxStore            { return store{db: db} }
-func (db *DB) Events() app.EventStore             { return store{db: db} }
-func (db *DB) State() app.StateStore              { return store{db: db} }
-func (db *DB) Governor() rg.Store                 { return store{db: db} }
-
-type store struct{ db *DB }
-
-const sqlSelect = "SELECT "
-
-var (
-	_ app.SourceStore      = store{}
-	_ app.JobStore         = store{}
-	_ app.MatchStore       = store{}
-	_ app.ApplicationStore = store{}
-	_ app.OutboxStore      = store{}
-	_ app.EventStore       = store{}
-	_ app.StateStore       = store{}
-	_ rg.Store             = store{}
-)
-
-type session interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
-
-func exec(ctx context.Context, s session, query string, args ...any) (int64, error) {
-	result, err := s.ExecContext(ctx, query, args...)
-	if err != nil {
-		return 0, fmt.Errorf("sqlite exec: %w", err)
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("sqlite rows affected: %w", err)
-	}
-	return n, nil
-}
-
-func written(n int64, err error) error {
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return app.ErrConflict
-	}
-	return nil
 }
 
 func constraint(err error) bool {
@@ -165,22 +115,4 @@ func (db *DB) writeGovernor(ctx context.Context, fn func(*sql.Tx) error) error {
 		return rg.ErrConflict
 	}
 	return err
-}
-
-func (db *DB) writable(ctx context.Context, s session) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	want, ok := app.LeaseFromContext(ctx)
-	if !ok {
-		return nil
-	}
-	current, err := leaseRow(ctx, s, want.Name)
-	if err != nil {
-		return err
-	}
-	if !owns(current, want) || !db.now().Before(current.ValidUntil) {
-		return app.ErrConflict
-	}
-	return nil
 }

@@ -4,12 +4,18 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - containedctx
     - copyloopvar
     - errorlint
+    - gocognit
     - gosec
     - misspell
     - noctx
+    - predeclared
     - unconvert
+  settings:
+    gocognit:
+      min-complexity: 15
 
 issues:
   max-issues-per-linter: 0

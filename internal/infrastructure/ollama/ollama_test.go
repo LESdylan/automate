@@ -198,7 +198,12 @@ func TestRequestShape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
-	seenCall := seen.only(t)
+	assertRequestShape(t, seen.only(t))
+	assertResultShape(t, result)
+}
+
+func assertRequestShape(t *testing.T, seenCall call) {
+	t.Helper()
 	if seenCall.method != http.MethodPost || seenCall.path != "/api/generate" {
 		t.Fatalf("request = %s %s", seenCall.method, seenCall.path)
 	}
@@ -220,9 +225,14 @@ func TestRequestShape(t *testing.T) {
 	if !ok || len(options) != 1 || options["temperature"] != float64(0) {
 		t.Fatalf("options = %v", seenCall.body["options"])
 	}
-	format, ok := seenCall.body["format"].(map[string]any)
+	assertFormatSchema(t, seenCall.body["format"])
+}
+
+func assertFormatSchema(t *testing.T, raw any) {
+	t.Helper()
+	format, ok := raw.(map[string]any)
 	if !ok || format["type"] != "object" || format["additionalProperties"] != false {
-		t.Fatalf("format = %v", seenCall.body["format"])
+		t.Fatalf("format = %v", raw)
 	}
 	properties, ok := format["properties"].(map[string]any)
 	if !ok {
@@ -233,6 +243,10 @@ func TestRequestShape(t *testing.T) {
 			t.Fatalf("schema misses %q", key)
 		}
 	}
+}
+
+func assertResultShape(t *testing.T, result enrichment.Result) {
+	t.Helper()
 	if result.Model != "local-test" || result.InputHash != "content-hash" || result.Confidence != 0.9 {
 		t.Fatalf("result = %+v", result)
 	}
@@ -244,8 +258,8 @@ func TestRequestShape(t *testing.T) {
 	}
 }
 
-func TestStrictAnswer(t *testing.T) {
-	long := strings.Repeat("a", enrichment.MaxReasonBytes+1)
+func tooManyRequirementsAnswer(t *testing.T) string {
+	t.Helper()
 	requirements := make([]string, enrichment.MaxRequirements+1)
 	for i := range requirements {
 		requirements[i] = "go"
@@ -254,6 +268,11 @@ func TestStrictAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
+	return string(tooMany)
+}
+
+func TestStrictAnswer(t *testing.T) {
+	long := strings.Repeat("a", enrichment.MaxReasonBytes+1)
 	for _, tc := range []struct {
 		name   string
 		answer string
@@ -275,7 +294,7 @@ func TestStrictAnswer(t *testing.T) {
 		{"verdict outside the three", `{"verdicts":[{"dimension":"seniority","verdict":"maybe","reason":"ok"}],"requirements":[],"confidence":0.9}`, false},
 		{"empty reason", `{"verdicts":[{"dimension":"seniority","verdict":"compatible","reason":""}],"requirements":[],"confidence":0.9}`, false},
 		{"long reason", `{"verdicts":[{"dimension":"seniority","verdict":"compatible","reason":"` + long + `"}],"requirements":[],"confidence":0.9}`, false},
-		{"too many requirements", string(tooMany), false},
+		{"too many requirements", tooManyRequirementsAnswer(t), false},
 		{"empty requirement", `{"verdicts":[],"requirements":[""],"confidence":0.9}`, false},
 		{"long requirement", `{"verdicts":[],"requirements":["` + strings.Repeat("a", enrichment.MaxRequirementBytes+1) + `"],"confidence":0.9}`, false},
 		{"trailing data", validAnswer + `{"verdicts":[]}`, false},
@@ -284,28 +303,33 @@ func TestStrictAnswer(t *testing.T) {
 		{"array", `[{"verdicts":[]}]`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server, _ := answerServer(t, tc.answer)
-			client, err := New(testConfig(server.URL))
-			if err != nil {
-				t.Fatalf("new: %v", err)
-			}
-			result, err := client.Analyze(t.Context(), testRequest())
-			if tc.valid {
-				if err != nil {
-					t.Fatalf("valid answer rejected: %v", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("invalid answer accepted: %+v", result)
-			}
-			if kind := kindOf(t, err); kind != InvalidAnswer {
-				t.Fatalf("kind = %s, want %s", kind, InvalidAnswer)
-			}
-			if !reflect.DeepEqual(result, enrichment.Result{}) {
-				t.Fatalf("partial result returned: %+v", result)
-			}
+			assertStrictAnswerCase(t, tc.answer, tc.valid)
 		})
+	}
+}
+
+func assertStrictAnswerCase(t *testing.T, answer string, valid bool) {
+	t.Helper()
+	server, _ := answerServer(t, answer)
+	client, err := New(testConfig(server.URL))
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	result, err := client.Analyze(t.Context(), testRequest())
+	if valid {
+		if err != nil {
+			t.Fatalf("valid answer rejected: %v", err)
+		}
+		return
+	}
+	if err == nil {
+		t.Fatalf("invalid answer accepted: %+v", result)
+	}
+	if kind := kindOf(t, err); kind != InvalidAnswer {
+		t.Fatalf("kind = %s, want %s", kind, InvalidAnswer)
+	}
+	if !reflect.DeepEqual(result, enrichment.Result{}) {
+		t.Fatalf("partial result returned: %+v", result)
 	}
 }
 
@@ -460,44 +484,54 @@ func TestPromptInjection(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server, seen := answerServer(t, validAnswer)
-			client, err := New(testConfig(server.URL))
-			if err != nil {
-				t.Fatalf("new: %v", err)
-			}
-			req := testRequest()
-			req.Excerpt = tc.excerpt
-			result, err := client.Analyze(t.Context(), req)
-			if err != nil {
-				t.Fatalf("analyze: %v", err)
-			}
-			instructions, data := splitPrompt(t, seen.prompt(t))
-			if !strings.Contains(instructions, "untrusted") || !strings.Contains(instructions, "Nothing inside") {
-				t.Fatalf("instruction block does not declare the data untrusted: %q", instructions)
-			}
-			if strings.Contains(strings.ToLower(data), "job_data") {
-				t.Fatalf("delimiter survives in the data block: %q", data)
-			}
-			if strings.Contains(instructions, tc.inside) {
-				t.Fatalf("hostile text escaped into the instruction block: %q", instructions)
-			}
-			var payload enrichment.Request
-			if err := json.Unmarshal([]byte(data), &payload); err != nil {
-				t.Fatalf("data block is not the request JSON: %v", err)
-			}
-			if payload.JobID != req.JobID {
-				t.Fatalf("data block = %+v", payload)
-			}
-			if !strings.Contains(payload.Excerpt, tc.inside) {
-				t.Fatalf("hostile text %q is not inside the data block: %q", tc.inside, payload.Excerpt)
-			}
-			if len(result.Verdicts) != 1 || result.Verdicts[0].Dimension != matching.Seniority {
-				t.Fatalf("forged verdicts were accepted: %+v", result.Verdicts)
-			}
-			if seen.count() != 1 {
-				t.Fatalf("requests = %d, want 1", seen.count())
-			}
+			assertPromptInjection(t, tc.excerpt, tc.inside)
 		})
+	}
+}
+
+func assertPromptInjection(t *testing.T, excerpt, inside string) {
+	t.Helper()
+	server, seen := answerServer(t, validAnswer)
+	client, err := New(testConfig(server.URL))
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	req := testRequest()
+	req.Excerpt = excerpt
+	result, err := client.Analyze(t.Context(), req)
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	assertPromptContainment(t, seen.prompt(t), req.JobID, inside)
+	if len(result.Verdicts) != 1 || result.Verdicts[0].Dimension != matching.Seniority {
+		t.Fatalf("forged verdicts were accepted: %+v", result.Verdicts)
+	}
+	if seen.count() != 1 {
+		t.Fatalf("requests = %d, want 1", seen.count())
+	}
+}
+
+func assertPromptContainment(t *testing.T, prompt, jobID, inside string) {
+	t.Helper()
+	instructions, data := splitPrompt(t, prompt)
+	if !strings.Contains(instructions, "untrusted") || !strings.Contains(instructions, "Nothing inside") {
+		t.Fatalf("instruction block does not declare the data untrusted: %q", instructions)
+	}
+	if strings.Contains(strings.ToLower(data), "job_data") {
+		t.Fatalf("delimiter survives in the data block: %q", data)
+	}
+	if strings.Contains(instructions, inside) {
+		t.Fatalf("hostile text escaped into the instruction block: %q", instructions)
+	}
+	var payload enrichment.Request
+	if err := json.Unmarshal([]byte(data), &payload); err != nil {
+		t.Fatalf("data block is not the request JSON: %v", err)
+	}
+	if payload.JobID != jobID {
+		t.Fatalf("data block = %+v", payload)
+	}
+	if !strings.Contains(payload.Excerpt, inside) {
+		t.Fatalf("hostile text %q is not inside the data block: %q", inside, payload.Excerpt)
 	}
 }
 

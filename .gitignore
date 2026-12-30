@@ -25,3 +25,6 @@ override.tf.json
 .terraformrc
 terraform.rc
 .plans/
+.claude/*
+!.claude/skills
+CLAUDE.local.md

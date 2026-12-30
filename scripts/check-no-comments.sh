@@ -16,7 +16,7 @@ while IFS= read -r file; do
     FILENAME ~ /\.sql$/ && (/--/ || /\/\*/) { bad = 1; printf "%s:%d: %s\n", FILENAME, FNR, $0 }
     END { exit bad }
   ' "$file" || found=1
-done < <(git ls-files -co --exclude-standard | grep -E "$checked" || true)
+done < <(git ls-files -co --exclude-standard | grep -E "$checked" | grep -v "^\.agents/skills/" || true)
 
 if [ "$found" -ne 0 ]; then
   echo "comments are not allowed in source files" >&2

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func dueFixture(now time.Time) []sources.Source {
@@ -243,25 +243,27 @@ func TestSelectLeavesInputUntouched(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("selection: %v", ids(got))
 	}
-	for _, s := range got {
-		if s.SourceID == "lever:broken" && s.State != sources.HalfOpen {
-			t.Errorf("probe state: %s", s.State)
-		}
-	}
+	checkProbeState(t, got, "lever:broken")
 	probes := Select(p, all, ModeNormal, now, Budget{MaxFetches: 10})
-	count := 0
-	for _, s := range probes {
-		if s.SourceID == "lever:broken" {
-			count++
-			if s.State != sources.HalfOpen {
-				t.Errorf("probe state: %s", s.State)
-			}
-		}
-	}
+	count := checkProbeState(t, probes, "lever:broken")
 	if count != 1 {
 		t.Errorf("half open probes: got %d want 1", count)
 	}
 	if all[len(all)-1].State != sources.Open {
 		t.Errorf("input breaker state changed: %s", all[len(all)-1].State)
 	}
+}
+
+func checkProbeState(t *testing.T, selected []sources.Source, id string) int {
+	t.Helper()
+	count := 0
+	for _, s := range selected {
+		if s.SourceID == id {
+			count++
+			if s.State != sources.HalfOpen {
+				t.Errorf("probe state: %s", s.State)
+			}
+		}
+	}
+	return count
 }

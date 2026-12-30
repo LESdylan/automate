@@ -27,3 +27,6 @@ coverage.out
 *.tfstate.*
 *.tfvars
 configs/candidate.json
+.agents
+.claude
+CLAUDE.md

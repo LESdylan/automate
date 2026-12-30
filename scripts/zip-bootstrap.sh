@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 2 ]; then
+if [[ "$#" -ne 2 ]]; then
   printf 'usage: %s <binary> <zip>\n' "${BASH_SOURCE[0]}" >&2
   exit 2
 fi
 
-python3 - "$1" "$2" <<'PY'
+binary="$1"
+archive="$2"
+
+python3 - "$binary" "$archive" <<'PY'
 import os
 import sys
 import zipfile

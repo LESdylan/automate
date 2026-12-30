@@ -12,18 +12,18 @@ import (
 	"sync/atomic"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/dedup"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/matching"
-	"github.com/univers42/jobRadar42/internal/domain/normalize"
-	"github.com/univers42/jobRadar42/internal/domain/scheduling"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/dedup"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/matching"
+	"github.com/LESdylan/automate/internal/domain/normalize"
+	"github.com/LESdylan/automate/internal/domain/scheduling"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
 )
 
 const pageSize = 100
@@ -153,20 +153,29 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 		if run.Remaining() < s.cfg.SourceBudget {
 			break
 		}
-		if err := s.process(ctx, run, src, mode, people); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if endsStep(err) {
-				return err
-			}
-			if failErr := s.fail(ctx, src, mode, s.deps.Clock.Now(), err); failErr != nil {
-				if endsStep(failErr) {
-					return failErr
-				}
-				s.unreported.Add(1)
-			}
+		if err := s.runSource(ctx, run, src, mode, people); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func (s *Step) runSource(ctx context.Context, run *tick.Run, src sources.Source, mode scheduling.Mode, people *audience) error {
+	err := s.process(ctx, run, src, mode, people)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if endsStep(err) {
+		return err
+	}
+	if failErr := s.fail(ctx, src, mode, s.deps.Clock.Now(), err); failErr != nil {
+		if endsStep(failErr) {
+			return failErr
+		}
+		s.unreported.Add(1)
 	}
 	return nil
 }
@@ -197,7 +206,7 @@ func (s *Step) process(ctx context.Context, run *tick.Run, src sources.Source, m
 		_, err := s.persistSource(ctx, updated, src.Version)
 		return err
 	}
-	if err := s.sync(ctx, run, src, mode, now, postings, next, people); err != nil {
+	if err := s.sync(ctx, syncRequest{run: run, src: src, mode: mode, now: now, postings: postings, next: next, people: people}); err != nil {
 		return storageError{cause: err}
 	}
 	return nil
@@ -242,11 +251,37 @@ func (st *syncState) skipConflict(externalID string) {
 	st.skippedMembers[externalID] = true
 }
 
-func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode scheduling.Mode, now time.Time, postings []jobs.Posting, next sources.CacheState, people *audience) error {
-	members, err := s.listMemberships(ctx, src.SourceID)
+type syncRequest struct {
+	run      *tick.Run
+	src      sources.Source
+	mode     scheduling.Mode
+	now      time.Time
+	postings []jobs.Posting
+	next     sources.CacheState
+	people   *audience
+}
+
+func (s *Step) sync(ctx context.Context, req syncRequest) error {
+	members, err := s.listMemberships(ctx, req.src.SourceID)
 	if err != nil {
 		return err
 	}
+	st := newSyncState(req.src, members, req.postings, req.people)
+	if err := s.resumePendingAbsent(ctx, st, members, req.now); err != nil {
+		return err
+	}
+	if err := s.processPostings(ctx, st, req.postings, req.now); err != nil {
+		return err
+	}
+	req.run.Counters.Add(tick.Counters{Items: st.processed})
+	s.skipped.Add(st.skipped)
+	if err := s.closeAbsent(ctx, st, members, req.now); err != nil {
+		return err
+	}
+	return s.finishSync(ctx, st, req.mode, req.now, req.next)
+}
+
+func newSyncState(src sources.Source, members []sources.Membership, postings []jobs.Posting, people *audience) *syncState {
 	st := &syncState{
 		src:            src,
 		members:        make(map[string]sources.Membership, len(members)),
@@ -263,6 +298,10 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 	for _, posting := range postings {
 		st.present[posting.ExternalID] = true
 	}
+	return st
+}
+
+func (s *Step) resumePendingAbsent(ctx context.Context, st *syncState, members []sources.Membership, now time.Time) error {
 	for _, m := range members {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -270,28 +309,35 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 		if !m.PendingMatch || st.present[m.ExternalID] {
 			continue
 		}
-		if err := s.resume(ctx, st, m, now); err != nil {
-			if !errors.Is(err, errSkipJob) {
-				return err
-			}
-			st.conflictSkipped = true
-			st.skippedMembers[m.ExternalID] = true
+		if err := s.resumeOrSkip(ctx, st, m, now); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func (s *Step) resumeOrSkip(ctx context.Context, st *syncState, m sources.Membership, now time.Time) error {
+	if err := s.resume(ctx, st, m, now); err != nil {
+		if !errors.Is(err, errSkipJob) {
+			return err
+		}
+		st.conflictSkipped = true
+		st.skippedMembers[m.ExternalID] = true
+	}
+	return nil
+}
+
+func (s *Step) processPostings(ctx context.Context, st *syncState, postings []jobs.Posting, now time.Time) error {
 	for _, posting := range postings {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		job, err := normalize.Job(s.cfg.Lexicon, src, posting, now)
+		job, err := normalize.Job(s.cfg.Lexicon, st.src, posting, now)
 		if err != nil {
 			st.skipped++
 			if member, ok := st.members[posting.ExternalID]; ok && member.PendingMatch {
-				if err := s.resume(ctx, st, member, now); err != nil {
-					if !errors.Is(err, errSkipJob) {
-						return err
-					}
-					st.conflictSkipped = true
-					st.skippedMembers[posting.ExternalID] = true
+				if err := s.resumeOrSkip(ctx, st, member, now); err != nil {
+					return err
 				}
 			}
 			continue
@@ -301,11 +347,10 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 			return err
 		}
 	}
-	run.Counters.Add(tick.Counters{Items: st.processed})
-	s.skipped.Add(st.skipped)
-	if err := s.closeAbsent(ctx, st, members, now); err != nil {
-		return err
-	}
+	return nil
+}
+
+func (s *Step) finishSync(ctx context.Context, st *syncState, mode scheduling.Mode, now time.Time, next sources.CacheState) error {
 	pending, waiting := st.conflictSkipped, false
 	for _, m := range st.members {
 		if m.PendingMatch && st.deferred[m.ExternalID] {
@@ -326,7 +371,7 @@ func (s *Step) sync(ctx context.Context, run *tick.Run, src sources.Source, mode
 	updated.SyncPending = waiting
 	updated.Cache = next
 	updated = s.schedule(updated, mode, now)
-	_, err = s.persistSource(ctx, updated, st.src.Version)
+	_, err := s.persistSource(ctx, updated, st.src.Version)
 	return err
 }
 
@@ -348,21 +393,29 @@ func (s *Step) beginSync(ctx context.Context, st *syncState) error {
 func (s *Step) applyPosting(ctx context.Context, st *syncState, job jobs.Job, now time.Time) error {
 	member, known := st.members[job.ExternalID]
 	if known && member.State == "active" && member.ContentHash == job.ContentHash {
-		if !member.PendingMatch {
-			if st.loadedPending {
-				return s.reactivateUnchanged(ctx, st, member, now)
-			}
-			return nil
-		}
-		if err := s.resume(ctx, st, member, now); err != nil {
-			if errors.Is(err, errSkipJob) {
-				st.skipConflict(job.ExternalID)
-				return nil
-			}
-			return err
+		return s.handleUnchangedPosting(ctx, st, member, now)
+	}
+	return s.handleChangedPosting(ctx, st, job, now)
+}
+
+func (s *Step) handleUnchangedPosting(ctx context.Context, st *syncState, member sources.Membership, now time.Time) error {
+	if !member.PendingMatch {
+		if st.loadedPending {
+			return s.reactivateUnchanged(ctx, st, member, now)
 		}
 		return nil
 	}
+	if err := s.resume(ctx, st, member, now); err != nil {
+		if errors.Is(err, errSkipJob) {
+			st.skipConflict(member.ExternalID)
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *Step) handleChangedPosting(ctx context.Context, st *syncState, job jobs.Job, now time.Time) error {
 	kind, stored, err := s.applyJob(ctx, st, job, now)
 	if err != nil {
 		if errors.Is(err, errSkipJob) {
@@ -371,7 +424,7 @@ func (s *Step) applyPosting(ctx context.Context, st *syncState, job jobs.Job, no
 		}
 		return err
 	}
-	member = st.members[job.ExternalID]
+	member := st.members[job.ExternalID]
 	switch kind {
 	case dedup.Unchanged, dedup.Alias, dedup.Duplicate:
 		return s.clearPending(ctx, st, member)
@@ -494,68 +547,76 @@ func (s *Step) applyJob(ctx context.Context, st *syncState, job jobs.Job, now ti
 	case dedup.Unchanged:
 		return dedup.Unchanged, job, nil
 	case dedup.Alias, dedup.Duplicate:
-		if err := s.beginSync(ctx, st); err != nil {
-			return "", job, err
-		}
-		if known && member.JobID != outcome.Of {
-			if err := s.expireJob(ctx, st, member.JobID, member, reasonReplaced, now); err != nil {
-				return "", job, err
-			}
-		}
-		m := sources.Membership{
-			SourceID:     st.src.SourceID,
-			ExternalID:   job.ExternalID,
-			JobID:        outcome.Of,
-			ContentHash:  job.ContentHash,
-			State:        "active",
-			AliasOf:      &outcome.Of,
-			PendingMatch: false,
-			Silent:       !st.src.BaselineComplete,
-			Version:      member.Version,
-		}
-		if err := s.deps.Jobs.PutMembership(ctx, m, member.Version); err != nil {
-			return "", job, fmt.Errorf("alias membership: %w", err)
-		}
-		m.Version = member.Version + 1
-		st.members[job.ExternalID] = m
-		return outcome.Kind, job, nil
+		return s.applyAliasJob(ctx, st, member, known, outcome, job, now)
 	case dedup.Updated:
 		return s.updateJob(ctx, st, member, outcome.Of, job, now)
 	default:
-		if outcome.Kind == dedup.Repost {
-			job.RepostOf = &outcome.Of
-		}
-		if outcome.PossibleDuplicateOf != "" {
-			job.PossibleDuplicateOf = &outcome.PossibleDuplicateOf
-		}
-		if err := s.beginSync(ctx, st); err != nil {
-			return "", job, err
-		}
-		if known && member.JobID != job.JobID {
-			if err := s.expireJob(ctx, st, member.JobID, member, reasonReplaced, now); err != nil {
-				return "", job, err
-			}
-		}
-		m := sources.Membership{
-			SourceID:     st.src.SourceID,
-			ExternalID:   job.ExternalID,
-			JobID:        job.JobID,
-			ContentHash:  job.ContentHash,
-			State:        "active",
-			PendingMatch: true,
-			Silent:       !st.src.BaselineComplete,
-			Version:      member.Version,
-		}
-		if err := s.applyDelta(ctx, st, app.JobDelta{Member: m, Job: job, Add: dedupKeys(job)}); err != nil {
-			return "", job, err
-		}
-		if s.deps.ReportJobURLs != nil {
-			s.deps.ReportJobURLs(st.src.SourceID, job)
-		}
-		m.Version = member.Version + 1
-		st.members[job.ExternalID] = m
-		return outcome.Kind, job, nil
+		return s.applyNewOrRepostJob(ctx, st, member, known, outcome, job, now)
 	}
+}
+
+func (s *Step) applyAliasJob(ctx context.Context, st *syncState, member sources.Membership, known bool, outcome dedup.Outcome, job jobs.Job, now time.Time) (dedup.Kind, jobs.Job, error) {
+	if err := s.beginSync(ctx, st); err != nil {
+		return "", job, err
+	}
+	if known && member.JobID != outcome.Of {
+		if err := s.expireJob(ctx, st, member.JobID, member, reasonReplaced, now); err != nil {
+			return "", job, err
+		}
+	}
+	m := sources.Membership{
+		SourceID:     st.src.SourceID,
+		ExternalID:   job.ExternalID,
+		JobID:        outcome.Of,
+		ContentHash:  job.ContentHash,
+		State:        "active",
+		AliasOf:      &outcome.Of,
+		PendingMatch: false,
+		Silent:       !st.src.BaselineComplete,
+		Version:      member.Version,
+	}
+	if err := s.deps.Jobs.PutMembership(ctx, m, member.Version); err != nil {
+		return "", job, fmt.Errorf("alias membership: %w", err)
+	}
+	m.Version = member.Version + 1
+	st.members[job.ExternalID] = m
+	return outcome.Kind, job, nil
+}
+
+func (s *Step) applyNewOrRepostJob(ctx context.Context, st *syncState, member sources.Membership, known bool, outcome dedup.Outcome, job jobs.Job, now time.Time) (dedup.Kind, jobs.Job, error) {
+	if outcome.Kind == dedup.Repost {
+		job.RepostOf = &outcome.Of
+	}
+	if outcome.PossibleDuplicateOf != "" {
+		job.PossibleDuplicateOf = &outcome.PossibleDuplicateOf
+	}
+	if err := s.beginSync(ctx, st); err != nil {
+		return "", job, err
+	}
+	if known && member.JobID != job.JobID {
+		if err := s.expireJob(ctx, st, member.JobID, member, reasonReplaced, now); err != nil {
+			return "", job, err
+		}
+	}
+	m := sources.Membership{
+		SourceID:     st.src.SourceID,
+		ExternalID:   job.ExternalID,
+		JobID:        job.JobID,
+		ContentHash:  job.ContentHash,
+		State:        "active",
+		PendingMatch: true,
+		Silent:       !st.src.BaselineComplete,
+		Version:      member.Version,
+	}
+	if err := s.applyDelta(ctx, st, app.JobDelta{Member: m, Job: job, Add: dedupKeys(job)}); err != nil {
+		return "", job, err
+	}
+	if s.deps.ReportJobURLs != nil {
+		s.deps.ReportJobURLs(st.src.SourceID, job)
+	}
+	m.Version = member.Version + 1
+	st.members[job.ExternalID] = m
+	return outcome.Kind, job, nil
 }
 
 func (s *Step) updateJob(ctx context.Context, st *syncState, member sources.Membership, jobID string, job jobs.Job, now time.Time) (dedup.Kind, jobs.Job, error) {
@@ -681,42 +742,50 @@ func (s *Step) reactivateJob(ctx context.Context, jobID string, now time.Time) (
 func (s *Step) knownJobs(ctx context.Context, job jobs.Job, memberByExternal map[string]sources.Membership) ([]dedup.Known, error) {
 	seen := make(map[string]bool)
 	var known []dedup.Known
-	add := func(id string) error {
-		if id == "" || seen[id] {
-			return nil
-		}
-		seen[id] = true
-		stored, err := s.deps.Jobs.GetJob(ctx, id)
-		if errors.Is(err, app.ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		known = append(known, knownOf(stored))
-		return nil
-	}
 	if m, ok := memberByExternal[job.ExternalID]; ok {
-		if err := add(m.JobID); err != nil {
+		if err := s.appendKnownJob(ctx, m.JobID, seen, &known); err != nil {
 			return nil, err
 		}
 	}
 	keys := dedup.KeysOf(job)
 	for _, key := range []struct{ kind, hash string }{{"U", keys.URLKey}, {"K", keys.IdentityKey}} {
-		if key.hash == "" {
-			continue
-		}
-		page, err := s.deps.Jobs.ListDedup(ctx, key.kind, key.hash, pageSize, "")
-		if err != nil {
-			return nil, fmt.Errorf("list dedup: %w", err)
-		}
-		for _, k := range page.Items {
-			if err := add(k.JobID); err != nil {
-				return nil, err
-			}
+		if err := s.collectDedupKnown(ctx, key.kind, key.hash, seen, &known); err != nil {
+			return nil, err
 		}
 	}
 	return known, nil
+}
+
+func (s *Step) appendKnownJob(ctx context.Context, id string, seen map[string]bool, known *[]dedup.Known) error {
+	if id == "" || seen[id] {
+		return nil
+	}
+	seen[id] = true
+	stored, err := s.deps.Jobs.GetJob(ctx, id)
+	if errors.Is(err, app.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	*known = append(*known, knownOf(stored))
+	return nil
+}
+
+func (s *Step) collectDedupKnown(ctx context.Context, kind, hash string, seen map[string]bool, known *[]dedup.Known) error {
+	if hash == "" {
+		return nil
+	}
+	page, err := s.deps.Jobs.ListDedup(ctx, kind, hash, pageSize, "")
+	if err != nil {
+		return fmt.Errorf("list dedup: %w", err)
+	}
+	for _, k := range page.Items {
+		if err := s.appendKnownJob(ctx, k.JobID, seen, known); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func Intent(userID, chatID string, job jobs.Job, match candidates.JobMatch, now time.Time) (candidates.NotificationOutbox, candidates.Notification, error) {
@@ -748,8 +817,15 @@ func (s *Step) enqueue(ctx context.Context, u *matchContext, job jobs.Job, match
 	if err != nil {
 		return err
 	}
-	err = s.deps.Outbox.Enqueue(ctx, item, notice, matchVersion)
-	if errors.Is(err, app.ErrConflict) {
+	version := matchVersion
+	for attempt := range 2 {
+		err = s.deps.Outbox.Enqueue(ctx, item, notice, version)
+		if !errors.Is(err, app.ErrConflict) {
+			if err != nil {
+				return fmt.Errorf("enqueue notification: %w", err)
+			}
+			return nil
+		}
 		current, reloadErr := s.deps.Matches.GetMatchByJob(ctx, u.userID, job.JobID)
 		if reloadErr != nil {
 			return fmt.Errorf("reload match for intent: %w", reloadErr)
@@ -757,20 +833,10 @@ func (s *Step) enqueue(ctx context.Context, u *matchContext, job jobs.Job, match
 		if current.IntentID != nil {
 			return nil
 		}
-		err = s.deps.Outbox.Enqueue(ctx, item, notice, current.Version)
-		if errors.Is(err, app.ErrConflict) {
-			current, reloadErr = s.deps.Matches.GetMatchByJob(ctx, u.userID, job.JobID)
-			if reloadErr != nil {
-				return fmt.Errorf("reload match for intent: %w", reloadErr)
-			}
-			if current.IntentID != nil {
-				return nil
-			}
+		if attempt == 1 {
 			return errSkipJob
 		}
-	}
-	if err != nil && !errors.Is(err, app.ErrConflict) {
-		return fmt.Errorf("enqueue notification: %w", err)
+		version = current.Version
 	}
 	return nil
 }

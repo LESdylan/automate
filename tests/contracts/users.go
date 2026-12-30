@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/applications"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/events"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/applications"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/events"
 )
 
 func match(id string) candidates.JobMatch {
@@ -185,6 +185,77 @@ func intent(id string) (candidates.NotificationOutbox, candidates.Notification) 
 	return row, n
 }
 
+func outboxOrder(t *testing.T, s app.OutboxStore, list func(int, string) (app.Page[candidates.NotificationOutbox], error), id func(candidates.NotificationOutbox) string) {
+	ctx := t.Context()
+	for _, key := range []string{"b", "d", "c"} {
+		r, n := intent(key)
+		if key == "c" {
+			r.DueAt = Now().Add(-time.Second)
+		}
+		if key == "d" {
+			r.DueAt = Now().Add(time.Second)
+		}
+		check(t, s.PutMatch(ctx, match(key), 0), nil)
+		check(t, s.Enqueue(ctx, r, n, 1), nil)
+	}
+	order(t, list, id, "c", "a", "b")
+	p, err := list(1, "")
+	check(t, err, nil)
+	_, err = s.ListDue(ctx, Now().Add(time.Nanosecond), 1, p.Cursor)
+	check(t, err, app.ErrInvalidCursor)
+}
+
+type outboxHelpers struct {
+	list func(int, string) (app.Page[candidates.NotificationOutbox], error)
+	id   func(candidates.NotificationOutbox) string
+	get  func() candidates.JobMatch
+}
+
+func outboxClaimed(t *testing.T, s app.OutboxStore, name string, row candidates.NotificationOutbox, n candidates.Notification, h outboxHelpers) {
+	ctx := t.Context()
+	claimed, err := s.Claim(ctx, row.DueAt, row.ID, 1)
+	check(t, err, nil)
+	equal(t, claimed.DispatchState, "in_flight")
+	equal(t, claimed.Attempts, int64(1))
+	_, err = s.Claim(ctx, row.DueAt, row.ID, 1)
+	check(t, err, app.ErrConflict)
+	order(t, h.list, h.id)
+	switch name {
+	case "delivery":
+		check(t, s.Deliver(ctx, claimed.DueAt, claimed.ID, 1, Now()), app.ErrConflict)
+		check(t, s.Deliver(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), nil)
+		m := h.get()
+		equal(t, m.Notification.Status, "delivered")
+		equal(t, *m.Notification.NotifiedAt, Now())
+		check(t, s.Enqueue(ctx, row, n, 1), nil)
+		order(t, h.list, h.id)
+	case "retry":
+		next := Now().Add(time.Second)
+		check(t, s.Retry(ctx, claimed.DueAt, claimed.ID, claimed.Version, next), nil)
+		order(t, h.list, h.id)
+		p, err := s.ListDue(ctx, next, 2, "")
+		check(t, err, nil)
+		equal(t, len(p.Items), 1)
+		equal(t, p.Items[0].DueAt, next)
+	case "uncertain":
+		check(t, s.MarkUncertain(ctx, claimed.DueAt, claimed.ID, claimed.Version), nil)
+		equal(t, h.get().Notification.Status, "uncertain")
+		order(t, h.list, h.id)
+	case "failure":
+		check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, 1, Now()), app.ErrConflict)
+		check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, time.Time{}), app.ErrConflict)
+		check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), nil)
+		m := h.get()
+		equal(t, m.Notification.Status, "failed")
+		equal(t, *m.Notification.NotifiedAt, Now())
+		equal(t, m.IntentID, new(row.ID))
+		order(t, h.list, h.id)
+		check(t, s.Enqueue(ctx, row, n, 1), nil)
+		order(t, h.list, h.id)
+		check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), app.ErrNotFound)
+	}
+}
+
 func RunOutboxStore(t *testing.T, newStore func(*testing.T) app.OutboxStore) {
 	for _, name := range []string{"order", "atomic enqueue", "delivery", "retry", "uncertain", "failure", "expired"} {
 		t.Run(name, func(t *testing.T) {
@@ -211,22 +282,7 @@ func RunOutboxStore(t *testing.T, newStore func(*testing.T) app.OutboxStore) {
 					t.Fatal(m)
 				}
 			case "order":
-				for _, key := range []string{"b", "d", "c"} {
-					r, n := intent(key)
-					if key == "c" {
-						r.DueAt = Now().Add(-time.Second)
-					}
-					if key == "d" {
-						r.DueAt = Now().Add(time.Second)
-					}
-					check(t, s.PutMatch(ctx, match(key), 0), nil)
-					check(t, s.Enqueue(ctx, r, n, 1), nil)
-				}
-				order(t, list, id, "c", "a", "b")
-				p, err := list(1, "")
-				check(t, err, nil)
-				_, err = s.ListDue(ctx, Now().Add(time.Nanosecond), 1, p.Cursor)
-				check(t, err, app.ErrInvalidCursor)
+				outboxOrder(t, s, list, id)
 			case "atomic enqueue":
 				row.Payload = "different"
 				check(t, s.Enqueue(ctx, row, n, 1), app.ErrConflict)
@@ -240,47 +296,7 @@ func RunOutboxStore(t *testing.T, newStore func(*testing.T) app.OutboxStore) {
 				equal(t, get().Version, int64(2))
 				order(t, list, id, "a")
 			default:
-				claimed, err := s.Claim(ctx, row.DueAt, row.ID, 1)
-				check(t, err, nil)
-				equal(t, claimed.DispatchState, "in_flight")
-				equal(t, claimed.Attempts, int64(1))
-				_, err = s.Claim(ctx, row.DueAt, row.ID, 1)
-				check(t, err, app.ErrConflict)
-				order(t, list, id)
-				switch name {
-				case "delivery":
-					check(t, s.Deliver(ctx, claimed.DueAt, claimed.ID, 1, Now()), app.ErrConflict)
-					check(t, s.Deliver(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), nil)
-					m := get()
-					equal(t, m.Notification.Status, "delivered")
-					equal(t, *m.Notification.NotifiedAt, Now())
-					check(t, s.Enqueue(ctx, row, n, 1), nil)
-					order(t, list, id)
-				case "retry":
-					next := Now().Add(time.Second)
-					check(t, s.Retry(ctx, claimed.DueAt, claimed.ID, claimed.Version, next), nil)
-					order(t, list, id)
-					p, err := s.ListDue(ctx, next, 2, "")
-					check(t, err, nil)
-					equal(t, len(p.Items), 1)
-					equal(t, p.Items[0].DueAt, next)
-				case "uncertain":
-					check(t, s.MarkUncertain(ctx, claimed.DueAt, claimed.ID, claimed.Version), nil)
-					equal(t, get().Notification.Status, "uncertain")
-					order(t, list, id)
-				case "failure":
-					check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, 1, Now()), app.ErrConflict)
-					check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, time.Time{}), app.ErrConflict)
-					check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), nil)
-					m := get()
-					equal(t, m.Notification.Status, "failed")
-					equal(t, *m.Notification.NotifiedAt, Now())
-					equal(t, m.IntentID, new(row.ID))
-					order(t, list, id)
-					check(t, s.Enqueue(ctx, row, n, 1), nil)
-					order(t, list, id)
-					check(t, s.Fail(ctx, claimed.DueAt, claimed.ID, claimed.Version, Now()), app.ErrNotFound)
-				}
+				outboxClaimed(t, s, name, row, n, outboxHelpers{list: list, id: id, get: get})
 			}
 		})
 	}
@@ -288,6 +304,26 @@ func RunOutboxStore(t *testing.T, newStore func(*testing.T) app.OutboxStore) {
 
 func event(id string) events.Envelope {
 	return events.Envelope{ID: id, Type: events.JobMatched, SchemaVersion: 1, OccurredAt: Now(), CorrelationID: id, IdempotencyKey: id, Payload: []byte("{}")}
+}
+
+func eventCap(t *testing.T, s app.EventStore, list func(int, string) (app.Page[events.Envelope], error)) {
+	ctx := t.Context()
+	for i := range 2 {
+		check(t, s.AppendEvent(ctx, event(fmt.Sprintf("%05d", i))), nil)
+	}
+	start, err := list(1, "")
+	check(t, err, nil)
+	for i := 2; i < 10002; i++ {
+		check(t, s.AppendEvent(ctx, event(fmt.Sprintf("%05d", i))), nil)
+	}
+	_, err = list(1, start.Cursor)
+	check(t, err, app.ErrCursorGap)
+	p, err := list(10001, "")
+	check(t, err, nil)
+	equal(t, len(p.Items), 10000)
+	equal(t, p.Items[0].ID, "00002")
+	_, err = s.ListEvents(ctx, "00000", 1, "")
+	check(t, err, app.ErrCursorGap)
 }
 
 func RunEventStore(t *testing.T, newStore func(*testing.T) app.EventStore) {
@@ -330,22 +366,7 @@ func RunEventStore(t *testing.T, newStore func(*testing.T) app.EventStore) {
 				check(t, s.AppendEvent(ctx, event("b")), nil)
 				order(t, list, id, "b")
 			case "cap":
-				for i := range 2 {
-					check(t, s.AppendEvent(ctx, event(fmt.Sprintf("%05d", i))), nil)
-				}
-				start, err := list(1, "")
-				check(t, err, nil)
-				for i := 2; i < 10002; i++ {
-					check(t, s.AppendEvent(ctx, event(fmt.Sprintf("%05d", i))), nil)
-				}
-				_, err = list(1, start.Cursor)
-				check(t, err, app.ErrCursorGap)
-				p, err := list(10001, "")
-				check(t, err, nil)
-				equal(t, len(p.Items), 10000)
-				equal(t, p.Items[0].ID, "00002")
-				_, err = s.ListEvents(ctx, "00000", 1, "")
-				check(t, err, app.ErrCursorGap)
+				eventCap(t, s, list)
 			}
 		})
 	}

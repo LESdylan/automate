@@ -8,11 +8,11 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
+	"github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
 )
 
 const defaultBaseURL = "https://api.ashbyhq.com"

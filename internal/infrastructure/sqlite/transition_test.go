@@ -4,10 +4,10 @@ import (
 	"errors"
 	"testing"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/tests/contracts"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/tests/contracts"
 )
 
 func TestAppendTransition(t *testing.T) {

@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	app "github.com/univers42/jobRadar42/internal/application"
+	app "github.com/LESdylan/automate/internal/application"
 )
 
 const (
@@ -167,6 +167,15 @@ func (c *Client) call(ctx context.Context, method string, body any) (json.RawMes
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 	defer cancel()
+	resp, err := c.doRequest(ctx, method, payload)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return c.readResponse(method, resp)
+}
+
+func (c *Client) doRequest(ctx context.Context, method string, payload []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(method), bytes.NewReader(payload))
 	if err != nil {
 		return nil, &Error{Method: method, Err: c.safeCause(err), invalid: true}
@@ -178,7 +187,10 @@ func (c *Client) call(ctx context.Context, method string, body any) (json.RawMes
 	if err != nil {
 		return nil, &Error{Method: method, Err: c.safeCause(err), uncertain: sent.Load()}
 	}
-	defer func() { _ = resp.Body.Close() }()
+	return resp, nil
+}
+
+func (c *Client) readResponse(method string, resp *http.Response) (json.RawMessage, error) {
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, &Error{Method: method, Code: resp.StatusCode, Description: "redirect not followed"}
 	}
@@ -193,17 +205,21 @@ func (c *Client) call(ctx context.Context, method string, body any) (json.RawMes
 	if int64(len(raw)) > c.cfg.MaxBodyBytes {
 		return nil, &Error{Method: method, Code: resp.StatusCode, Description: "response exceeds the body cap", uncertain: true}
 	}
+	return c.decodeEnvelope(method, resp.StatusCode, raw)
+}
+
+func (c *Client) decodeEnvelope(method string, status int, raw []byte) (json.RawMessage, error) {
 	var envelope apiResponse
 	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.OK == nil {
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return nil, &Error{Method: method, Code: resp.StatusCode, Description: "malformed response", uncertain: true}
+		if status >= 200 && status < 300 {
+			return nil, &Error{Method: method, Code: status, Description: "malformed response", uncertain: true}
 		}
-		return nil, &Error{Method: method, Code: resp.StatusCode, Description: "unexpected response"}
+		return nil, &Error{Method: method, Code: status, Description: "unexpected response"}
 	}
 	if !*envelope.OK {
 		code := envelope.ErrorCode
 		if code == 0 {
-			code = resp.StatusCode
+			code = status
 		}
 		return nil, &Error{
 			Method:      method,
@@ -225,24 +241,38 @@ func validateMessage(m app.Message) error {
 		return invalid("sendMessage", "more than 8 button rows")
 	}
 	for _, row := range m.Buttons {
-		if len(row) > maxButtonsPerRow {
-			return invalid("sendMessage", "more than 3 buttons in a row")
+		if err := validateButtonRow(row); err != nil {
+			return err
 		}
-		for _, b := range row {
-			if (b.URL == "") == (b.Data == "") {
-				return invalid("sendMessage", "button needs exactly one of url and callback data")
-			}
-			if len(b.Data) > maxCallbackBytes {
-				return invalid("sendMessage", "callback data is longer than 64 bytes")
-			}
-			if b.URL == "" {
-				continue
-			}
-			target, err := url.Parse(b.URL)
-			if err != nil || !target.IsAbs() || target.Host == "" || target.Scheme != "https" && target.Scheme != "http" {
-				return invalid("sendMessage", "button url must be an absolute http or https url")
-			}
+	}
+	return nil
+}
+
+func validateButtonRow(row []app.Button) error {
+	if len(row) > maxButtonsPerRow {
+		return invalid("sendMessage", "more than 3 buttons in a row")
+	}
+	for _, b := range row {
+		if err := validateButton(b); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func validateButton(b app.Button) error {
+	if (b.URL == "") == (b.Data == "") {
+		return invalid("sendMessage", "button needs exactly one of url and callback data")
+	}
+	if len(b.Data) > maxCallbackBytes {
+		return invalid("sendMessage", "callback data is longer than 64 bytes")
+	}
+	if b.URL == "" {
+		return nil
+	}
+	target, err := url.Parse(b.URL)
+	if err != nil || !target.IsAbs() || target.Host == "" || target.Scheme != "https" && target.Scheme != "http" {
+		return invalid("sendMessage", "button url must be an absolute http or https url")
 	}
 	return nil
 }

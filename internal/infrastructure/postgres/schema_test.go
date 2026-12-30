@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/tests/contracts"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/tests/contracts"
 )
 
 func TestOptionsNormalize(t *testing.T) {

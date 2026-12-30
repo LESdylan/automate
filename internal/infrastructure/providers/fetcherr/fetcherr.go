@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
 )
 
 type Error struct {

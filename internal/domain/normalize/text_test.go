@@ -63,17 +63,17 @@ func TestExcerpt(t *testing.T) {
 
 func TestExcerptBounds(t *testing.T) {
 	corpus := "Le café est prêt à être servi, señor. 你好世界。" + strings.Repeat("mot ", 300) + "fin"
-	for _, max := range []int{-5, 0, 1, 2, 3, 7, 10, 63, 100, 1024, 4096} {
-		got := Excerpt(corpus, max)
-		limit := max
+	for _, maxLen := range []int{-5, 0, 1, 2, 3, 7, 10, 63, 100, 1024, 4096} {
+		got := Excerpt(corpus, maxLen)
+		limit := maxLen
 		if limit <= 0 {
 			limit = 1024
 		}
 		if len(got) > limit || !utf8.ValidString(got) || strings.HasSuffix(got, " ") {
-			t.Errorf("max=%d: len=%d valid=%v", max, len(got), utf8.ValidString(got))
+			t.Errorf("max=%d: len=%d valid=%v", maxLen, len(got), utf8.ValidString(got))
 		}
 		if !strings.HasPrefix(Text(corpus), got) {
-			t.Errorf("max=%d: not a prefix", max)
+			t.Errorf("max=%d: not a prefix", maxLen)
 		}
 	}
 	if got := Excerpt(corpus, 0); len(got) > 1024 || len(got) == 0 {

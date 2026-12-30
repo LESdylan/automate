@@ -10,12 +10,12 @@ import (
 	"strings"
 	"sync/atomic"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/sourcediscovery"
+	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 const (
@@ -134,19 +134,8 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		s.updates.Add(1)
-		if !slices.Contains(s.cfg.AllowedUserIDs, update.UserID) {
-			s.unauthorized.Add(1)
-		} else {
-			if !loaded {
-				if users, err = s.directory(ctx); err != nil {
-					return err
-				}
-				loaded = true
-			}
-			if err := s.handle(ctx, run, users, update); err != nil {
-				return err
-			}
+		if err := s.processUpdate(ctx, run, update, &users, &loaded); err != nil {
+			return err
 		}
 		following := update.ID + 1
 		if err := s.deps.State.AdvanceTelegramOffset(ctx, following, expected); err != nil {
@@ -155,6 +144,23 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 		expected = new(following)
 	}
 	return nil
+}
+
+func (s *Step) processUpdate(ctx context.Context, run *tick.Run, update app.Update, users *[]candidates.User, loaded *bool) error {
+	s.updates.Add(1)
+	if !slices.Contains(s.cfg.AllowedUserIDs, update.UserID) {
+		s.unauthorized.Add(1)
+		return nil
+	}
+	if !*loaded {
+		list, err := s.directory(ctx)
+		if err != nil {
+			return err
+		}
+		*users = list
+		*loaded = true
+	}
+	return s.handle(ctx, run, *users, update)
 }
 
 func (s *Step) handle(ctx context.Context, run *tick.Run, users []candidates.User, update app.Update) error {

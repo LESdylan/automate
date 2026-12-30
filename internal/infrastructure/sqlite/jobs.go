@@ -8,9 +8,9 @@ import (
 	"reflect"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func optionalEnum[T ~string](v *T) any {
@@ -112,7 +112,7 @@ func jobValues(e *encoder, v jobs.Job) []any {
 }
 
 func jobRow(ctx context.Context, s session, id string) (jobs.Job, error) {
-	v, err := scanJob(s.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE job_id = ?", id))
+	v, err := scanJob(s.QueryRowContext(ctx, sqlSelect+jobColumns+" FROM jobs WHERE job_id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return jobs.Job{}, nil
 	}
@@ -196,7 +196,7 @@ func memberValues(v sources.Membership) []any {
 }
 
 func memberRow(ctx context.Context, s session, sourceID, externalID string) (sources.Membership, error) {
-	v, err := scanMember(s.QueryRowContext(ctx, "SELECT "+memberColumns+" FROM source_memberships WHERE source_id = ? AND external_id = ?", sourceID, externalID))
+	v, err := scanMember(s.QueryRowContext(ctx, sqlSelect+memberColumns+" FROM source_memberships WHERE source_id = ? AND external_id = ?", sourceID, externalID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return sources.Membership{}, nil
 	}
@@ -241,7 +241,7 @@ func (s store) ListMemberships(ctx context.Context, id string, limit int, cursor
 	if err != nil {
 		return app.Page[sources.Membership]{}, err
 	}
-	rows, err := s.db.handle.QueryContext(ctx, "SELECT "+memberColumns+" FROM source_memberships WHERE source_id = ? AND external_id > ? ORDER BY external_id LIMIT ?", id, after, limit+1)
+	rows, err := s.db.handle.QueryContext(ctx, sqlSelect+memberColumns+" FROM source_memberships WHERE source_id = ? AND external_id > ? ORDER BY external_id LIMIT ?", id, after, limit+1)
 	if err != nil {
 		return app.Page[sources.Membership]{}, fmt.Errorf("list memberships: %w", err)
 	}
@@ -268,7 +268,7 @@ func (s store) ListJobMemberships(ctx context.Context, jobID string, limit int, 
 			return app.Page[sources.Membership]{}, app.ErrInvalidCursor
 		}
 	}
-	rows, err := s.db.handle.QueryContext(ctx, "SELECT "+memberColumns+" FROM source_memberships WHERE job_id = ? AND (source_id, external_id) > (?, ?) ORDER BY source_id, external_id LIMIT ?", jobID, sourceID, externalID, limit+1)
+	rows, err := s.db.handle.QueryContext(ctx, sqlSelect+memberColumns+" FROM source_memberships WHERE job_id = ? AND (source_id, external_id) > (?, ?) ORDER BY source_id, external_id LIMIT ?", jobID, sourceID, externalID, limit+1)
 	if err != nil {
 		return app.Page[sources.Membership]{}, fmt.Errorf("list job memberships: %w", err)
 	}
@@ -385,80 +385,117 @@ func (s store) DeleteDedup(ctx context.Context, k jobs.DedupKey, expected int64)
 	})
 }
 
+func validateDeltaKeyGroup(ctx context.Context, tx *sql.Tx, jobID string, keys []jobs.DedupKey, remove bool, seen map[dedupBucket]bool) (bool, error) {
+	added := false
+	for _, k := range keys {
+		if k.JobID != jobID || seen[bucket(k)] {
+			return false, app.ErrConflict
+		}
+		seen[bucket(k)] = true
+		old, err := dedupRow(ctx, tx, k)
+		if err != nil {
+			return false, err
+		}
+		if err := checkKey(old, k, k.Version, remove); err != nil {
+			return false, err
+		}
+		if old.Version == 0 {
+			added = true
+		}
+	}
+	return added, nil
+}
+
+func validateDeltaKeys(ctx context.Context, tx *sql.Tx, jobID string, d app.JobDelta) (bool, error) {
+	changed := len(d.Remove) > 0
+	seen := make(map[dedupBucket]bool)
+	for _, group := range []struct {
+		keys   []jobs.DedupKey
+		remove bool
+	}{{d.Remove, true}, {d.Add, false}} {
+		added, err := validateDeltaKeyGroup(ctx, tx, jobID, group.keys, group.remove, seen)
+		if err != nil {
+			return false, err
+		}
+		if added {
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
+type deltaState struct {
+	oldJob        jobs.Job
+	job           jobs.Job
+	jobChanged    bool
+	oldMember     sources.Membership
+	member        sources.Membership
+	memberChanged bool
+}
+
+func writeDelta(ctx context.Context, tx *sql.Tx, state deltaState, d app.JobDelta) error {
+	if state.jobChanged {
+		if err := writeJob(ctx, tx, state.job, state.oldJob.Version); err != nil {
+			return err
+		}
+	}
+	if state.memberChanged {
+		if err := put(ctx, tx, state.oldMember.Version, insertMember, updateMember, memberValues(state.member), state.member.SourceID, state.member.ExternalID); err != nil {
+			return err
+		}
+	}
+	for _, k := range d.Remove {
+		if err := removeDedup(ctx, tx, k); err != nil {
+			return err
+		}
+	}
+	for _, k := range d.Add {
+		if err := addDedup(ctx, tx, k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyDeltaTx(ctx context.Context, tx *sql.Tx, d app.JobDelta) error {
+	j, m := d.Job, d.Member
+	if j.JobID != m.JobID || j.SourceID != m.SourceID || j.ExternalID != m.ExternalID {
+		return app.ErrConflict
+	}
+	oldJob, err := jobRow(ctx, tx, j.JobID)
+	if err != nil {
+		return err
+	}
+	oldMember, err := memberRow(ctx, tx, m.SourceID, m.ExternalID)
+	if err != nil {
+		return err
+	}
+	job, jobChanged, err := prepareJob(oldJob, j, j.Version)
+	if err != nil {
+		return err
+	}
+	member, memberChanged, err := prepareMember(oldMember, m, m.Version)
+	if err != nil {
+		return err
+	}
+	keysChanged, err := validateDeltaKeys(ctx, tx, j.JobID, d)
+	if err != nil {
+		return err
+	}
+	if !jobChanged && !memberChanged && !keysChanged {
+		return nil
+	}
+	if oldMember.Version != m.Version || oldJob.Version != j.Version {
+		return app.ErrConflict
+	}
+	return writeDelta(ctx, tx, deltaState{oldJob: oldJob, job: job, jobChanged: jobChanged, oldMember: oldMember, member: member, memberChanged: memberChanged}, d)
+}
+
 func (s store) ApplyDelta(ctx context.Context, d app.JobDelta) error {
 	return s.db.write(ctx, func(tx *sql.Tx) error {
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		j, m := d.Job, d.Member
-		if j.JobID != m.JobID || j.SourceID != m.SourceID || j.ExternalID != m.ExternalID {
-			return app.ErrConflict
-		}
-		oldJob, err := jobRow(ctx, tx, j.JobID)
-		if err != nil {
-			return err
-		}
-		oldMember, err := memberRow(ctx, tx, m.SourceID, m.ExternalID)
-		if err != nil {
-			return err
-		}
-		job, jobChanged, err := prepareJob(oldJob, j, j.Version)
-		if err != nil {
-			return err
-		}
-		member, memberChanged, err := prepareMember(oldMember, m, m.Version)
-		if err != nil {
-			return err
-		}
-		changed := jobChanged || memberChanged || len(d.Remove) > 0
-		seen := make(map[dedupBucket]bool)
-		for _, group := range []struct {
-			keys   []jobs.DedupKey
-			remove bool
-		}{{d.Remove, true}, {d.Add, false}} {
-			for _, k := range group.keys {
-				if k.JobID != j.JobID || seen[bucket(k)] {
-					return app.ErrConflict
-				}
-				seen[bucket(k)] = true
-				old, err := dedupRow(ctx, tx, k)
-				if err != nil {
-					return err
-				}
-				if err := checkKey(old, k, k.Version, group.remove); err != nil {
-					return err
-				}
-				if old.Version == 0 {
-					changed = true
-				}
-			}
-		}
-		if !changed {
-			return nil
-		}
-		if oldMember.Version != m.Version || oldJob.Version != j.Version {
-			return app.ErrConflict
-		}
-		if jobChanged {
-			if err := writeJob(ctx, tx, job, oldJob.Version); err != nil {
-				return err
-			}
-		}
-		if memberChanged {
-			if err := put(ctx, tx, oldMember.Version, insertMember, updateMember, memberValues(member), member.SourceID, member.ExternalID); err != nil {
-				return err
-			}
-		}
-		for _, k := range d.Remove {
-			if err := removeDedup(ctx, tx, k); err != nil {
-				return err
-			}
-		}
-		for _, k := range d.Add {
-			if err := addDedup(ctx, tx, k); err != nil {
-				return err
-			}
-		}
-		return nil
+		return applyDeltaTx(ctx, tx, d)
 	})
 }

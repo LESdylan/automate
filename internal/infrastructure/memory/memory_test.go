@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/tests/contracts"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/infrastructure/memory"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/tests/contracts"
 )
 
 func TestContracts(t *testing.T) {

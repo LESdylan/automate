@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
 )
 
 type board struct {
@@ -166,30 +166,36 @@ func compensation(raw json.RawMessage) json.RawMessage {
 		return nil
 	}
 	for _, component := range payload.SummaryComponents {
-		if component.CompensationType != "Salary" || strings.TrimSpace(component.CurrencyCode) == "" {
-			continue
+		if encoded, ok := disclosedSalary(component); ok {
+			return encoded
 		}
-		if component.MinValue == nil && component.MaxValue == nil {
-			continue
-		}
-		var disclosed jobs.Salary
-		if component.MinValue != nil {
-			disclosed.SalaryMin = number(component.MinValue)
-		}
-		if component.MaxValue != nil {
-			disclosed.SalaryMax = number(component.MaxValue)
-		}
-		disclosed.Currency = new(strings.TrimSpace(component.CurrencyCode))
-		if component.Interval == "1 YEAR" {
-			disclosed.SalaryPeriod = new(jobs.Yearly)
-		}
-		encoded, err := json.Marshal(disclosed)
-		if err != nil {
-			return nil
-		}
-		return encoded
 	}
 	return nil
+}
+
+func disclosedSalary(component wireComponent) (json.RawMessage, bool) {
+	if component.CompensationType != "Salary" || strings.TrimSpace(component.CurrencyCode) == "" {
+		return nil, false
+	}
+	if component.MinValue == nil && component.MaxValue == nil {
+		return nil, false
+	}
+	var disclosed jobs.Salary
+	if component.MinValue != nil {
+		disclosed.SalaryMin = number(component.MinValue)
+	}
+	if component.MaxValue != nil {
+		disclosed.SalaryMax = number(component.MaxValue)
+	}
+	disclosed.Currency = new(strings.TrimSpace(component.CurrencyCode))
+	if component.Interval == "1 YEAR" {
+		disclosed.SalaryPeriod = new(jobs.Yearly)
+	}
+	encoded, err := json.Marshal(disclosed)
+	if err != nil {
+		return nil, false
+	}
+	return encoded, true
 }
 
 func number(value *json.Number) *string {

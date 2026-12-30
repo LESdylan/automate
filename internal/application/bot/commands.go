@@ -11,13 +11,13 @@ import (
 	"strings"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	"github.com/univers42/jobRadar42/internal/domain/applications"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/sourcediscovery"
+	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/applications"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 const helpText = `JobRadar42 commands
@@ -366,35 +366,59 @@ func (s *Step) countJobs(ctx context.Context) (int64, bool, error) {
 }
 
 func (s *Step) health(ctx context.Context, _ request) (string, error) {
+	mode, paused, err := s.healthMode(ctx)
+	if err != nil {
+		return "", err
+	}
+	last, err := s.lastHeartbeat(ctx)
+	if err != nil {
+		return "", err
+	}
+	open, err := s.openBreakers(ctx)
+	if err != nil {
+		return "", err
+	}
+	return "Health\nmode: " + string(mode) + "\npaused: " + strconv.FormatBool(paused) +
+		"\nlast tick: " + last + "\nbreaker open: " + joined(open), nil
+}
+
+func (s *Step) healthMode(ctx context.Context) (rg.OperatingMode, bool, error) {
 	mode, err := s.deps.Governor.GetOperatingMode(ctx)
 	if err != nil {
-		return "", fmt.Errorf("read mode: %w", err)
+		return "", false, fmt.Errorf("read mode: %w", err)
 	}
 	pause, err := s.deps.Governor.PauseState(ctx)
 	if err != nil {
-		return "", fmt.Errorf("read pause: %w", err)
+		return "", false, fmt.Errorf("read pause: %w", err)
 	}
 	state, err := s.deps.State.GetState(ctx)
 	if err != nil && !errors.Is(err, app.ErrNotFound) {
-		return "", fmt.Errorf("read system state: %w", err)
+		return "", false, fmt.Errorf("read system state: %w", err)
 	}
 	paused := pause.Paused || state.Paused || state.ManualPause
 	if paused {
 		mode = rg.Paused
 	}
-	last := "not stated"
+	return mode, paused, nil
+}
+
+func (s *Step) lastHeartbeat(ctx context.Context) (string, error) {
 	cursor, err := s.deps.State.GetCursor(ctx, "heartbeat")
 	if err != nil && !errors.Is(err, app.ErrNotFound) {
 		return "", fmt.Errorf("read heartbeat: %w", err)
 	}
 	if cursor.After != nil {
 		if at, parseErr := time.Parse(time.RFC3339Nano, *cursor.After); parseErr == nil {
-			last = stamp(at)
+			return stamp(at), nil
 		}
 	}
+	return "not stated", nil
+}
+
+func (s *Step) openBreakers(ctx context.Context) ([]string, error) {
 	list, _, err := collect(ctx, s.cfg.ScanLimit, s.deps.Sources.ListSources)
 	if err != nil {
-		return "", fmt.Errorf("list sources: %w", err)
+		return nil, fmt.Errorf("list sources: %w", err)
 	}
 	var open []string
 	for _, source := range list {
@@ -402,8 +426,7 @@ func (s *Step) health(ctx context.Context, _ request) (string, error) {
 			open = append(open, source.SourceID)
 		}
 	}
-	return "Health\nmode: " + string(mode) + "\npaused: " + strconv.FormatBool(paused) +
-		"\nlast tick: " + last + "\nbreaker open: " + joined(open), nil
+	return open, nil
 }
 
 func (s *Step) budget(ctx context.Context, _ request) (string, error) {

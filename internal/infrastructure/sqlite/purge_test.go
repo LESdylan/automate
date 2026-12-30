@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 type rowCounts struct {
@@ -84,24 +84,37 @@ func enqueueRetention(t *testing.T, db *DB, id, jobID string, at, expiry time.Ti
 	}
 }
 
-func TestPurgeRetention(t *testing.T) {
-	db, clock := openInternal(t, filepath.Join(t.TempDir(), "jobradar.db"))
+func seedPurgeGovernor(t *testing.T, db *DB, now func() time.Time) {
+	t.Helper()
 	ctx := t.Context()
-	start := clock.at
-	day := 24 * time.Hour
+	governor, err := rg.New(db.Governor(), now, rg.Policy{
+		Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 1000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := governor.Reserve(ctx, "settled", rg.ResourceCost{"requests": 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := governor.Commit(ctx, "settled", rg.ResourceCost{"requests": 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := governor.Reserve(ctx, "open", rg.ResourceCost{"requests": 3}); err != nil {
+		t.Fatal(err)
+	}
+}
 
+func seedPurgeRetention(t *testing.T, db *DB, now func() time.Time, start time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	day := 24 * time.Hour
 	live := retentionJob("live", start)
 	old := retentionJob("old", start.Add(-100*day))
 	recent := retentionJob("recent", start.Add(-100*day))
 	recent.Status, recent.ExpiredAt, recent.ExpiresAt = jobs.Expired, new(start), new(start)
 	recent.LastObservedAt, recent.LastUpdatedAt = start, start
-	for _, tc := range []struct {
-		job      jobs.Job
-		expected int64
-	}{
-		{live, 0}, {old, 0}, {recent, 0},
-	} {
-		if err := db.Jobs().PutJob(ctx, tc.job, tc.expected); err != nil {
+	for _, job := range []jobs.Job{live, old, recent} {
+		if err := db.Jobs().PutJob(ctx, job, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -135,21 +148,15 @@ func TestPurgeRetention(t *testing.T) {
 	if err := db.Events().AppendEvent(ctx, retentionEvent("event-new", start.Add(8*day))); err != nil {
 		t.Fatal(err)
 	}
-	governor, err := rg.New(db.Governor(), clock.Now, rg.Policy{
-		Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 1000}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := governor.Reserve(ctx, "settled", rg.ResourceCost{"requests": 3}); err != nil {
-		t.Fatal(err)
-	}
-	if err := governor.Commit(ctx, "settled", rg.ResourceCost{"requests": 3}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := governor.Reserve(ctx, "open", rg.ResourceCost{"requests": 3}); err != nil {
-		t.Fatal(err)
-	}
+	seedPurgeGovernor(t, db, now)
+}
+
+func TestPurgeRetention(t *testing.T) {
+	db, clock := openInternal(t, filepath.Join(t.TempDir(), "jobradar.db"))
+	ctx := t.Context()
+	start := clock.at
+	day := 24 * time.Hour
+	seedPurgeRetention(t, db, clock.Now, start)
 
 	clock.at = start.Add(8 * day)
 	for _, phase := range []struct {

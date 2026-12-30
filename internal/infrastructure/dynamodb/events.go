@@ -7,9 +7,9 @@ import (
 	"reflect"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain"
-	"github.com/univers42/jobRadar42/internal/domain/events"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain"
+	"github.com/LESdylan/automate/internal/domain/events"
 )
 
 const eventCap = 10000
@@ -20,6 +20,28 @@ func (r *stateRecord) include(e events.Envelope) {
 	if r.nextExpiry.IsZero() || e.ExpiresAt.Before(r.nextExpiry) {
 		r.nextExpiry = *e.ExpiresAt
 	}
+}
+
+func applyEventPage(r *stateRecord, rows []item, now time.Time, expired *int64, first *string) error {
+	for _, row := range rows {
+		var e events.Envelope
+		if err := decode(row, &e); err != nil {
+			return err
+		}
+		if e.ExpiresAt == nil {
+			return errors.New("missing event expiry")
+		}
+		if now.Before(*e.ExpiresAt) {
+			r.include(e)
+			if *first == "" {
+				*first = e.ID
+			}
+			continue
+		}
+		*expired++
+		r.lost = max(r.lost, e.ID)
+	}
+	return nil
 }
 
 func (s *Store) state(ctx context.Context) (stateRecord, error) {
@@ -39,23 +61,8 @@ func (s *Store) state(ctx context.Context) (stateRecord, error) {
 		if err != nil {
 			return stateRecord{}, err
 		}
-		for _, row := range rows {
-			var e events.Envelope
-			if err := decode(row, &e); err != nil {
-				return stateRecord{}, err
-			}
-			if e.ExpiresAt == nil {
-				return stateRecord{}, errors.New("missing event expiry")
-			}
-			if now.Before(*e.ExpiresAt) {
-				r.include(e)
-				if first == "" {
-					first = e.ID
-				}
-			} else {
-				expired++
-				r.lost = max(r.lost, e.ID)
-			}
+		if err := applyEventPage(&r, rows, now, &expired, &first); err != nil {
+			return stateRecord{}, err
 		}
 		if next == "" {
 			break
@@ -120,6 +127,44 @@ func (s *Store) oldest(ctx context.Context) (events.Envelope, error) {
 	}
 }
 
+func (s *Store) evictOldestEvent(ctx context.Context, b *batch, r *stateRecord, e events.Envelope, transition bool) (keep, replay bool, err error) {
+	oldest, err := s.oldest(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	if oldest.ID != e.ID && oldest.IdempotencyKey == e.IdempotencyKey {
+		return false, false, app.ErrConflict
+	}
+	if oldest.ID < e.ID {
+		b.remove(key{"EVT", oldest.ID}, 1)
+		b.remove(eventGuard(oldest), 1)
+		r.lost = max(r.lost, oldest.ID)
+		r.EventCount--
+		return true, false, nil
+	}
+	if oldest.ID == e.ID {
+		if !transition && reflect.DeepEqual(oldest, e) {
+			return false, true, nil
+		}
+		return false, false, app.ErrConflict
+	}
+	return false, false, nil
+}
+
+func (s *Store) commitEventBatch(ctx context.Context, b *batch, k key, e events.Envelope, transition bool) error {
+	err := s.commit(ctx, b)
+	if !transition && errors.Is(err, app.ErrConflict) {
+		old, readErr := optional[events.Envelope](ctx, s, k)
+		if readErr != nil {
+			return readErr
+		}
+		if reflect.DeepEqual(old, e) {
+			return nil
+		}
+	}
+	return err
+}
+
 func (s *Store) appendEvent(ctx context.Context, r stateRecord, e events.Envelope, transition bool) error {
 	if err := e.Validate(); err != nil {
 		return fmt.Errorf("event: %w", err)
@@ -133,25 +178,14 @@ func (s *Store) appendEvent(ctx context.Context, r stateRecord, e events.Envelop
 	b := s.batch()
 	keep := s.now().Before(*e.ExpiresAt)
 	if keep && r.EventCount >= eventCap {
-		oldest, err := s.oldest(ctx)
+		var replay bool
+		var err error
+		keep, replay, err = s.evictOldestEvent(ctx, b, &r, e, transition)
 		if err != nil {
 			return err
 		}
-		if oldest.ID != e.ID && oldest.IdempotencyKey == e.IdempotencyKey {
-			return app.ErrConflict
-		}
-		if oldest.ID < e.ID {
-			b.remove(key{"EVT", oldest.ID}, 1)
-			b.remove(eventGuard(oldest), 1)
-			r.lost = max(r.lost, oldest.ID)
-			r.EventCount--
-		} else if oldest.ID == e.ID {
-			if !transition && reflect.DeepEqual(oldest, e) {
-				return nil
-			}
-			return app.ErrConflict
-		} else {
-			keep = false
+		if replay {
+			return nil
 		}
 	}
 	if keep {
@@ -166,17 +200,7 @@ func (s *Store) appendEvent(ctx context.Context, r stateRecord, e events.Envelop
 		r.lost = max(r.lost, e.ID)
 	}
 	b.put(stateKey(), &r, r.Version)
-	err := s.commit(ctx, b)
-	if !transition && errors.Is(err, app.ErrConflict) {
-		old, readErr := optional[events.Envelope](ctx, s, k)
-		if readErr != nil {
-			return readErr
-		}
-		if reflect.DeepEqual(old, e) {
-			return nil
-		}
-	}
-	return err
+	return s.commitEventBatch(ctx, b, k, e, transition)
 }
 
 func (s *Store) ListEvents(ctx context.Context, after string, limit int, cursor string) (app.Page[events.Envelope], error) {

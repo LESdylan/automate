@@ -13,9 +13,9 @@ calico_manifest="https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/
 calico_sha256="3368e62807b949438842e31f46c9b6df741731b4c755d0a622dd062b2cb20495"
 export IMAGE_TAG="$image_tag"
 
-if [ -n "${TOOLS:-}" ] && [ -x "$TOOLS/bin/kind" ]; then
+if [[ -n "${TOOLS:-}" ]] && [[ -x "$TOOLS/bin/kind" ]]; then
   kind="$TOOLS/bin/kind"
-elif [ -x "$root/.tools/bin/kind" ]; then
+elif [[ -x "$root/.tools/bin/kind" ]]; then
   kind="$root/.tools/bin/kind"
 else
   kind="kind"
@@ -36,7 +36,7 @@ if kubectl -n kube-system get daemonset kindnet >/dev/null 2>&1; then
   fail "cluster $cluster runs kindnetd, which does not enforce NetworkPolicy; run scripts/k8s-down.sh then scripts/k8s-up.sh"
 fi
 manifest="$(mktemp)"
-curl -fsSL --retry 3 --max-time 120 -o "$manifest" "$calico_manifest" || fail "downloading the Calico manifest failed"
+curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 120 -o "$manifest" "$calico_manifest" || fail "downloading the Calico manifest failed"
 printf '%s  %s\n' "$calico_sha256" "$manifest" | sha256sum -c - >/dev/null || fail "the Calico manifest does not match its pinned checksum"
 kubectl apply -f "$manifest" || fail "applying the Calico manifest failed"
 rm -f "$manifest"

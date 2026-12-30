@@ -10,11 +10,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/infrastructure/telegram"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/infrastructure/telegram"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 const (
@@ -139,34 +140,53 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 func (s *Step) serve(ctx context.Context, run *tick.Run, order []*recipient, now time.Time) (string, error) {
 	paced := make(map[int64]time.Time)
 	attempts, last := 0, ""
-	for waiting := true; waiting; {
-		waiting = false
-		for _, r := range order {
-			for len(r.queue) > 0 && !r.blocked {
-				if err := ctx.Err(); err != nil {
-					return last, err
-				}
-				if attempts >= s.cfg.MaxMessages || run.Remaining() < s.cfg.MessageBudget {
-					return last, nil
-				}
-				item := r.queue[0]
-				r.queue = r.queue[1:]
-				waiting = true
-				sent, err := s.deliver(ctx, run, r, item, now, paced)
-				if sent {
-					attempts++
-					last = r.userID
-				}
-				if err != nil {
-					return last, err
-				}
-				if sent {
-					break
-				}
-			}
+	for {
+		waiting, done, err := s.serveRound(ctx, run, order, now, paced, &attempts, &last)
+		if err != nil || done || !waiting {
+			return last, err
 		}
 	}
-	return last, nil
+}
+
+func (s *Step) serveRound(ctx context.Context, run *tick.Run, order []*recipient, now time.Time, paced map[int64]time.Time, attempts *int, last *string) (bool, bool, error) {
+	waiting := false
+	for _, r := range order {
+		w, done, err := s.serveRecipient(ctx, run, r, now, paced, attempts, last)
+		if w {
+			waiting = true
+		}
+		if err != nil || done {
+			return false, true, err
+		}
+	}
+	return waiting, false, nil
+}
+
+func (s *Step) serveRecipient(ctx context.Context, run *tick.Run, r *recipient, now time.Time, paced map[int64]time.Time, attempts *int, last *string) (bool, bool, error) {
+	waiting := false
+	for len(r.queue) > 0 && !r.blocked {
+		if err := ctx.Err(); err != nil {
+			return waiting, true, err
+		}
+		if *attempts >= s.cfg.MaxMessages || run.Remaining() < s.cfg.MessageBudget {
+			return waiting, true, nil
+		}
+		item := r.queue[0]
+		r.queue = r.queue[1:]
+		waiting = true
+		sent, err := s.deliver(ctx, run, r, item, now, paced)
+		if sent {
+			*attempts++
+			*last = r.userID
+		}
+		if err != nil {
+			return waiting, true, err
+		}
+		if sent {
+			break
+		}
+	}
+	return waiting, false, nil
 }
 
 func (s *Step) deliver(ctx context.Context, run *tick.Run, r *recipient, item candidates.NotificationOutbox, now time.Time, paced map[int64]time.Time) (bool, error) {
@@ -177,33 +197,13 @@ func (s *Step) deliver(ctx context.Context, run *tick.Run, r *recipient, item ca
 	if err != nil {
 		return false, fmt.Errorf("claim notification %s: %w", item.ID, err)
 	}
-	job, err := s.deps.Jobs.GetJob(ctx, claimed.JobID)
-	if err != nil {
-		if errors.Is(err, app.ErrNotFound) {
-			return false, s.fail(ctx, claimed, now, fmt.Errorf("job %s: %w", claimed.JobID, err))
-		}
-		return false, fmt.Errorf("load job %s: %w", claimed.JobID, err)
+	job, match, chatID, ok, err := s.loadDeliveryTarget(ctx, claimed, now)
+	if err != nil || !ok {
+		return false, err
 	}
-	match, err := s.deps.Matches.GetMatch(ctx, claimed.UserID, claimed.MatchKey)
-	if err != nil {
-		if errors.Is(err, app.ErrNotFound) {
-			return false, s.fail(ctx, claimed, now, fmt.Errorf("match %s: %w", claimed.MatchKey, err))
-		}
-		return false, fmt.Errorf("load match %s: %w", claimed.MatchKey, err)
-	}
-	chatID, err := s.chatID(ctx, claimed.UserID, match)
-	if err != nil {
-		return false, s.fail(ctx, claimed, now, err)
-	}
-	if last, ok := paced[chatID]; ok {
-		if wait := s.cfg.Spacing - s.deps.Clock.Now().Sub(last); wait > 0 {
-			if err := s.deps.Sleep(ctx, wait); err != nil {
-				return false, err
-			}
-			if run.Remaining() < s.cfg.MessageBudget {
-				return false, s.done(ctx, s.deps.Outbox.Retry(ctx, claimed.DueAt, claimed.ID, claimed.Version, now), claimed, "defer")
-			}
-		}
+	deferred, err := s.paceChat(ctx, run, chatID, claimed, now, paced)
+	if err != nil || deferred {
+		return false, err
 	}
 	message := Render(job, match, job.CompanyName, now)
 	message.ChatID = chatID
@@ -215,6 +215,46 @@ func (s *Step) deliver(ctx context.Context, run *tick.Run, r *recipient, item ca
 		err = errors.Join(err, s.countSent(ctx, r))
 	}
 	return true, err
+}
+
+func (s *Step) loadDeliveryTarget(ctx context.Context, claimed candidates.NotificationOutbox, now time.Time) (jobs.Job, candidates.JobMatch, int64, bool, error) {
+	job, err := s.deps.Jobs.GetJob(ctx, claimed.JobID)
+	if err != nil {
+		if errors.Is(err, app.ErrNotFound) {
+			return jobs.Job{}, candidates.JobMatch{}, 0, false, s.fail(ctx, claimed, now, fmt.Errorf("job %s: %w", claimed.JobID, err))
+		}
+		return jobs.Job{}, candidates.JobMatch{}, 0, false, fmt.Errorf("load job %s: %w", claimed.JobID, err)
+	}
+	match, err := s.deps.Matches.GetMatch(ctx, claimed.UserID, claimed.MatchKey)
+	if err != nil {
+		if errors.Is(err, app.ErrNotFound) {
+			return jobs.Job{}, candidates.JobMatch{}, 0, false, s.fail(ctx, claimed, now, fmt.Errorf("match %s: %w", claimed.MatchKey, err))
+		}
+		return jobs.Job{}, candidates.JobMatch{}, 0, false, fmt.Errorf("load match %s: %w", claimed.MatchKey, err)
+	}
+	chatID, err := s.chatID(ctx, claimed.UserID, match)
+	if err != nil {
+		return jobs.Job{}, candidates.JobMatch{}, 0, false, s.fail(ctx, claimed, now, err)
+	}
+	return job, match, chatID, true, nil
+}
+
+func (s *Step) paceChat(ctx context.Context, run *tick.Run, chatID int64, claimed candidates.NotificationOutbox, now time.Time, paced map[int64]time.Time) (bool, error) {
+	last, ok := paced[chatID]
+	if !ok {
+		return false, nil
+	}
+	wait := s.cfg.Spacing - s.deps.Clock.Now().Sub(last)
+	if wait <= 0 {
+		return false, nil
+	}
+	if err := s.deps.Sleep(ctx, wait); err != nil {
+		return false, err
+	}
+	if run.Remaining() < s.cfg.MessageBudget {
+		return true, s.done(ctx, s.deps.Outbox.Retry(ctx, claimed.DueAt, claimed.ID, claimed.Version, now), claimed, "defer")
+	}
+	return false, nil
 }
 
 func (s *Step) settle(ctx context.Context, item candidates.NotificationOutbox, now time.Time, sendErr error) error {

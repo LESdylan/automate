@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
 )
 
 //go:embed testdata
@@ -269,31 +269,36 @@ func TestFetchMapsAtom(t *testing.T) {
 	}
 }
 
+func assertEmptyFeed(t *testing.T, name string) {
+	t.Helper()
+	body := fixture(t, name)
+	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	})
+	adapter := adapterFor(t, srv.URL, "aurora", nil)
+
+	postings, next, notModified, stats, err := adapter.Fetch(context.Background(), sourceFor(t, "aurora"), sources.CacheState{})
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if notModified {
+		t.Error("notModified = true on a first fetch")
+	}
+	if postings == nil || len(postings) != 0 {
+		t.Errorf("postings = %+v, want an empty non-nil slice", postings)
+	}
+	if next.SnapshotHash == nil || len(next.Pages) != 1 {
+		t.Errorf("cache = %+v, want a complete empty snapshot", next)
+	}
+	if stats.Requests != 1 || stats.BytesIn != int64(len(body)) {
+		t.Errorf("stats = %+v", stats)
+	}
+}
+
 func TestFetchEmptyFeed(t *testing.T) {
 	for _, name := range []string{"rss_empty.xml", "atom_empty.xml"} {
 		t.Run(name, func(t *testing.T) {
-			body := fixture(t, name)
-			srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write(body)
-			})
-			adapter := adapterFor(t, srv.URL, "aurora", nil)
-
-			postings, next, notModified, stats, err := adapter.Fetch(context.Background(), sourceFor(t, "aurora"), sources.CacheState{})
-			if err != nil {
-				t.Fatalf("Fetch: %v", err)
-			}
-			if notModified {
-				t.Error("notModified = true on a first fetch")
-			}
-			if postings == nil || len(postings) != 0 {
-				t.Errorf("postings = %+v, want an empty non-nil slice", postings)
-			}
-			if next.SnapshotHash == nil || len(next.Pages) != 1 {
-				t.Errorf("cache = %+v, want a complete empty snapshot", next)
-			}
-			if stats.Requests != 1 || stats.BytesIn != int64(len(body)) {
-				t.Errorf("stats = %+v", stats)
-			}
+			assertEmptyFeed(t, name)
 		})
 	}
 }
@@ -359,6 +364,25 @@ func TestFetchUsesRegisteredURLOnly(t *testing.T) {
 	}
 }
 
+func assertRejectsFeedURL(t *testing.T, rawURL string) {
+	t.Helper()
+	adapter, err := New(clientFor(t, "http://127.0.0.1:1", nil), map[string]string{"aurora": rawURL})
+	if err == nil {
+		t.Fatalf("New accepted %q", rawURL)
+	}
+	if adapter != nil {
+		t.Errorf("adapter = %+v, want nil on rejection", adapter)
+	}
+}
+
+func assertAcceptsFeedURL(t *testing.T, rawURL string) {
+	t.Helper()
+	adapter, err := New(clientFor(t, "http://127.0.0.1:1", nil), map[string]string{"aurora": rawURL})
+	if err != nil || adapter == nil {
+		t.Fatalf("New(%q) = %v, %v", rawURL, adapter, err)
+	}
+}
+
 func TestNewRegistryValidation(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -376,13 +400,7 @@ func TestNewRegistryValidation(t *testing.T) {
 		{"empty host", "https:///aurora.xml"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			adapter, err := New(clientFor(t, "http://127.0.0.1:1", nil), map[string]string{"aurora": c.url})
-			if err == nil {
-				t.Fatalf("New accepted %q", c.url)
-			}
-			if adapter != nil {
-				t.Errorf("adapter = %+v, want nil on rejection", adapter)
-			}
+			assertRejectsFeedURL(t, c.url)
 		})
 	}
 	for _, c := range []struct {
@@ -394,10 +412,7 @@ func TestNewRegistryValidation(t *testing.T) {
 		{"port and query", "https://feeds.example:8443/aurora.xml?format=xml"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			adapter, err := New(clientFor(t, "http://127.0.0.1:1", nil), map[string]string{"aurora": c.url})
-			if err != nil || adapter == nil {
-				t.Fatalf("New(%q) = %v, %v", c.url, adapter, err)
-			}
+			assertAcceptsFeedURL(t, c.url)
 		})
 	}
 	for _, board := range []string{"", "bad token", "a/b", strings.Repeat("a", 65)} {
@@ -536,6 +551,55 @@ func TestFetchForbidden(t *testing.T) {
 	}
 }
 
+func conditionalFeedHandler(t *testing.T, body []byte, etag, lastModified string, conditional *atomic.Int64) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		if lastModified != "" {
+			w.Header().Set("Last-Modified", lastModified)
+		}
+		inm, ims := r.Header.Get("If-None-Match"), r.Header.Get("If-Modified-Since")
+		if inm == "" && ims == "" {
+			_, _ = w.Write(body)
+			return
+		}
+		if inm != etag || ims != lastModified {
+			t.Errorf("conditional headers = %q %q, want %q %q", inm, ims, etag, lastModified)
+		}
+		conditional.Add(1)
+		w.WriteHeader(http.StatusNotModified)
+	}
+}
+
+func assertNotModifiedFeed(t *testing.T, etag, lastModified string) {
+	t.Helper()
+	body := fixture(t, "rss.xml")
+	var conditional atomic.Int64
+	srv := serve(t, conditionalFeedHandler(t, body, etag, lastModified, &conditional))
+	adapter := adapterFor(t, srv.URL, "aurora", nil)
+	source := sourceFor(t, "aurora")
+
+	_, cache, _, _, err := adapter.Fetch(context.Background(), source, sources.CacheState{})
+	if err != nil {
+		t.Fatalf("first Fetch: %v", err)
+	}
+	postings, next, notModified, stats, err := adapter.Fetch(context.Background(), source, cache)
+	if err != nil {
+		t.Fatalf("second Fetch: %v", err)
+	}
+	if !notModified || postings != nil {
+		t.Errorf("notModified = %v, postings = %+v", notModified, postings)
+	}
+	if !reflect.DeepEqual(next, cache) {
+		t.Errorf("cache = %+v, want the unchanged cache %+v", next, cache)
+	}
+	if conditional.Load() != 1 || stats.Requests != 1 || stats.BytesIn != 0 {
+		t.Errorf("conditional hits = %d, stats = %+v", conditional.Load(), stats)
+	}
+}
+
 func TestFetchNotModified(t *testing.T) {
 	for _, c := range []struct {
 		name         string
@@ -547,47 +611,25 @@ func TestFetchNotModified(t *testing.T) {
 		{"both", `"v1"`, "Wed, 31 Dec 2025 23:59:59 GMT"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			body := fixture(t, "rss.xml")
-			var conditional atomic.Int64
-			srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
-				if c.etag != "" {
-					w.Header().Set("ETag", c.etag)
-				}
-				if c.lastModified != "" {
-					w.Header().Set("Last-Modified", c.lastModified)
-				}
-				inm, ims := r.Header.Get("If-None-Match"), r.Header.Get("If-Modified-Since")
-				if inm == "" && ims == "" {
-					_, _ = w.Write(body)
-					return
-				}
-				if inm != c.etag || ims != c.lastModified {
-					t.Errorf("conditional headers = %q %q, want %q %q", inm, ims, c.etag, c.lastModified)
-				}
-				conditional.Add(1)
-				w.WriteHeader(http.StatusNotModified)
-			})
-			adapter := adapterFor(t, srv.URL, "aurora", nil)
-			source := sourceFor(t, "aurora")
-
-			_, cache, _, _, err := adapter.Fetch(context.Background(), source, sources.CacheState{})
-			if err != nil {
-				t.Fatalf("first Fetch: %v", err)
-			}
-			postings, next, notModified, stats, err := adapter.Fetch(context.Background(), source, cache)
-			if err != nil {
-				t.Fatalf("second Fetch: %v", err)
-			}
-			if !notModified || postings != nil {
-				t.Errorf("notModified = %v, postings = %+v", notModified, postings)
-			}
-			if !reflect.DeepEqual(next, cache) {
-				t.Errorf("cache = %+v, want the unchanged cache %+v", next, cache)
-			}
-			if conditional.Load() != 1 || stats.Requests != 1 || stats.BytesIn != 0 {
-				t.Errorf("conditional hits = %d, stats = %+v", conditional.Load(), stats)
-			}
+			assertNotModifiedFeed(t, c.etag, c.lastModified)
 		})
+	}
+}
+
+func assertBodyHashCache(t *testing.T, cache sources.CacheState, feed, wantHash string) sources.PageCache {
+	t.Helper()
+	cached := cache.Pages[feed]
+	if cached.ETag != nil || cached.LastModified != nil || cached.BodyHash == nil || *cached.BodyHash != wantHash {
+		t.Fatalf("cache entry = %+v, want only the body hash", cached)
+	}
+	return cached
+}
+
+func assertBodyHashUpdated(t *testing.T, next sources.CacheState, feed, oldHash string) {
+	t.Helper()
+	changed := next.Pages[feed]
+	if changed.BodyHash == nil || *changed.BodyHash == oldHash {
+		t.Errorf("body hash = %v, want a new hash", changed.BodyHash)
 	}
 }
 
@@ -609,10 +651,7 @@ func TestFetchBodyHashFallback(t *testing.T) {
 	if err != nil || notModified || len(postings) != 2 {
 		t.Fatalf("first Fetch: postings = %d, notModified = %v, err = %v", len(postings), notModified, err)
 	}
-	cached := cache.Pages[feed]
-	if cached.ETag != nil || cached.LastModified != nil || cached.BodyHash == nil || *cached.BodyHash != hashOf(fixture(t, "rss.xml")) {
-		t.Fatalf("cache entry = %+v, want only the body hash", cached)
-	}
+	cached := assertBodyHashCache(t, cache, feed, hashOf(fixture(t, "rss.xml")))
 
 	postings, next, notModified, stats, err := adapter.Fetch(context.Background(), source, cache)
 	if err != nil {
@@ -633,10 +672,7 @@ func TestFetchBodyHashFallback(t *testing.T) {
 	if notModified || len(postings) != 4 {
 		t.Errorf("notModified = %v, postings = %d, want a changed feed", notModified, len(postings))
 	}
-	changed := next.Pages[feed]
-	if changed.BodyHash == nil || *changed.BodyHash == *cached.BodyHash {
-		t.Errorf("body hash = %v, want a new hash", changed.BodyHash)
-	}
+	assertBodyHashUpdated(t, next, feed, *cached.BodyHash)
 	if validators.Load() != 0 {
 		t.Errorf("server saw %d conditional requests without supplied validators", validators.Load())
 	}
@@ -665,6 +701,48 @@ func TestFetchOversizedBody(t *testing.T) {
 	}
 }
 
+func assertSequentialJobIDs(t *testing.T, postings []jobs.Posting, wantLen int) {
+	t.Helper()
+	if len(postings) != wantLen {
+		t.Fatalf("postings = %d, want %d", len(postings), wantLen)
+	}
+	for i, posting := range postings {
+		if posting.ExternalID != fmt.Sprintf("job-%04d", i) {
+			t.Fatalf("posting %d has id %q", i, posting.ExternalID)
+		}
+	}
+}
+
+func assertItemCapCase(t *testing.T, count int, wantKind httpfetch.Kind, wantLen int) {
+	t.Helper()
+	body := feedWithItems(count)
+	var hits atomic.Int64
+	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write(body)
+	})
+	adapter := adapterFor(t, srv.URL, "aurora", nil)
+	cache := sentinelCache(feedURL(srv.URL, "aurora"))
+
+	postings, next, notModified, stats, err := adapter.Fetch(context.Background(), sourceFor(t, "aurora"), cache)
+	if wantKind == "" {
+		if err != nil {
+			t.Fatalf("Fetch: %v", err)
+		}
+		assertSequentialJobIDs(t, postings, wantLen)
+		return
+	}
+	if kindOf(t, err) != wantKind {
+		t.Errorf("kind = %v, want %v (err = %v)", kindOf(t, err), wantKind, err)
+	}
+	if postings != nil || notModified || !reflect.DeepEqual(next, cache) {
+		t.Errorf("postings = %+v, notModified = %v, cache = %+v", postings, notModified, next)
+	}
+	if hits.Load() != 1 || stats.Requests != 1 || stats.BytesIn != int64(len(body)) {
+		t.Errorf("hits = %d, stats = %+v, want one measured request", hits.Load(), stats)
+	}
+}
+
 func TestFetchItemCap(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -677,39 +755,7 @@ func TestFetchItemCap(t *testing.T) {
 		{"far above the cap", 5000, httpfetch.TooLarge, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			body := feedWithItems(c.count)
-			var hits atomic.Int64
-			srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
-				hits.Add(1)
-				_, _ = w.Write(body)
-			})
-			adapter := adapterFor(t, srv.URL, "aurora", nil)
-			cache := sentinelCache(feedURL(srv.URL, "aurora"))
-
-			postings, next, notModified, stats, err := adapter.Fetch(context.Background(), sourceFor(t, "aurora"), cache)
-			if c.wantKind == "" {
-				if err != nil {
-					t.Fatalf("Fetch: %v", err)
-				}
-				if len(postings) != c.wantLen {
-					t.Fatalf("postings = %d, want %d", len(postings), c.wantLen)
-				}
-				for i, posting := range postings {
-					if posting.ExternalID != fmt.Sprintf("job-%04d", i) {
-						t.Fatalf("posting %d has id %q", i, posting.ExternalID)
-					}
-				}
-				return
-			}
-			if kindOf(t, err) != c.wantKind {
-				t.Errorf("kind = %v, want %v (err = %v)", kindOf(t, err), c.wantKind, err)
-			}
-			if postings != nil || notModified || !reflect.DeepEqual(next, cache) {
-				t.Errorf("postings = %+v, notModified = %v, cache = %+v", postings, notModified, next)
-			}
-			if hits.Load() != 1 || stats.Requests != 1 || stats.BytesIn != int64(len(body)) {
-				t.Errorf("hits = %d, stats = %+v, want one measured request", hits.Load(), stats)
-			}
+			assertItemCapCase(t, c.count, c.wantKind, c.wantLen)
 		})
 	}
 }

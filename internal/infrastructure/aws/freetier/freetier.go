@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	sdk "github.com/aws/aws-sdk-go-v2/service/freetier"
 	"github.com/aws/aws-sdk-go-v2/service/freetier/types"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
 
 type API interface {
@@ -77,30 +77,38 @@ func (p *Provider) Usage(ctx context.Context) (rg.UsageSnapshot, error) {
 	}
 	snapshot := rg.UsageSnapshot{Period: period, SampledAt: now, Actual: rg.ResourceCost{}, Forecast: rg.ResourceCost{}, Limits: rg.ResourceCost{}}
 	for _, m := range p.cfg.Mappings {
-		actual, forecast, limit, matched := 0.0, 0.0, 0.0, 0
-		for _, row := range rows {
-			if aws.ToString(row.Service) != m.Service || aws.ToString(row.UsageType) != m.UsageType || aws.ToString(row.Unit) != m.Unit {
-				continue
-			}
-			if row.ActualUsageAmount < 0 || row.ForecastedUsageAmount < 0 || row.Limit < 0 {
-				return rg.UsageSnapshot{}, fmt.Errorf("negative usage amount for %s", m.Resource)
-			}
-			if matched > 0 && row.Limit != limit {
-				return rg.UsageSnapshot{}, fmt.Errorf("conflicting limits for %s", m.Resource)
-			}
-			actual += row.ActualUsageAmount
-			forecast += row.ForecastedUsageAmount
-			limit = row.Limit
-			matched++
-		}
-		if matched == 0 {
-			return rg.UsageSnapshot{}, fmt.Errorf("no usage row for %s (%s %s %s)", m.Resource, m.Service, m.UsageType, m.Unit)
+		actual, forecast, limit, err := aggregateMapping(m, rows)
+		if err != nil {
+			return rg.UsageSnapshot{}, err
 		}
 		snapshot.Actual[m.Resource] = int64(math.Ceil(actual))
 		snapshot.Forecast[m.Resource] = int64(math.Ceil(forecast))
 		snapshot.Limits[m.Resource] = int64(math.Ceil(limit))
 	}
 	return snapshot, nil
+}
+
+func aggregateMapping(m Mapping, rows []types.FreeTierUsage) (actual, forecast, limit float64, err error) {
+	matched := 0
+	for _, row := range rows {
+		if aws.ToString(row.Service) != m.Service || aws.ToString(row.UsageType) != m.UsageType || aws.ToString(row.Unit) != m.Unit {
+			continue
+		}
+		if row.ActualUsageAmount < 0 || row.ForecastedUsageAmount < 0 || row.Limit < 0 {
+			return 0, 0, 0, fmt.Errorf("negative usage amount for %s", m.Resource)
+		}
+		if matched > 0 && row.Limit != limit {
+			return 0, 0, 0, fmt.Errorf("conflicting limits for %s", m.Resource)
+		}
+		actual += row.ActualUsageAmount
+		forecast += row.ForecastedUsageAmount
+		limit = row.Limit
+		matched++
+	}
+	if matched == 0 {
+		return 0, 0, 0, fmt.Errorf("no usage row for %s (%s %s %s)", m.Resource, m.Service, m.UsageType, m.Unit)
+	}
+	return actual, forecast, limit, nil
 }
 
 func (p *Provider) collect(ctx context.Context) ([]types.FreeTierUsage, error) {

@@ -7,9 +7,9 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 command -v jq >/dev/null 2>&1 || fail "jq is required"
 
-[ -d api ] || fail "api/ is missing"
-[ -d automation ] || fail "automation/ is missing"
-[ -f api/openapi.yaml ] || fail "api/openapi.yaml is missing"
+[[ -d api ]] || fail "api/ is missing"
+[[ -d automation ]] || fail "automation/ is missing"
+[[ -f api/openapi.yaml ]] || fail "api/openapi.yaml is missing"
 
 while IFS= read -r file; do
   jq empty "$file" || fail "invalid JSON: $file"
@@ -88,42 +88,42 @@ JQEOF
 for schema in api/schemas/*.json; do
   name="$(basename "$schema" .json)"
   example="api/examples/$name.json"
-  [ -f "$example" ] || fail "missing example for schema $name"
+  [[ -f "$example" ]] || fail "missing example for schema $name"
   jq -e '(.additionalProperties == false) and (.properties != null) and (.required != null) and (."$schema" == "https://json-schema.org/draft/2020-12/schema")' "$schema" >/dev/null || fail "schema lacks required structure: $schema"
   errors="$(jq -rn --slurpfile s "$schema" --slurpfile d "$example" "$validator"' validate($s[0]; $s[0]; $d[0]; "$") | .[]')"
-  [ -z "$errors" ] || fail "example $example does not validate against $schema:
+  [[ -z "$errors" ]] || fail "example $example does not validate against $schema:
 $errors"
 done
 
 for example in api/examples/*.json; do
   name="$(basename "$example" .json)"
-  [ -f "api/schemas/$name.json" ] || fail "missing schema for example $name"
+  [[ -f "api/schemas/$name.json" ]] || fail "missing schema for example $name"
 done
 
-[ -f api/schemas/envelope.json ] || fail "missing envelope schema"
-[ -f api/examples/envelope.json ] || fail "missing envelope example"
+[[ -f api/schemas/envelope.json ]] || fail "missing envelope schema"
+[[ -f api/examples/envelope.json ]] || fail "missing envelope example"
 
 sed_prog="$(cat <<'SEDEOF'
 s/^| `\([a-z][a-z]*\.[a-z_][a-z_]*\)` .*/\1/p
 SEDEOF
 )"
 types="$(sed -n "$sed_prog" docs/architecture/n8n.md | sort -u)"
-[ -n "$types" ] || fail "no event types found in docs/architecture/n8n.md"
+[[ -n "$types" ]] || fail "no event types found in docs/architecture/n8n.md"
 count=0
 while IFS= read -r t; do
-  [ -f "api/schemas/$t.json" ] || fail "event type $t has no schema"
-  [ -f "api/examples/$t.json" ] || fail "event type $t has no example"
+  [[ -f "api/schemas/$t.json" ]] || fail "event type $t has no schema"
+  [[ -f "api/examples/$t.json" ]] || fail "event type $t has no example"
   jq -e --arg t "$t" '.properties.type.const == $t' "api/schemas/$t.json" >/dev/null || fail "schema for $t has wrong type const"
   jq -e --arg t "$t" '.type == $t' "api/examples/$t.json" >/dev/null || fail "example for $t has wrong type"
   shared="$(jq -n --slurpfile env api/schemas/envelope.json --slurpfile ev "api/schemas/$t.json" '
     [$env[0].properties, $ev[0].properties] as [$e, $v] |
     ["id", "schema_version", "occurred_at", "correlation_id", "idempotency_key"] |
     map(select(($e[.] | del(.description, .title)) != ($v[.] | del(.description, .title)))) | length')"
-  [ "$shared" = "0" ] || fail "envelope fields drift in schema $t"
+  [[ "$shared" = "0" ]] || fail "envelope fields drift in schema $t"
   jq -e --arg t "$t" --slurpfile env api/schemas/envelope.json '($env[0].properties.type.enum | index($t)) != null' "api/schemas/$t.json" >/dev/null || fail "type $t missing from envelope enum"
   count=$((count + 1))
 done <<< "$types"
-[ "$count" -eq 12 ] || fail "expected 12 event types in the catalogue, found $count"
+[[ "$count" -eq 12 ]] || fail "expected 12 event types in the catalogue, found $count"
 
 user_scoped=(job.matched application.created application.status_changed)
 while IFS= read -r t; do

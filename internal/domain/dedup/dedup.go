@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/normalize"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/normalize"
 )
 
 const (
@@ -83,6 +83,24 @@ type Outcome struct {
 }
 
 func Classify(candidate jobs.Job, known []Known, now time.Time) Outcome {
+	sorted := sortKnown(known)
+	keys := KeysOf(candidate)
+	if out, ok := classifyByExternalID(candidate, sorted); ok {
+		return out
+	}
+	if out, ok := classifyByURL(candidate, keys, sorted); ok {
+		return out
+	}
+	if out, ok := classifyByIdentity(keys, sorted, now); ok {
+		return out
+	}
+	if out, ok := classifyByContentHash(candidate, keys, sorted); ok {
+		return out
+	}
+	return Outcome{Kind: New, PossibleDuplicateOf: possibleDuplicate(candidate, sorted)}
+}
+
+func sortKnown(known []Known) []Known {
 	sorted := append([]Known(nil), known...)
 	sort.Slice(sorted, func(i, j int) bool {
 		a, b := sorted[i], sorted[j]
@@ -91,65 +109,87 @@ func Classify(candidate jobs.Job, known []Known, now time.Time) Outcome {
 		}
 		return a.JobID < b.JobID
 	})
-	keys := KeysOf(candidate)
-	if candidate.ExternalID != "" {
-		for _, k := range sorted {
-			if k.SourceID == candidate.SourceID && k.ExternalID == candidate.ExternalID {
-				if k.ContentHash == candidate.ContentHash {
-					return Outcome{Kind: Unchanged, Of: k.JobID}
-				}
-				return Outcome{Kind: Updated, Of: k.JobID}
+	return sorted
+}
+
+func classifyByExternalID(candidate jobs.Job, sorted []Known) (Outcome, bool) {
+	if candidate.ExternalID == "" {
+		return Outcome{}, false
+	}
+	for _, k := range sorted {
+		if k.SourceID == candidate.SourceID && k.ExternalID == candidate.ExternalID {
+			if k.ContentHash == candidate.ContentHash {
+				return Outcome{Kind: Unchanged, Of: k.JobID}, true
+			}
+			return Outcome{Kind: Updated, Of: k.JobID}, true
+		}
+	}
+	return Outcome{}, false
+}
+
+func classifyByURL(candidate jobs.Job, keys Keys, sorted []Known) (Outcome, bool) {
+	if keys.URLKey == "" {
+		return Outcome{}, false
+	}
+	for _, k := range sorted {
+		if k.SourceID != candidate.SourceID && k.Keys.URLKey == keys.URLKey {
+			return Outcome{Kind: Alias, Of: k.JobID}, true
+		}
+	}
+	return Outcome{}, false
+}
+
+func classifyByIdentity(keys Keys, sorted []Known, now time.Time) (Outcome, bool) {
+	if keys.IdentityKey == "" {
+		return Outcome{}, false
+	}
+	for _, k := range sorted {
+		if k.Keys.IdentityKey != keys.IdentityKey {
+			continue
+		}
+		if k.Status == jobs.Active {
+			return Outcome{Kind: Distinct, Of: k.JobID}, true
+		}
+		if k.ExpiredAt != nil {
+			if age := now.Sub(*k.ExpiredAt); age >= 0 && age <= repostWindow {
+				return Outcome{Kind: Repost, Of: k.JobID}, true
 			}
 		}
 	}
-	if keys.URLKey != "" {
-		for _, k := range sorted {
-			if k.SourceID != candidate.SourceID && k.Keys.URLKey == keys.URLKey {
-				return Outcome{Kind: Alias, Of: k.JobID}
-			}
+	return Outcome{}, false
+}
+
+func classifyByContentHash(candidate jobs.Job, keys Keys, sorted []Known) (Outcome, bool) {
+	if candidate.CompanyID == "" || candidate.ContentHash == "" || candidate.Excerpt == nil || *candidate.Excerpt == "" {
+		return Outcome{}, false
+	}
+	for _, k := range sorted {
+		if k.CompanyID != candidate.CompanyID || k.ContentHash != candidate.ContentHash || k.Excerpt == "" {
+			continue
+		}
+		if k.Status == jobs.Active && keys.URLKey != "" && k.Keys.URLKey != "" && k.Keys.URLKey != keys.URLKey {
+			continue
+		}
+		return Outcome{Kind: Duplicate, Of: k.JobID}, true
+	}
+	return Outcome{}, false
+}
+
+func possibleDuplicate(candidate jobs.Job, sorted []Known) string {
+	if candidate.CompanyID == "" || candidate.Title == nil || *candidate.Title == "" || candidate.Excerpt == nil {
+		return ""
+	}
+	title := normalize.Text(*candidate.Title)
+	candidateTokens := tokens(*candidate.Excerpt)
+	for _, k := range sorted {
+		if k.CompanyID != candidate.CompanyID || k.Title != title || k.Excerpt == "" {
+			continue
+		}
+		if similarity(candidateTokens, tokens(k.Excerpt)) >= similarityThreshold {
+			return k.JobID
 		}
 	}
-	if keys.IdentityKey != "" {
-		for _, k := range sorted {
-			if k.Keys.IdentityKey != keys.IdentityKey {
-				continue
-			}
-			if k.Status == jobs.Active {
-				return Outcome{Kind: Distinct, Of: k.JobID}
-			}
-			if k.ExpiredAt != nil {
-				if age := now.Sub(*k.ExpiredAt); age >= 0 && age <= repostWindow {
-					return Outcome{Kind: Repost, Of: k.JobID}
-				}
-			}
-		}
-	}
-	out := Outcome{Kind: New}
-	if candidate.CompanyID != "" && candidate.ContentHash != "" && candidate.Excerpt != nil && *candidate.Excerpt != "" {
-		for _, k := range sorted {
-			if k.CompanyID != candidate.CompanyID || k.ContentHash != candidate.ContentHash || k.Excerpt == "" {
-				continue
-			}
-			if k.Status == jobs.Active && keys.URLKey != "" && k.Keys.URLKey != "" && k.Keys.URLKey != keys.URLKey {
-				continue
-			}
-			return Outcome{Kind: Duplicate, Of: k.JobID}
-		}
-	}
-	if candidate.CompanyID != "" && candidate.Title != nil && *candidate.Title != "" && candidate.Excerpt != nil {
-		title := normalize.Text(*candidate.Title)
-		candidateTokens := tokens(*candidate.Excerpt)
-		for _, k := range sorted {
-			if k.CompanyID != candidate.CompanyID || k.Title != title || k.Excerpt == "" {
-				continue
-			}
-			if similarity(candidateTokens, tokens(k.Excerpt)) >= similarityThreshold {
-				out.PossibleDuplicateOf = k.JobID
-				break
-			}
-		}
-	}
-	return out
+	return ""
 }
 
 func tokens(s string) map[string]bool {

@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
 )
 
 func mockBoard(t *testing.T) (*httptest.Server, *Adapter, sources.Source) {

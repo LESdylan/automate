@@ -18,14 +18,15 @@ trap teardown EXIT
 usage() { compose exec -T jobradar-aws /jobradar admin usage; }
 
 used() {
-  usage | sed -n 's/.*"Used":{[^}]*"'"$1"'":\([0-9]\{1,\}\).*/\1/p'
+  local resource="$1"
+  usage | sed -n 's/.*"Used":{[^}]*"'"$resource"'":\([0-9]\{1,\}\).*/\1/p'
 }
 
 wait_used() {
   local resource="$1" target="$2" value="" tries=0
-  while [ "$tries" -lt 60 ]; do
+  while [[ "$tries" -lt 60 ]]; do
     value="$(used "$resource")"
-    if [ -n "$value" ] && [ "$value" -gt "$target" ]; then
+    if [[ -n "$value" ]] && [[ "$value" -gt "$target" ]]; then
       printf '%s' "$value"
       return 0
     fi
@@ -38,9 +39,9 @@ wait_used() {
 wait_healthy() {
   local id status tries=0
   id="$(compose ps -aq jobradar-aws)"
-  while [ "$tries" -lt 60 ]; do
+  while [[ "$tries" -lt 60 ]]; do
     status="$(docker inspect --format '{{.State.Health.Status}}' "$id")"
-    if [ "$status" = healthy ]; then
+    if [[ "$status" = healthy ]]; then
       return 0
     fi
     tries=$((tries + 1))
@@ -52,12 +53,12 @@ wait_healthy() {
 wait_init() {
   local id state tries=0
   id="$(compose ps -aq jobradar-aws-init)"
-  while [ "$tries" -lt 120 ]; do
+  while [[ "$tries" -lt 120 ]]; do
     state="$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$id")"
-    if [ "$state" = "exited 0" ]; then
+    if [[ "$state" = "exited 0" ]]; then
       return 0
     fi
-    if [ "${state%% *}" = exited ]; then
+    if [[ "${state%% *}" = exited ]]; then
       docker logs "$id" >&2
       return 1
     fi
@@ -86,7 +87,7 @@ step "5/7 restart keeps state"
 compose restart jobradar-aws
 wait_healthy || fail "application did not become healthy after restart"
 after="$(used scheduler_invocations)"
-if [ -z "$after" ] || [ "$after" -lt "$recorded" ]; then
+if [[ -z "$after" ]] || [[ "$after" -lt "$recorded" ]]; then
   fail "usage $after lost state, expected at least $recorded"
 fi
 grown="$(wait_used scheduler_invocations "$after")" || fail "usage did not grow past $after after restart"

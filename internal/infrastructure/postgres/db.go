@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
+	app "github.com/LESdylan/automate/internal/application"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
-	app "github.com/univers42/jobRadar42/internal/application"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
 )
 
 type Options struct {
@@ -116,6 +116,8 @@ func (db *DB) State() app.StateStore              { return store{db: db} }
 func (db *DB) Governor() rg.Store                 { return store{db: db} }
 
 type store struct{ db *DB }
+
+const sqlSelect = "SELECT "
 
 var (
 	_ app.SourceStore      = store{}

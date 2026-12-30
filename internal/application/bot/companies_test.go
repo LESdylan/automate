@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func TestAddCompany(t *testing.T) {
@@ -51,36 +51,41 @@ func TestAddCompany(t *testing.T) {
 					t.Errorf("reply %q is missing %q", got, want)
 				}
 			}
-			source, err := f.store.GetSource(t.Context(), tc.wantSource)
-			if err != nil {
-				t.Fatalf("source %s: %v", tc.wantSource, err)
-			}
-			if source.Version != tc.wantVersion || !source.Enabled || source.State != sources.Active {
-				t.Errorf("source = %+v", source)
-			}
-			if source.CompanyName != tc.wantCompany {
-				t.Errorf("company name = %q, want %q", source.CompanyName, tc.wantCompany)
-			}
-			company, err := f.store.GetCompany(t.Context(), source.CompanyID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if company.Name == "" {
-				t.Errorf("company = %+v", company)
-			}
-			if !tc.fresh {
-				return
-			}
-			if source.BaselineComplete {
-				t.Error("a new source must start with a pending baseline")
-			}
-			if source.LastSuccessfulAt != nil || source.LastAttemptedAt != nil {
-				t.Error("the command fetched the board itself")
-			}
-			if company.Name != tc.wantCompany {
-				t.Errorf("company = %+v, want name %q", company, tc.wantCompany)
-			}
+			assertAddedSource(t, f, tc.wantSource, tc.wantCompany, tc.wantVersion, tc.fresh)
 		})
+	}
+}
+
+func assertAddedSource(t *testing.T, f botFixture, wantSource, wantCompany string, wantVersion int64, fresh bool) {
+	t.Helper()
+	source, err := f.store.GetSource(t.Context(), wantSource)
+	if err != nil {
+		t.Fatalf("source %s: %v", wantSource, err)
+	}
+	if source.Version != wantVersion || !source.Enabled || source.State != sources.Active {
+		t.Errorf("source = %+v", source)
+	}
+	if source.CompanyName != wantCompany {
+		t.Errorf("company name = %q, want %q", source.CompanyName, wantCompany)
+	}
+	company, err := f.store.GetCompany(t.Context(), source.CompanyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if company.Name == "" {
+		t.Errorf("company = %+v", company)
+	}
+	if !fresh {
+		return
+	}
+	if source.BaselineComplete {
+		t.Error("a new source must start with a pending baseline")
+	}
+	if source.LastSuccessfulAt != nil || source.LastAttemptedAt != nil {
+		t.Error("the command fetched the board itself")
+	}
+	if company.Name != wantCompany {
+		t.Errorf("company = %+v, want name %q", company, wantCompany)
 	}
 }
 
@@ -152,30 +157,35 @@ func TestRemoveCompany(t *testing.T) {
 			if !strings.Contains(strings.ToLower(got), strings.ToLower(tc.wantReply)) {
 				t.Errorf("reply %q is missing %q", got, tc.wantReply)
 			}
-			source, err := f.store.GetSource(t.Context(), sourceID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.wantState != "" {
-				if source.State != tc.wantState || source.Enabled != tc.enabled {
-					t.Errorf("source = %+v", source)
-				}
-				if !source.BaselineComplete || source.LastSuccessfulAt == nil {
-					t.Error("disabling dropped the sync history")
-				}
-				members, err := f.store.ListMemberships(t.Context(), sourceID, 100, "")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(members.Items) != 2 {
-					t.Errorf("memberships = %d, want the history kept", len(members.Items))
-				}
-				return
-			}
-			if !source.Enabled || source.State != sources.Active {
-				t.Errorf("an invalid request changed the source: %+v", source)
-			}
+			assertRemovedSource(t, f, tc.wantState, tc.enabled)
 		})
+	}
+}
+
+func assertRemovedSource(t *testing.T, f botFixture, wantState sources.State, enabled bool) {
+	t.Helper()
+	source, err := f.store.GetSource(t.Context(), sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantState == "" {
+		if !source.Enabled || source.State != sources.Active {
+			t.Errorf("an invalid request changed the source: %+v", source)
+		}
+		return
+	}
+	if source.State != wantState || source.Enabled != enabled {
+		t.Errorf("source = %+v", source)
+	}
+	if !source.BaselineComplete || source.LastSuccessfulAt == nil {
+		t.Error("disabling dropped the sync history")
+	}
+	members, err := f.store.ListMemberships(t.Context(), sourceID, 100, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members.Items) != 2 {
+		t.Errorf("memberships = %d, want the history kept", len(members.Items))
 	}
 }
 

@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 const (
@@ -42,7 +42,9 @@ type Result struct {
 	Deferred  int64
 }
 
-func (s *Service) Name() string { return "source-discovery" }
+const stepName = "source-discovery"
+
+func (s *Service) Name() string { return stepName }
 
 func (s *Service) Control() bool { return false }
 
@@ -74,6 +76,10 @@ func (s *Service) Run(ctx context.Context, run *tick.Run) error {
 	if err != nil {
 		return err
 	}
+	return s.validateDue(ctx, run, due, now)
+}
+
+func (s *Service) validateDue(ctx context.Context, run *tick.Run, due []sources.Source, now time.Time) error {
 	done := 0
 	for _, candidate := range due {
 		if done >= s.cfg.MaxValidationsPerTick {
@@ -187,7 +193,7 @@ func (s *Service) acceptCandidate(ctx context.Context, candidate sources.Source,
 			if err := s.deps.Sources.PutSource(ctx, activated, candidate.Version); err != nil {
 				return fmt.Errorf("activate candidate: %w", err)
 			}
-			if err := s.emitDiscovered(ctx, activated, "source-discovery"); err != nil {
+			if err := s.emitDiscovered(ctx, activated, stepName); err != nil {
 				return err
 			}
 			s.activated.Add(1)
@@ -200,7 +206,7 @@ func (s *Service) acceptCandidate(ctx context.Context, candidate sources.Source,
 	if err := s.deps.Sources.PutSource(ctx, validated, candidate.Version); err != nil {
 		return fmt.Errorf("validate candidate: %w", err)
 	}
-	if err := s.emitDiscovered(ctx, validated, "source-discovery"); err != nil {
+	if err := s.emitDiscovered(ctx, validated, stepName); err != nil {
 		return err
 	}
 	s.validated.Add(1)

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/tests/contracts"
+	app "github.com/LESdylan/automate/internal/application"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/tests/contracts"
 )
 
 const contenders = 32
@@ -53,19 +53,7 @@ func TestConcurrentLease(t *testing.T) {
 	}
 }
 
-func TestConcurrentReservations(t *testing.T) {
-	db := open(t, filepath.Join(t.TempDir(), "jobradar.db"))
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
-	defer cancel()
-	now := contracts.Now()
-	const ceiling, cost = 90, 10
-	governor, err := rg.New(db.Governor(), func() time.Time { return now }, rg.Policy{
-		Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 100}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	periods := []string{"M#1970-01", "D#1970-01-01"}
+func runReservationContenders(ctx context.Context, gov rg.Store, governor *rg.Governor, periods []string, now time.Time, cost int64) ([]error, []int64) {
 	outcomes := make([]error, contenders)
 	observed := make([]int64, contenders)
 	var wg sync.WaitGroup
@@ -78,7 +66,7 @@ func TestConcurrentReservations(t *testing.T) {
 				outcomes[i] = err
 				return
 			}
-			ledger, err := db.Governor().LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
+			ledger, err := gov.LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
 			if err != nil {
 				outcomes[i] = err
 				return
@@ -87,6 +75,11 @@ func TestConcurrentReservations(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	return outcomes, observed
+}
+
+func countGrantedReservations(t *testing.T, outcomes []error, observed []int64, ceiling int64) int {
+	t.Helper()
 	granted := 0
 	for i, err := range outcomes {
 		if err != nil {
@@ -103,29 +96,61 @@ func TestConcurrentReservations(t *testing.T) {
 	if granted == 0 {
 		t.Fatal("no reservation granted")
 	}
-	ledger, err := db.Governor().LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
+	return granted
+}
+
+type reservationExpectation struct {
+	periods  []string
+	now      time.Time
+	cost     int64
+	ceiling  int64
+	outcomes []error
+	observed []int64
+}
+
+func verifyReservationOutcomes(t *testing.T, ctx context.Context, gov rg.Store, want reservationExpectation) {
+	t.Helper()
+	granted := countGrantedReservations(t, want.outcomes, want.observed, want.ceiling)
+	ledger, err := gov.LoadCounters(ctx, want.periods, want.now, want.now.Add(-24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range periods {
+	for _, key := range want.periods {
 		counters := ledger.Periods[key]
-		if counters.Claimed["requests"] != int64(granted*cost) || counters.Claimed["requests"] > ceiling {
+		if counters.Claimed["requests"] != int64(granted)*want.cost || counters.Claimed["requests"] > want.ceiling {
 			t.Fatalf("%s: %+v after %d grants", key, counters, granted)
 		}
 		if counters.Used["requests"] != 0 {
 			t.Fatalf("%s: used %+v", key, counters)
 		}
 	}
-	for i, err := range outcomes {
+	for i, err := range want.outcomes {
 		if err != nil {
 			continue
 		}
-		r, err := db.Governor().Get(ctx, fmt.Sprintf("reservation-%d", i))
+		r, err := gov.Get(ctx, fmt.Sprintf("reservation-%d", i))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.State != rg.Open || r.Reserved["requests"] != cost {
+		if r.State != rg.Open || r.Reserved["requests"] != want.cost {
 			t.Fatalf("%+v", r)
 		}
 	}
+}
+
+func TestConcurrentReservations(t *testing.T) {
+	db := open(t, filepath.Join(t.TempDir(), "jobradar.db"))
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	now := contracts.Now()
+	const ceiling, cost = 90, 10
+	governor, err := rg.New(db.Governor(), func() time.Time { return now }, rg.Policy{
+		Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 100}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	periods := []string{"M#1970-01", "D#1970-01-01"}
+	outcomes, observed := runReservationContenders(ctx, db.Governor(), governor, periods, now, cost)
+	verifyReservationOutcomes(t, ctx, db.Governor(), reservationExpectation{periods: periods, now: now, cost: cost, ceiling: ceiling, outcomes: outcomes, observed: observed})
 }

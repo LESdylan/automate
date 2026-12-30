@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/notify"
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
-	"github.com/univers42/jobRadar42/internal/infrastructure/telegram"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/notify"
+	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/infrastructure/memory"
+	"github.com/LESdylan/automate/internal/infrastructure/telegram"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 type testClock struct {
@@ -293,38 +293,48 @@ func TestOutboxOutcomes(t *testing.T) {
 			if notice.Status != tc.wantStatus {
 				t.Errorf("notification status = %q, want %q", notice.Status, tc.wantStatus)
 			}
-			now := f.clock.Now()
-			left := dueItems(t, f.store, now.Add(24*time.Hour))
-			switch tc.wantStatus {
-			case "delivered", "failed":
-				if len(left) != 0 {
-					t.Fatalf("item was not removed: %+v", left)
-				}
-				if notice.NotifiedAt == nil {
-					t.Error("terminal outcome has no notification time")
-				}
-			case "uncertain":
-				if len(left) != 0 {
-					t.Fatalf("an uncertain item is offered for resend: %+v", left)
-				}
-				if notice.NotifiedAt != nil {
-					t.Error("an uncertain send stamped a delivery time")
-				}
-			default:
-				if len(left) != 1 {
-					t.Fatalf("due items = %+v, want one", left)
-				}
-				if left[0].DispatchState != "pending" || left[0].Attempts != 1 {
-					t.Errorf("item = %+v", left[0])
-				}
-				if !left[0].DueAt.Equal(now.Add(tc.wantDueAfter)) {
-					t.Errorf("due at = %s, want %s", left[0].DueAt, now.Add(tc.wantDueAfter))
-				}
-				if len(dueItems(t, f.store, now)) != 0 {
-					t.Error("a retried item is due immediately")
-				}
-			}
+			assertOutboxLeft(t, f, notice, tc.wantStatus, tc.wantDueAfter)
 		})
+	}
+}
+
+func assertOutboxLeft(t *testing.T, f outboxFixture, notice candidates.Notification, wantStatus string, wantDueAfter time.Duration) {
+	t.Helper()
+	now := f.clock.Now()
+	left := dueItems(t, f.store, now.Add(24*time.Hour))
+	switch wantStatus {
+	case "delivered", "failed":
+		if len(left) != 0 {
+			t.Fatalf("item was not removed: %+v", left)
+		}
+		if notice.NotifiedAt == nil {
+			t.Error("terminal outcome has no notification time")
+		}
+	case "uncertain":
+		if len(left) != 0 {
+			t.Fatalf("an uncertain item is offered for resend: %+v", left)
+		}
+		if notice.NotifiedAt != nil {
+			t.Error("an uncertain send stamped a delivery time")
+		}
+	default:
+		assertRetriedOutboxItem(t, f, left, now, wantDueAfter)
+	}
+}
+
+func assertRetriedOutboxItem(t *testing.T, f outboxFixture, left []candidates.NotificationOutbox, now time.Time, wantDueAfter time.Duration) {
+	t.Helper()
+	if len(left) != 1 {
+		t.Fatalf("due items = %+v, want one", left)
+	}
+	if left[0].DispatchState != "pending" || left[0].Attempts != 1 {
+		t.Errorf("item = %+v", left[0])
+	}
+	if !left[0].DueAt.Equal(now.Add(wantDueAfter)) {
+		t.Errorf("due at = %s, want %s", left[0].DueAt, now.Add(wantDueAfter))
+	}
+	if len(dueItems(t, f.store, now)) != 0 {
+		t.Error("a retried item is due immediately")
 	}
 }
 

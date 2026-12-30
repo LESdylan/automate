@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
 )
 
 const (
@@ -48,123 +48,149 @@ func (a *Adapter) Fetch(ctx context.Context, source sources.Source, cache source
 	if err := validateSource(source); err != nil {
 		return nil, cache, false, stats, err
 	}
-	base := a.baseURL
-	if base == "" {
-		base = productionBase
-		if strings.EqualFold(strings.TrimSpace(source.Host), euHost) {
-			base = euBase
-		}
-	}
-	fail := func(err error) ([]jobs.Posting, sources.CacheState, bool, app.FetchStats, error) {
+	base := a.baseFor(source)
+	firstURL := boardURL(base, source.Token, 0)
+	resp, err := a.getPage(ctx, firstURL, cache.Pages[firstURL], true, &stats)
+	if err != nil {
 		return nil, cache, false, stats, err
 	}
-	get := func(raw string, cached sources.PageCache, conditional bool) (httpfetch.Response, error) {
-		req := httpfetch.Request{URL: raw}
-		if conditional {
-			if cached.ETag != nil {
-				req.ETag = *cached.ETag
-			}
-			if cached.LastModified != nil {
-				req.LastModified = *cached.LastModified
-			}
-		}
-		resp, err := a.client.Get(ctx, req)
-		stats.Requests += int64(resp.Attempts)
-		stats.BytesIn += resp.Bytes
-		stats.BytesOut += resp.Sent
-		if err != nil {
-			return httpfetch.Response{}, fmt.Errorf("lever: get %s: %w", raw, fetcherr.Classify("lever", err))
-		}
-		return resp, nil
-	}
-	urlFor := func(skip int) string {
-		return fmt.Sprintf("%s/v0/postings/%s?mode=json&skip=%d&limit=%d", base, source.Token, skip, pageLimit)
-	}
-
-	firstURL := urlFor(0)
-	resp, err := get(firstURL, cache.Pages[firstURL], true)
-	if err != nil {
-		return fail(err)
-	}
 	if pageUnchanged(resp, cache.Pages[firstURL]) && completeBaseline(cache) {
-		unchanged, err := boardUnchanged(cache, firstURL, base, source.Token, get)
+		unchanged, err := boardUnchanged(cache, firstURL, base, source.Token, func(raw string, cached sources.PageCache, conditional bool) (httpfetch.Response, error) {
+			return a.getPage(ctx, raw, cached, conditional, &stats)
+		})
 		if err != nil {
-			return fail(err)
+			return nil, cache, false, stats, err
 		}
 		if unchanged {
 			return nil, cache, true, stats, nil
 		}
 	}
 	if resp.NotModified {
-		resp, err = get(firstURL, sources.PageCache{}, false)
+		resp, err = a.getPage(ctx, firstURL, sources.PageCache{}, false, &stats)
 		if err != nil {
-			return fail(err)
+			return nil, cache, false, stats, err
 		}
 	}
+	postings, next, err := a.fetchPages(ctx, base, source.Token, resp, cache, &stats)
+	if err != nil {
+		return nil, cache, false, stats, err
+	}
+	return postings, next, false, stats, nil
+}
 
+func (a *Adapter) baseFor(source sources.Source) string {
+	if a.baseURL != "" {
+		return a.baseURL
+	}
+	if strings.EqualFold(strings.TrimSpace(source.Host), euHost) {
+		return euBase
+	}
+	return productionBase
+}
+
+func boardURL(base, token string, skip int) string {
+	return fmt.Sprintf("%s/v0/postings/%s?mode=json&skip=%d&limit=%d", base, token, skip, pageLimit)
+}
+
+func (a *Adapter) getPage(ctx context.Context, raw string, cached sources.PageCache, conditional bool, stats *app.FetchStats) (httpfetch.Response, error) {
+	req := httpfetch.Request{URL: raw}
+	if conditional {
+		if cached.ETag != nil {
+			req.ETag = *cached.ETag
+		}
+		if cached.LastModified != nil {
+			req.LastModified = *cached.LastModified
+		}
+	}
+	resp, err := a.client.Get(ctx, req)
+	stats.Requests += int64(resp.Attempts)
+	stats.BytesIn += resp.Bytes
+	stats.BytesOut += resp.Sent
+	if err != nil {
+		return httpfetch.Response{}, fmt.Errorf("lever: get %s: %w", raw, fetcherr.Classify("lever", err))
+	}
+	return resp, nil
+}
+
+func (a *Adapter) getModifiedPage(ctx context.Context, raw string, cached sources.PageCache, stats *app.FetchStats) (httpfetch.Response, error) {
+	resp, err := a.getPage(ctx, raw, cached, true, stats)
+	if err != nil {
+		return httpfetch.Response{}, err
+	}
+	if resp.NotModified {
+		return a.getPage(ctx, raw, sources.PageCache{}, false, stats)
+	}
+	return resp, nil
+}
+
+func (a *Adapter) fetchPages(ctx context.Context, base, token string, firstResp httpfetch.Response, cache sources.CacheState, stats *app.FetchStats) ([]jobs.Posting, sources.CacheState, error) {
 	postings := []jobs.Posting{}
 	seen := make(map[string]jobs.Posting)
 	pages := make(map[string]sources.PageCache)
 	var bodies [][]byte
-	raw := firstURL
+	raw := boardURL(base, token, 0)
+	resp := firstResp
 	skip := 0
 	complete := false
 	for page := range maxPages {
-		items, err := decodePage(resp.Body)
+		var count int
+		var err error
+		postings, count, err = decodeAndAppendPage(page, resp.Body, seen, postings)
 		if err != nil {
-			return fail(fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", err)))
-		}
-		added := 0
-		for _, item := range items {
-			posting, err := item.posting()
-			if err != nil {
-				return fail(fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", err)))
-			}
-			if previous, ok := seen[posting.ExternalID]; ok {
-				if reflect.DeepEqual(previous, posting) {
-					continue
-				}
-				return fail(fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", fmt.Errorf("conflicting postings for id %q", posting.ExternalID))))
-			}
-			seen[posting.ExternalID] = posting
-			postings = append(postings, posting)
-			added++
-		}
-		if len(items) > 0 && added == 0 {
-			return fail(fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", errors.New("repeated page without new postings"))))
+			return nil, cache, err
 		}
 		pages[raw] = pageCache(resp)
 		bodies = append(bodies, resp.Body)
-		if len(items) < pageLimit {
+		if count < pageLimit {
 			complete = true
 			break
 		}
 		if page+1 >= maxPages {
 			break
 		}
-		skip += len(items)
-		raw = urlFor(skip)
-		resp, err = get(raw, cache.Pages[raw], true)
+		skip += count
+		raw = boardURL(base, token, skip)
+		resp, err = a.getModifiedPage(ctx, raw, cache.Pages[raw], stats)
 		if err != nil {
-			return fail(err)
-		}
-		if resp.NotModified {
-			resp, err = get(raw, sources.PageCache{}, false)
-			if err != nil {
-				return fail(err)
-			}
+			return nil, cache, err
 		}
 	}
 	if !complete {
-		return fail(&fetcherr.Error{
+		return nil, cache, &fetcherr.Error{
 			Provider: "lever",
 			Kind:     httpfetch.TooLarge,
 			Err:      fmt.Errorf("board did not finish within %d pages of %d postings", maxPages, pageLimit),
-		})
+		}
 	}
 	hash := snapshotHash(bodies)
-	next := sources.CacheState{Pages: pages, SnapshotHash: &hash}
-	return postings, next, false, stats, nil
+	return postings, sources.CacheState{Pages: pages, SnapshotHash: &hash}, nil
+}
+
+func decodeAndAppendPage(page int, body []byte, seen map[string]jobs.Posting, postings []jobs.Posting) ([]jobs.Posting, int, error) {
+	items, err := decodePage(body)
+	if err != nil {
+		return nil, 0, fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", err))
+	}
+	added := 0
+	for _, item := range items {
+		posting, err := item.posting()
+		if err != nil {
+			return nil, 0, fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", err))
+		}
+		if previous, ok := seen[posting.ExternalID]; ok {
+			if reflect.DeepEqual(previous, posting) {
+				continue
+			}
+			return nil, 0, fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", fmt.Errorf("conflicting postings for id %q", posting.ExternalID)))
+		}
+		seen[posting.ExternalID] = posting
+		postings = append(postings, posting)
+		added++
+	}
+	if len(items) > 0 && added == 0 {
+		return nil, 0, fmt.Errorf("lever: page %d: %w", page, fetcherr.Malformed("lever", errors.New("repeated page without new postings")))
+	}
+	return postings, len(items), nil
 }
 
 func validateSource(source sources.Source) error {

@@ -189,22 +189,29 @@ func (c *Client) Get(ctx context.Context, req Request) (Response, error) {
 		if err == nil {
 			return spent.report(resp), nil
 		}
-		var failure Error
-		if !errors.As(err, &failure) {
-			return spent.report(Response{}), err
-		}
-		if failure.Kind != Transient || attempt > c.cfg.MaxRetries {
-			return spent.report(Response{}), failure
-		}
-		if blocked, ok := c.cooldownError(host); ok {
-			return spent.report(Response{}), blocked
-		}
-		if delay := c.jitter(backoffDelay(attempt - 1)); delay > 0 {
-			if err := c.sleep(ctx, delay); err != nil {
-				return spent.report(Response{}), Error{Kind: Canceled, Err: err}
-			}
+		if retryErr := c.waitRetry(ctx, host, attempt, err); retryErr != nil {
+			return spent.report(Response{}), retryErr
 		}
 	}
+}
+
+func (c *Client) waitRetry(ctx context.Context, host string, attempt int, err error) error {
+	var failure Error
+	if !errors.As(err, &failure) {
+		return err
+	}
+	if failure.Kind != Transient || attempt > c.cfg.MaxRetries {
+		return failure
+	}
+	if blocked, ok := c.cooldownError(host); ok {
+		return blocked
+	}
+	if delay := c.jitter(backoffDelay(attempt - 1)); delay > 0 {
+		if err := c.sleep(ctx, delay); err != nil {
+			return Error{Kind: Canceled, Err: err}
+		}
+	}
+	return nil
 }
 
 func (c *Client) attempt(ctx context.Context, target *url.URL, host string, req Request, spent *usage) (Response, error) {
@@ -218,21 +225,7 @@ func (c *Client) attempt(ctx context.Context, target *url.URL, host string, req 
 
 	attemptCtx, cancel := context.WithTimeout(ctx, c.cfg.RequestTimeout)
 	defer cancel()
-	address := *target
-	httpReq := (&http.Request{
-		Method: http.MethodGet,
-		URL:    &address,
-		Header: make(http.Header),
-	}).WithContext(attemptCtx)
-	if c.cfg.UserAgent != "" {
-		httpReq.Header.Set("User-Agent", c.cfg.UserAgent)
-	}
-	if req.ETag != "" {
-		httpReq.Header.Set("If-None-Match", req.ETag)
-	}
-	if req.LastModified != "" {
-		httpReq.Header.Set("If-Modified-Since", req.LastModified)
-	}
+	httpReq := c.buildRequest(attemptCtx, target, req)
 
 	spent.attempts++
 	spent.sent += requestSize(httpReq)
@@ -245,6 +238,29 @@ func (c *Client) attempt(ctx context.Context, target *url.URL, host string, req 
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	return c.readResponse(ctx, host, req, resp, spent)
+}
+
+func (c *Client) buildRequest(ctx context.Context, target *url.URL, req Request) *http.Request {
+	address := *target
+	httpReq := (&http.Request{
+		Method: http.MethodGet,
+		URL:    &address,
+		Header: make(http.Header),
+	}).WithContext(ctx)
+	if c.cfg.UserAgent != "" {
+		httpReq.Header.Set("User-Agent", c.cfg.UserAgent)
+	}
+	if req.ETag != "" {
+		httpReq.Header.Set("If-None-Match", req.ETag)
+	}
+	if req.LastModified != "" {
+		httpReq.Header.Set("If-Modified-Since", req.LastModified)
+	}
+	return httpReq
+}
+
+func (c *Client) readResponse(ctx context.Context, host string, req Request, resp *http.Response, spent *usage) (Response, error) {
 	if resp.StatusCode == http.StatusNotModified {
 		return Response{
 			Status:       resp.StatusCode,
@@ -344,13 +360,13 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func randomJitter(max time.Duration) time.Duration {
-	if max <= 0 {
+func randomJitter(limit time.Duration) time.Duration {
+	if limit <= 0 {
 		return 0
 	}
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)+1))
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(limit)+1))
 	if err != nil {
-		return max
+		return limit
 	}
 	return time.Duration(n.Int64())
 }

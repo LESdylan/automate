@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/runtime"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/runtime"
 )
 
 func freeAddress(t *testing.T) string {
@@ -88,7 +88,10 @@ func TestMetricsListenerDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stop()
+	if stop != nil {
+		defer stop()
+		t.Fatal("a disabled registry must not return a stop function")
+	}
 	dialer := &net.Dialer{Timeout: time.Second}
 	conn, err := dialer.DialContext(t.Context(), "tcp", c.Metrics.Listen)
 	if err == nil {

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/candidates"
 )
 
 const (
@@ -95,13 +95,22 @@ func (c *Config) Derive() {
 	if len(c.Users) > 0 && c.Telegram.MaxNotificationsPerUserPerDay == 0 {
 		c.Telegram.MaxNotificationsPerUserPerDay = defaultNotificationsPerDay
 	}
-	if len(c.Discovery.UserIDs) == 0 {
-		for _, u := range users {
-			if strings.TrimSpace(u.UserID) != "" {
-				c.Discovery.UserIDs = append(c.Discovery.UserIDs, u.UserID)
-			}
+	c.deriveDiscoveryUsers(users)
+	c.deriveTelegramUsers(users)
+}
+
+func (c *Config) deriveDiscoveryUsers(users []User) {
+	if len(c.Discovery.UserIDs) != 0 {
+		return
+	}
+	for _, u := range users {
+		if strings.TrimSpace(u.UserID) != "" {
+			c.Discovery.UserIDs = append(c.Discovery.UserIDs, u.UserID)
 		}
 	}
+}
+
+func (c *Config) deriveTelegramUsers(users []User) {
 	deriveAllowed, deriveAdmins := len(c.Telegram.AllowedUserIDs) == 0, len(c.Telegram.AdminUserIDs) == 0
 	for _, u := range users {
 		id, err := strconv.ParseInt(u.TelegramUserID, 10, 64)
@@ -128,32 +137,9 @@ func (c Config) validateUsers() error {
 	if len(c.Users) > maxUsers {
 		return fmt.Errorf("at most %d users", maxUsers)
 	}
-	names, telegram := make(map[string]bool, len(c.Users)), make(map[int64]bool, len(c.Users))
-	admins := make(map[int64]bool)
-	for i, u := range c.Users {
-		if strings.TrimSpace(u.UserID) == "" {
-			return fmt.Errorf("users[%d]: user ID required", i)
-		}
-		if u.Role != RoleAdmin && u.Role != RoleMember {
-			return fmt.Errorf("users[%d]: role must be %s or %s", i, RoleAdmin, RoleMember)
-		}
-		if err := u.validate(c.Discovery.NotifyThreshold); err != nil {
-			return fmt.Errorf("users[%d]: %w", i, err)
-		}
-		id, err := strconv.ParseInt(u.TelegramUserID, 10, 64)
-		if err != nil || strconv.FormatInt(id, 10) != u.TelegramUserID {
-			return fmt.Errorf("users[%d]: invalid Telegram user ID", i)
-		}
-		if names[u.UserID] {
-			return fmt.Errorf("users[%d]: duplicate user ID", i)
-		}
-		if telegram[id] {
-			return fmt.Errorf("users[%d]: duplicate Telegram user ID", i)
-		}
-		names[u.UserID], telegram[id] = true, true
-		if u.Role == RoleAdmin {
-			admins[id] = true
-		}
+	names, admins, err := c.validateUserEntries()
+	if err != nil {
+		return err
 	}
 	if err := c.validateChats(); err != nil {
 		return err
@@ -163,6 +149,49 @@ func (c Config) validateUsers() error {
 			return fmt.Errorf("discovery user %q is not a configured user", id)
 		}
 	}
+	return c.validateAdminSet(admins)
+}
+
+func (c Config) validateUserEntries() (map[string]bool, map[int64]bool, error) {
+	names, telegram := make(map[string]bool, len(c.Users)), make(map[int64]bool, len(c.Users))
+	admins := make(map[int64]bool)
+	for i, u := range c.Users {
+		id, err := validateUserEntry(u, c.Discovery.NotifyThreshold)
+		if err != nil {
+			return nil, nil, fmt.Errorf("users[%d]: %w", i, err)
+		}
+		if names[u.UserID] {
+			return nil, nil, fmt.Errorf("users[%d]: duplicate user ID", i)
+		}
+		if telegram[id] {
+			return nil, nil, fmt.Errorf("users[%d]: duplicate Telegram user ID", i)
+		}
+		names[u.UserID], telegram[id] = true, true
+		if u.Role == RoleAdmin {
+			admins[id] = true
+		}
+	}
+	return names, admins, nil
+}
+
+func validateUserEntry(u User, notifyThreshold int) (int64, error) {
+	if strings.TrimSpace(u.UserID) == "" {
+		return 0, errors.New("user ID required")
+	}
+	if u.Role != RoleAdmin && u.Role != RoleMember {
+		return 0, fmt.Errorf("role must be %s or %s", RoleAdmin, RoleMember)
+	}
+	if err := u.validate(notifyThreshold); err != nil {
+		return 0, err
+	}
+	id, err := strconv.ParseInt(u.TelegramUserID, 10, 64)
+	if err != nil || strconv.FormatInt(id, 10) != u.TelegramUserID {
+		return 0, errors.New("invalid Telegram user ID")
+	}
+	return id, nil
+}
+
+func (c Config) validateAdminSet(admins map[int64]bool) error {
 	listed := make(map[int64]bool, len(c.Telegram.AdminUserIDs))
 	for _, id := range c.Telegram.AdminUserIDs {
 		listed[id] = true
@@ -203,31 +232,41 @@ func (k Candidate) validate(notifyThreshold int) error {
 	if err != nil || id <= 0 {
 		return errors.New("invalid candidate Telegram user ID")
 	}
-	for _, v := range k.RemoteEligibility {
-		if strings.TrimSpace(v) == "" {
-			return errors.New("invalid remote eligibility")
-		}
+	if err := validateNonEmptyStrings(k.RemoteEligibility, "invalid remote eligibility"); err != nil {
+		return err
 	}
-	for _, v := range k.ExcludedTitleKeywords {
-		if strings.TrimSpace(v) == "" {
-			return errors.New("invalid excluded title keyword")
-		}
+	if err := validateNonEmptyStrings(k.ExcludedTitleKeywords, "invalid excluded title keyword"); err != nil {
+		return err
 	}
-	for skill, aliases := range k.SkillAliases {
-		if strings.TrimSpace(skill) == "" {
-			return errors.New("invalid skill alias")
-		}
-		for _, alias := range aliases {
-			if strings.TrimSpace(alias) == "" {
-				return errors.New("invalid skill alias")
-			}
-		}
+	if err := validateSkillAliases(k.SkillAliases); err != nil {
+		return err
 	}
 	if err := k.Profile().Validate(); err != nil {
 		return fmt.Errorf("candidate profile: %w", err)
 	}
 	if err := k.Preferences(notifyThreshold).Validate(); err != nil {
 		return fmt.Errorf("candidate preferences: %w", err)
+	}
+	return nil
+}
+
+func validateNonEmptyStrings(values []string, errMsg string) error {
+	for _, v := range values {
+		if strings.TrimSpace(v) == "" {
+			return errors.New(errMsg)
+		}
+	}
+	return nil
+}
+
+func validateSkillAliases(skillAliases map[string][]string) error {
+	for skill, aliases := range skillAliases {
+		if strings.TrimSpace(skill) == "" {
+			return errors.New("invalid skill alias")
+		}
+		if err := validateNonEmptyStrings(aliases, "invalid skill alias"); err != nil {
+			return err
+		}
 	}
 	return nil
 }

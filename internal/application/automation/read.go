@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/univers42/jobRadar42/internal/domain"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/internal/domain"
+	"github.com/LESdylan/automate/internal/domain/applications"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 func (s *Service) Health(ctx context.Context) (Health, error) {
@@ -48,46 +49,52 @@ func (s *Service) Status(ctx context.Context) (StatusReport, error) {
 		}
 		report := StatusReport{
 			Mode: string(usage.Mode), Paused: pause.Paused || usage.Mode == rg.Paused, ManualPause: pause.Manual,
-			Resources: make([]ResourceStatus, 0, len(s.cfg.Limits)),
+			Resources: s.resourceStatuses(usage),
 		}
-		if pause.Reason != "" {
-			report.Reason = new(clip(pause.Reason, 512))
-		}
-		if pause.Actor != "" {
-			report.Actor = new(clip(pause.Actor, 128))
-		}
-		if !pause.ChangedAt.IsZero() {
-			report.ChangedAt = new(pause.ChangedAt.UTC())
-		}
-		for _, l := range s.cfg.Limits {
-			cutoffBP, emergencyBP := l.CutoffBasisPoints, l.EmergencyBasisPoints
-			if cutoffBP == 0 {
-				cutoffBP = 9000
-			}
-			if emergencyBP == 0 {
-				emergencyBP = 9500
-			}
-			used, claimed := usage.Used[l.Resource], usage.Claimed[l.Resource]
-			forecast := usage.Projected[l.Resource]
-			if forecast < 0 {
-				forecast = 0
-			}
-			utilization := float64(0)
-			if l.Limit > 0 {
-				utilization = 100 * float64(used) / float64(l.Limit)
-			}
-			report.Resources = append(report.Resources, ResourceStatus{
-				Name: l.Resource, Unit: domain.ResourceUnit(l.Resource), Period: l.Period, Class: classOf(l.Class),
-				Limit: l.Limit, Cutoff: ceiling(l.Limit, cutoffBP), EmergencyCutoff: ceiling(l.Limit, emergencyBP),
-				Used: used, Claimed: claimed, Utilization: utilization, Forecast: forecast,
-			})
-		}
+		applyPauseMetadata(&report, pause)
 		return report, rg.ResourceCost{ResourceReads: 1}, nil
 	})
 	if err != nil {
 		return StatusReport{}, err
 	}
 	return value.(StatusReport), nil
+}
+
+func applyPauseMetadata(report *StatusReport, pause rg.PauseState) {
+	if pause.Reason != "" {
+		report.Reason = new(clip(pause.Reason, 512))
+	}
+	if pause.Actor != "" {
+		report.Actor = new(clip(pause.Actor, 128))
+	}
+	if !pause.ChangedAt.IsZero() {
+		report.ChangedAt = new(pause.ChangedAt.UTC())
+	}
+}
+
+func (s *Service) resourceStatuses(usage rg.UsageReport) []ResourceStatus {
+	out := make([]ResourceStatus, 0, len(s.cfg.Limits))
+	for _, l := range s.cfg.Limits {
+		cutoffBP, emergencyBP := l.CutoffBasisPoints, l.EmergencyBasisPoints
+		if cutoffBP == 0 {
+			cutoffBP = 9000
+		}
+		if emergencyBP == 0 {
+			emergencyBP = 9500
+		}
+		used, claimed := usage.Used[l.Resource], usage.Claimed[l.Resource]
+		forecast := max(usage.Projected[l.Resource], 0)
+		utilization := float64(0)
+		if l.Limit > 0 {
+			utilization = 100 * float64(used) / float64(l.Limit)
+		}
+		out = append(out, ResourceStatus{
+			Name: l.Resource, Unit: domain.ResourceUnit(l.Resource), Period: l.Period, Class: classOf(l.Class),
+			Limit: l.Limit, Cutoff: ceiling(l.Limit, cutoffBP), EmergencyCutoff: ceiling(l.Limit, emergencyBP),
+			Used: used, Claimed: claimed, Utilization: utilization, Forecast: forecast,
+		})
+	}
+	return out
 }
 
 func (s *Service) Matches(ctx context.Context, userID, after string, limit int) (MatchPage, error) {
@@ -121,6 +128,18 @@ func (s *Service) Matches(ctx context.Context, userID, after string, limit int) 
 	return value.(MatchPage), nil
 }
 
+func validApplicationState(state string) bool {
+	if state == "" {
+		return true
+	}
+	for _, s := range applicationStates {
+		if state == s {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) Applications(ctx context.Context, q ApplicationQuery) (ApplicationPage, error) {
 	if err := validLimit(q.Limit); err != nil {
 		return ApplicationPage{}, err
@@ -128,16 +147,8 @@ func (s *Service) Applications(ctx context.Context, q ApplicationQuery) (Applica
 	if err := validCursor(q.After); err != nil {
 		return ApplicationPage{}, err
 	}
-	if q.State != "" {
-		valid := false
-		for _, state := range applicationStates {
-			if q.State == state {
-				valid = true
-			}
-		}
-		if !valid {
-			return ApplicationPage{}, invalid("state is not a known application state")
-		}
+	if !validApplicationState(q.State) {
+		return ApplicationPage{}, invalid("state is not a known application state")
 	}
 	userID, err := s.scope(q.UserID)
 	if err != nil {
@@ -148,17 +159,7 @@ func (s *Service) Applications(ctx context.Context, q ApplicationQuery) (Applica
 		if err != nil {
 			return ApplicationPage{}, rg.ResourceCost{}, fmt.Errorf("list applications: %w", err)
 		}
-		out := ApplicationPage{Applications: make([]Application, 0, len(page.Items))}
-		for _, a := range page.Items {
-			if q.State != "" && string(a.State) != q.State {
-				continue
-			}
-			record := s.applicationOf(a)
-			if q.NeedsAttention != nil && record.NeedsAttention != *q.NeedsAttention {
-				continue
-			}
-			out.Applications = append(out.Applications, record)
-		}
+		out := ApplicationPage{Applications: s.filterApplications(page.Items, q)}
 		if page.Cursor != "" {
 			out.NextCursor = new(page.Cursor)
 		}
@@ -168,4 +169,19 @@ func (s *Service) Applications(ctx context.Context, q ApplicationQuery) (Applica
 		return ApplicationPage{}, err
 	}
 	return value.(ApplicationPage), nil
+}
+
+func (s *Service) filterApplications(items []applications.Application, q ApplicationQuery) []Application {
+	out := make([]Application, 0, len(items))
+	for _, a := range items {
+		if q.State != "" && string(a.State) != q.State {
+			continue
+		}
+		record := s.applicationOf(a)
+		if q.NeedsAttention != nil && record.NeedsAttention != *q.NeedsAttention {
+			continue
+		}
+		out = append(out, record)
+	}
+	return out
 }

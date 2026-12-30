@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 func TestResourceModeAgreesWithTheGovernor(t *testing.T) {
@@ -14,10 +14,10 @@ func TestResourceModeAgreesWithTheGovernor(t *testing.T) {
 	}{{0, rg.Normal}, {49, rg.Normal}, {50, rg.Optimized}, {70, rg.Restricted}, {80, rg.Critical}, {90, rg.Paused}} {
 		f := setup(t)
 		if tc.held > 0 {
-			_, err := f.Reserve(f.Context, "load", rg.ResourceCost{"units": tc.held})
+			_, err := f.Reserve(f.ctx(), "load", rg.ResourceCost{"units": tc.held})
 			check(t, err, nil)
 		}
-		usage, err := f.GetUsage(f.Context)
+		usage, err := f.GetUsage(f.ctx())
 		check(t, err, nil)
 		if usage.Mode != tc.want || usage.ResourceMode("units") != tc.want || usage.ResourceMode("attempts") != rg.Normal || usage.ResourceMode("missing") != rg.Normal {
 			t.Fatalf("held %d: governor %s, resource %s, want %s", tc.held, usage.Mode, usage.ResourceMode("units"), tc.want)

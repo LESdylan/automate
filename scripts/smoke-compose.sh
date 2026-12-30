@@ -21,9 +21,9 @@ usage() {
 
 wait_usage() {
   local target="$1" value="" tries=0
-  while [ "$tries" -lt 60 ]; do
+  while [[ "$tries" -lt 60 ]]; do
     value="$(usage)"
-    if [ -n "$value" ] && [ "$value" -gt "$target" ]; then
+    if [[ -n "$value" ]] && [[ "$value" -gt "$target" ]]; then
       printf '%s' "$value"
       return 0
     fi
@@ -36,9 +36,9 @@ wait_usage() {
 wait_healthy() {
   local id status tries=0
   id="$(compose ps -aq jobradar-dev)"
-  while [ "$tries" -lt 60 ]; do
+  while [[ "$tries" -lt 60 ]]; do
     status="$(docker inspect --format '{{.State.Health.Status}}' "$id")"
-    if [ "$status" = healthy ]; then
+    if [[ "$status" = healthy ]]; then
       return 0
     fi
     tries=$((tries + 1))
@@ -60,7 +60,7 @@ step "4/6 restart jobradar-dev, usage before restart $recorded"
 compose restart jobradar-dev
 wait_healthy || fail "jobradar-dev did not become healthy after restart"
 after="$(usage)"
-if [ -z "$after" ] || [ "$after" -lt "$recorded" ]; then
+if [[ -z "$after" ]] || [[ "$after" -lt "$recorded" ]]; then
   fail "usage $after lost state, expected at least $recorded"
 fi
 grown="$(wait_usage "$after")" || fail "usage did not grow past $after after restart"
@@ -75,8 +75,8 @@ printf '%s' "$resumed" | grep -q '"Paused":false' || fail "status is still pause
 
 step "6/6 non-root user, read-only root filesystem, mock Greenhouse list"
 id="$(compose ps -aq jobradar-dev)"
-[ "$(docker inspect --format '{{.Config.User}}' "$id")" = "65532:65532" ] || fail "container does not run as 65532:65532"
-[ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$id")" = true ] || fail "root filesystem is writable"
+[[ "$(docker inspect --format '{{.Config.User}}' "$id")" = "65532:65532" ]] || fail "container does not run as 65532:65532"
+[[ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$id")" = true ]] || fail "root filesystem is writable"
 board="$(curl -fsS --max-time 10 "http://127.0.0.1:$JOBRADAR_MOCK_PORT/v1/boards/orbit/jobs?content=true")" || fail "mock did not answer"
 printf '%s' "$board" | grep -q '"total":2' || fail "unexpected Greenhouse list: $board"
 

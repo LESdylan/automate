@@ -1,4 +1,4 @@
-module github.com/univers42/jobRadar42
+module github.com/LESdylan/automate
 
 go 1.27
 

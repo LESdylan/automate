@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/discovery"
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	"github.com/univers42/jobRadar42/internal/domain/dedup"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/normalize"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/discovery"
+	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/dedup"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/normalize"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/memory"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 type cacheProvider struct {
@@ -128,27 +128,14 @@ func TestDoubleConflictRecoveryStoresAndNotifiesOnce(t *testing.T) {
 	if err := runStep(t, f); err != nil {
 		t.Fatal(err)
 	}
-	after := storedSource(t, f.store, src.SourceID)
-	if !after.SyncPending {
-		t.Fatalf("conflict skip finalised the sync: %+v", after)
-	}
-	if after.Cache.SnapshotHash == nil || *after.Cache.SnapshotHash != *first.Cache.SnapshotHash {
-		t.Fatalf("conflict skip promoted the cache: %+v", after)
-	}
-	if after.LastSuccessfulAt == nil || !after.LastSuccessfulAt.Equal(*first.LastSuccessfulAt) {
-		t.Fatalf("conflict skip advanced success: %+v", after)
-	}
-	stored, err := f.store.GetJob(t.Context(), jobID)
-	if err != nil || stored.ContentHash != before.ContentHash {
-		t.Fatalf("skipped job changed: %+v %v", stored, err)
-	}
+	assertDoubleConflictSkipped(t, f, src.SourceID, jobID, first, before.ContentHash)
 	log.hook = nil
 	provider.unchanged = true
 	redue(t, f.store, src.SourceID, f.now)
 	if err := runStep(t, f); err != nil {
 		t.Fatal(err)
 	}
-	stored, err = f.store.GetJob(t.Context(), jobID)
+	stored, err := f.store.GetJob(t.Context(), jobID)
 	if err != nil || stored.ContentHash == before.ContentHash {
 		t.Fatalf("skipped job not stored on recovery: %+v %v", stored, err)
 	}
@@ -259,6 +246,24 @@ func TestAliasInterruptionDoesNotNotifySilentOwner(t *testing.T) {
 	}
 }
 
+func assertDoubleConflictSkipped(t *testing.T, f fixture, sourceID, jobID string, first sources.Source, beforeHash string) {
+	t.Helper()
+	after := storedSource(t, f.store, sourceID)
+	if !after.SyncPending {
+		t.Fatalf("conflict skip finalised the sync: %+v", after)
+	}
+	if after.Cache.SnapshotHash == nil || *after.Cache.SnapshotHash != *first.Cache.SnapshotHash {
+		t.Fatalf("conflict skip promoted the cache: %+v", after)
+	}
+	if after.LastSuccessfulAt == nil || !after.LastSuccessfulAt.Equal(*first.LastSuccessfulAt) {
+		t.Fatalf("conflict skip advanced success: %+v", after)
+	}
+	stored, err := f.store.GetJob(t.Context(), jobID)
+	if err != nil || stored.ContentHash != beforeHash {
+		t.Fatalf("skipped job changed: %+v %v", stored, err)
+	}
+}
+
 func TestClosingInterruptionRetriesWholeClose(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -268,53 +273,62 @@ func TestClosingInterruptionRetriesWholeClose(t *testing.T) {
 		{"after expired event", "PutMembership"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			provider := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", "https://jobs.example/1")}}
-			log := newCallLog()
-			f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: provider}, log)
-			src := seedSource(t, f.store, sources.Greenhouse, "a", true)
-			if err := runStep(t, f); err != nil {
-				t.Fatal(err)
-			}
-			jobID := jobs.NewID(src.SourceID, "1")
-			provider.postings = nil
-			redue(t, f.store, src.SourceID, f.now)
-			log.hook = func(method string, _ int) error {
-				if method == tc.interrupt {
-					return errInterrupted
-				}
-				return nil
-			}
-			if err := runStep(t, f); !errors.Is(err, errInterrupted) {
-				t.Fatalf("expected interruption, got %v", err)
-			}
-			job, err := f.store.GetJob(t.Context(), jobID)
-			if err != nil || job.Status != jobs.Expired {
-				t.Fatalf("job not expired before membership close: %+v %v", job, err)
-			}
-			if member := membership(t, f.store, src.SourceID, "1"); member.State != "active" {
-				t.Fatalf("membership closed before the close completed: %+v", member)
-			}
-			log.hook = nil
-			redue(t, f.store, src.SourceID, f.now)
-			if err := runStep(t, f); err != nil {
-				t.Fatal(err)
-			}
-			job, err = f.store.GetJob(t.Context(), jobID)
-			if err != nil || job.Status != jobs.Expired {
-				t.Fatalf("job not expired after retry: %+v %v", job, err)
-			}
-			if member := membership(t, f.store, src.SourceID, "1"); member.State != "expired" {
-				t.Fatalf("membership not closed after retry: %+v", member)
-			}
-			if got := eventCount(t, f.store, events.JobExpired); got != 1 {
-				t.Fatalf("expired events: %d", got)
-			}
+			assertClosingInterruptionRetries(t, tc.interrupt)
 		})
 	}
 }
 
+func assertClosingInterruptionRetries(t *testing.T, interrupt string) {
+	t.Helper()
+	provider := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", "https://jobs.example/1")}}
+	log := newCallLog()
+	f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: provider}, log)
+	src := seedSource(t, f.store, sources.Greenhouse, "a", true)
+	if err := runStep(t, f); err != nil {
+		t.Fatal(err)
+	}
+	jobID := jobs.NewID(src.SourceID, "1")
+	provider.postings = nil
+	redue(t, f.store, src.SourceID, f.now)
+	log.hook = func(method string, _ int) error {
+		if method == interrupt {
+			return errInterrupted
+		}
+		return nil
+	}
+	if err := runStep(t, f); !errors.Is(err, errInterrupted) {
+		t.Fatalf("expected interruption, got %v", err)
+	}
+	job, err := f.store.GetJob(t.Context(), jobID)
+	if err != nil || job.Status != jobs.Expired {
+		t.Fatalf("job not expired before membership close: %+v %v", job, err)
+	}
+	if member := membership(t, f.store, src.SourceID, "1"); member.State != "active" {
+		t.Fatalf("membership closed before the close completed: %+v", member)
+	}
+	log.hook = nil
+	redue(t, f.store, src.SourceID, f.now)
+	if err := runStep(t, f); err != nil {
+		t.Fatal(err)
+	}
+	assertJobAndMemberExpired(t, f, src.SourceID, jobID)
+}
+
+func assertJobAndMemberExpired(t *testing.T, f fixture, sourceID, jobID string) {
+	t.Helper()
+	job, err := f.store.GetJob(t.Context(), jobID)
+	if err != nil || job.Status != jobs.Expired {
+		t.Fatalf("job not expired after retry: %+v %v", job, err)
+	}
+	if member := membership(t, f.store, sourceID, "1"); member.State != "expired" {
+		t.Fatalf("membership not closed after retry: %+v", member)
+	}
+	if got := eventCount(t, f.store, events.JobExpired); got != 1 {
+		t.Fatalf("expired events: %d", got)
+	}
+}
+
 func TestClosingOrdersAcrossRuns(t *testing.T) {
-	shared := "https://jobs.example/1"
 	for _, tc := range []struct {
 		name       string
 		ownerFirst bool
@@ -323,51 +337,53 @@ func TestClosingOrdersAcrossRuns(t *testing.T) {
 		{"alias first", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			owner := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", shared)}}
-			alias := &fakeProvider{postings: []jobs.Posting{notifyPosting("9", shared)}}
-			log := newCallLog()
-			f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: owner, sources.Lever: alias}, log)
-			a := seedSource(t, f.store, sources.Greenhouse, "a", true)
-			b := seedSource(t, f.store, sources.Lever, "b", true)
-			if err := runStep(t, f); err != nil {
-				t.Fatal(err)
-			}
-			jobID := jobs.NewID(a.SourceID, "1")
-			if tc.ownerFirst {
-				owner.postings = nil
-			} else {
-				alias.postings = nil
-			}
-			redue(t, f.store, a.SourceID, f.now)
-			redue(t, f.store, b.SourceID, f.now)
-			if err := runStep(t, f); err != nil {
-				t.Fatal(err)
-			}
-			job, err := f.store.GetJob(t.Context(), jobID)
-			if err != nil || job.Status != jobs.Active {
-				t.Fatalf("job expired while a member was active: %+v %v", job, err)
-			}
-			if tc.ownerFirst {
-				alias.postings = nil
-			} else {
-				owner.postings = nil
-			}
-			redue(t, f.store, a.SourceID, f.now)
-			redue(t, f.store, b.SourceID, f.now)
-			if err := runStep(t, f); err != nil {
-				t.Fatal(err)
-			}
-			job, err = f.store.GetJob(t.Context(), jobID)
-			if err != nil || job.Status != jobs.Expired {
-				t.Fatalf("job not expired after both closes: %+v %v", job, err)
-			}
-			if membership(t, f.store, a.SourceID, "1").State != "expired" || membership(t, f.store, b.SourceID, "9").State != "expired" {
-				t.Fatal("members not closed")
-			}
-			if got := eventCount(t, f.store, events.JobExpired); got != 1 {
-				t.Fatalf("expired events: %d", got)
-			}
+			assertClosingOrdersAcrossRuns(t, tc.ownerFirst)
 		})
+	}
+}
+
+func assertClosingOrdersAcrossRuns(t *testing.T, ownerFirst bool) {
+	t.Helper()
+	shared := "https://jobs.example/1"
+	owner := &fakeProvider{postings: []jobs.Posting{notifyPosting("1", shared)}}
+	alias := &fakeProvider{postings: []jobs.Posting{notifyPosting("9", shared)}}
+	log := newCallLog()
+	f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: owner, sources.Lever: alias}, log)
+	a := seedSource(t, f.store, sources.Greenhouse, "a", true)
+	b := seedSource(t, f.store, sources.Lever, "b", true)
+	if err := runStep(t, f); err != nil {
+		t.Fatal(err)
+	}
+	jobID := jobs.NewID(a.SourceID, "1")
+	first, second := owner, alias
+	if !ownerFirst {
+		first, second = alias, owner
+	}
+	first.postings = nil
+	redue(t, f.store, a.SourceID, f.now)
+	redue(t, f.store, b.SourceID, f.now)
+	if err := runStep(t, f); err != nil {
+		t.Fatal(err)
+	}
+	job, err := f.store.GetJob(t.Context(), jobID)
+	if err != nil || job.Status != jobs.Active {
+		t.Fatalf("job expired while a member was active: %+v %v", job, err)
+	}
+	second.postings = nil
+	redue(t, f.store, a.SourceID, f.now)
+	redue(t, f.store, b.SourceID, f.now)
+	if err := runStep(t, f); err != nil {
+		t.Fatal(err)
+	}
+	job, err = f.store.GetJob(t.Context(), jobID)
+	if err != nil || job.Status != jobs.Expired {
+		t.Fatalf("job not expired after both closes: %+v %v", job, err)
+	}
+	if membership(t, f.store, a.SourceID, "1").State != "expired" || membership(t, f.store, b.SourceID, "9").State != "expired" {
+		t.Fatal("members not closed")
+	}
+	if got := eventCount(t, f.store, events.JobExpired); got != 1 {
+		t.Fatalf("expired events: %d", got)
 	}
 }
 

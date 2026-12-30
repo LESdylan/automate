@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	app "github.com/LESdylan/automate/internal/application"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	driver "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -79,6 +79,8 @@ func (db *DB) State() app.StateStore              { return store{db: db} }
 func (db *DB) Governor() rg.Store                 { return store{db: db} }
 
 type store struct{ db *DB }
+
+const sqlSelect = "SELECT "
 
 var (
 	_ app.SourceStore      = store{}

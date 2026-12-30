@@ -8,8 +8,8 @@ import (
 	"math"
 	"slices"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 type scanner interface{ Scan(dest ...any) error }
@@ -101,7 +101,7 @@ func sourceValues(e *encoder, v sources.Source) []any {
 }
 
 func (s store) GetSource(ctx context.Context, id string) (sources.Source, error) {
-	row := s.db.handle.QueryRowContext(ctx, "SELECT "+sourceColumns+" FROM sources WHERE source_id = ?", id)
+	row := s.db.handle.QueryRowContext(ctx, sqlSelect+sourceColumns+" FROM sources WHERE source_id = ?", id)
 	v, err := scanSource(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sources.Source{}, app.ErrNotFound
@@ -139,7 +139,7 @@ func (s store) ListSources(ctx context.Context, limit int, cursor string) (app.P
 	if err != nil {
 		return app.Page[sources.Source]{}, err
 	}
-	rows, err := s.db.handle.QueryContext(ctx, "SELECT "+sourceColumns+" FROM sources WHERE source_id > ? ORDER BY source_id LIMIT ?", after, limit+1)
+	rows, err := s.db.handle.QueryContext(ctx, sqlSelect+sourceColumns+" FROM sources WHERE source_id > ? ORDER BY source_id LIMIT ?", after, limit+1)
 	if err != nil {
 		return app.Page[sources.Source]{}, fmt.Errorf("list sources: %w", err)
 	}
@@ -169,7 +169,7 @@ func scanCompany(row scanner) (sources.Company, error) {
 }
 
 func (s store) GetCompany(ctx context.Context, id string) (sources.Company, error) {
-	row := s.db.handle.QueryRowContext(ctx, "SELECT "+companyColumns+" FROM companies WHERE company_id = ?", id)
+	row := s.db.handle.QueryRowContext(ctx, sqlSelect+companyColumns+" FROM companies WHERE company_id = ?", id)
 	v, err := scanCompany(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sources.Company{}, app.ErrNotFound

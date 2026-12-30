@@ -10,9 +10,9 @@ import (
 	"slices"
 	"time"
 
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/candidates"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
 )
 
 func (s *Store) intent(ctx context.Context, k key, digest []byte) (bool, error) {
@@ -27,15 +27,15 @@ func (s *Store) intent(ctx context.Context, k key, digest []byte) (bool, error) 
 	return true, nil
 }
 
-func (s *Store) Enqueue(ctx context.Context, v candidates.NotificationOutbox, n candidates.Notification, expected int64) error {
+func prepareOutboxEnqueue(v *candidates.NotificationOutbox, n *candidates.Notification) ([]byte, error) {
 	if err := v.Validate(); err != nil {
-		return fmt.Errorf("outbox: %w", err)
+		return nil, fmt.Errorf("outbox: %w", err)
 	}
 	if err := n.Validate(); err != nil {
-		return fmt.Errorf("notice: %w", err)
+		return nil, fmt.Errorf("notice: %w", err)
 	}
 	if v.ID != n.ID || v.UserID != n.UserID || v.JobID != n.JobID || v.DispatchState != "pending" || n.Status != "pending" || v.Attempts != 0 {
-		return app.ErrConflict
+		return nil, app.ErrConflict
 	}
 	end := n.CreatedAt.Add(30 * 24 * time.Hour)
 	if end.After(v.ExpiresAt) {
@@ -45,13 +45,21 @@ func (s *Store) Enqueue(ctx context.Context, v candidates.NotificationOutbox, n 
 		end = n.ExpiresAt
 	}
 	v.ExpiresAt, n.ExpiresAt, v.Version, n.Version = end, end, 1, 1
-	raw, err := json.Marshal([]any{v, n})
+	raw, err := json.Marshal([]any{*v, *n})
 	if err != nil {
-		return fmt.Errorf("intent: %w", err)
+		return nil, fmt.Errorf("intent: %w", err)
 	}
 	digest := sha256.Sum256(raw)
+	return digest[:], nil
+}
+
+func (s *Store) Enqueue(ctx context.Context, v candidates.NotificationOutbox, n candidates.Notification, expected int64) error {
+	digest, err := prepareOutboxEnqueue(&v, &n)
+	if err != nil {
+		return err
+	}
 	id := key{"INTENT", v.ID}
-	if replay, err := s.intent(ctx, id, digest[:]); err != nil || replay {
+	if replay, err := s.intent(ctx, id, digest); err != nil || replay {
 		return err
 	}
 	m, err := s.GetMatch(ctx, v.UserID, v.MatchKey)
@@ -59,7 +67,7 @@ func (s *Store) Enqueue(ctx context.Context, v candidates.NotificationOutbox, n 
 		return err
 	}
 	if m.Version != expected || m.JobID != v.JobID || m.IntentID != nil {
-		if replay, err := s.intent(ctx, id, digest[:]); err != nil || replay {
+		if replay, err := s.intent(ctx, id, digest); err != nil || replay {
 			return err
 		}
 		return app.ErrConflict
@@ -69,11 +77,11 @@ func (s *Store) Enqueue(ctx context.Context, v candidates.NotificationOutbox, n 
 	b.put(userKey(m.UserID, v.MatchKey), &m, expected)
 	b.put(outboxKey(v.DueAt, v.ID), &v, 0)
 	row := id.item()
-	row["v"], row["d"], row["ttl"] = num(1), &types.AttributeValueMemberB{Value: digest[:]}, num(end.Unix())
+	row["v"], row["d"], row["ttl"] = num(1), &types.AttributeValueMemberB{Value: digest}, num(v.ExpiresAt.Unix())
 	b.putItem(row, 0)
 	err = s.commit(ctx, b)
 	if errors.Is(err, app.ErrConflict) {
-		if replay, readErr := s.intent(ctx, id, digest[:]); readErr != nil || replay {
+		if replay, readErr := s.intent(ctx, id, digest); readErr != nil || replay {
 			return readErr
 		}
 	}

@@ -8,8 +8,8 @@ import (
 	"math"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain"
 )
 
 func optionalInteger(v *int64) any {
@@ -260,6 +260,21 @@ func (s store) GetCursor(ctx context.Context, consumer string) (domain.Cursor, e
 	return v, nil
 }
 
+func checkCursorAdvance(c domain.Cursor, after string, expected int64) (bool, error) {
+	if err := checkVersion(c.Version, expected); err != nil {
+		return false, err
+	}
+	if c.After != nil {
+		if after < *c.After {
+			return false, app.ErrConflict
+		}
+		if after == *c.After {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s store) AdvanceCursor(ctx context.Context, consumer, after string, expected int64) error {
 	return s.db.write(ctx, func(tx *sql.Tx) error {
 		if err := s.db.writable(ctx, tx); err != nil {
@@ -269,16 +284,8 @@ func (s store) AdvanceCursor(ctx context.Context, consumer, after string, expect
 		if err != nil {
 			return err
 		}
-		if err := checkVersion(c.Version, expected); err != nil {
+		if done, err := checkCursorAdvance(c, after, expected); err != nil || done {
 			return err
-		}
-		if c.After != nil {
-			if after < *c.After {
-				return app.ErrConflict
-			}
-			if after == *c.After {
-				return nil
-			}
 		}
 		next := domain.Cursor{Consumer: consumer, After: &after, Version: expected + 1}
 		if err := next.Validate(); err != nil {

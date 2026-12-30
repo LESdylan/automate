@@ -8,9 +8,9 @@ import (
 	"math"
 	"strings"
 
-	"github.com/univers42/jobRadar42/internal/application/enrichment"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/matching"
+	"github.com/LESdylan/automate/internal/application/enrichment"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/matching"
 )
 
 type wireVerdict struct {
@@ -72,54 +72,101 @@ func invalidAnswer(err error) error {
 }
 
 func parseAnswer(raw string, req enrichment.Request, model string) (enrichment.Result, error) {
+	answer, err := decodeAnswer(raw)
+	if err != nil {
+		return enrichment.Result{}, err
+	}
+	confidence, err := validateConfidence(answer.Confidence)
+	if err != nil {
+		return enrichment.Result{}, err
+	}
+	verdicts, err := parseVerdicts(answer.Verdicts, req.Match.Unknown)
+	if err != nil {
+		return enrichment.Result{}, err
+	}
+	requirements, err := parseRequirements(answer.Requirements)
+	if err != nil {
+		return enrichment.Result{}, err
+	}
+	return enrichment.Result{
+		Verdicts:     verdicts,
+		Requirements: requirements,
+		Confidence:   confidence,
+		Model:        model,
+		InputHash:    req.ContentHash,
+	}, nil
+}
+
+func decodeAnswer(raw string) (wireAnswer, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var answer wireAnswer
 	if err := decoder.Decode(&answer); err != nil {
-		return enrichment.Result{}, invalidAnswer(fmt.Errorf("decode answer: %w", err))
+		return wireAnswer{}, invalidAnswer(fmt.Errorf("decode answer: %w", err))
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return enrichment.Result{}, invalidAnswer(errors.New("data after the answer"))
+		return wireAnswer{}, invalidAnswer(errors.New("data after the answer"))
 	}
-	if answer.Confidence == nil {
-		return enrichment.Result{}, invalidAnswer(errors.New("confidence is missing"))
+	return answer, nil
+}
+
+func validateConfidence(p *float64) (float64, error) {
+	if p == nil {
+		return 0, invalidAnswer(errors.New("confidence is missing"))
 	}
-	confidence := *answer.Confidence
+	confidence := *p
 	if math.IsNaN(confidence) || math.IsInf(confidence, 0) || confidence < 0 || confidence > 1 {
-		return enrichment.Result{}, invalidAnswer(fmt.Errorf("confidence %v is outside 0..1", confidence))
+		return 0, invalidAnswer(fmt.Errorf("confidence %v is outside 0..1", confidence))
 	}
-	unknown := make(map[matching.Dimension]bool, len(req.Match.Unknown))
-	for _, d := range req.Match.Unknown {
+	return confidence, nil
+}
+
+func parseVerdicts(raw []wireVerdict, unknownDims []matching.Dimension) ([]enrichment.Verdict, error) {
+	unknown := make(map[matching.Dimension]bool, len(unknownDims))
+	for _, d := range unknownDims {
 		unknown[d] = true
 	}
-	out := enrichment.Result{Confidence: confidence, Model: model, InputHash: req.ContentHash}
-	seen := make(map[matching.Dimension]bool, len(answer.Verdicts))
-	for _, v := range answer.Verdicts {
-		dimension := matching.Dimension(v.Dimension)
-		if !unknown[dimension] {
-			return enrichment.Result{}, invalidAnswer(fmt.Errorf("dimension %q is not unknown for this job", v.Dimension))
+	seen := make(map[matching.Dimension]bool, len(raw))
+	var out []enrichment.Verdict
+	for _, v := range raw {
+		verdict, err := parseVerdict(v, unknown, seen)
+		if err != nil {
+			return nil, err
 		}
-		if seen[dimension] {
-			return enrichment.Result{}, invalidAnswer(fmt.Errorf("dimension %q is answered twice", v.Dimension))
-		}
-		verdict := candidates.Result(v.Verdict)
-		if verdict != candidates.Compatible && verdict != candidates.Incompatible && verdict != candidates.Unknown {
-			return enrichment.Result{}, invalidAnswer(fmt.Errorf("verdict %q is not one of the three values", v.Verdict))
-		}
-		if strings.TrimSpace(v.Reason) == "" || len(v.Reason) > enrichment.MaxReasonBytes {
-			return enrichment.Result{}, invalidAnswer(fmt.Errorf("reason for %q is empty or longer than %d bytes", v.Dimension, enrichment.MaxReasonBytes))
-		}
-		seen[dimension] = true
-		out.Verdicts = append(out.Verdicts, enrichment.Verdict{Dimension: dimension, Verdict: verdict, Reason: v.Reason})
+		seen[verdict.Dimension] = true
+		out = append(out, verdict)
 	}
-	if len(answer.Requirements) > enrichment.MaxRequirements {
-		return enrichment.Result{}, invalidAnswer(fmt.Errorf("more than %d requirements", enrichment.MaxRequirements))
+	return out, nil
+}
+
+func parseVerdict(v wireVerdict, unknown, seen map[matching.Dimension]bool) (enrichment.Verdict, error) {
+	dimension := matching.Dimension(v.Dimension)
+	if !unknown[dimension] {
+		return enrichment.Verdict{}, invalidAnswer(fmt.Errorf("dimension %q is not unknown for this job", v.Dimension))
 	}
-	for _, requirement := range answer.Requirements {
+	if seen[dimension] {
+		return enrichment.Verdict{}, invalidAnswer(fmt.Errorf("dimension %q is answered twice", v.Dimension))
+	}
+	verdict := candidates.Result(v.Verdict)
+	if verdict != candidates.Compatible && verdict != candidates.Incompatible && verdict != candidates.Unknown {
+		return enrichment.Verdict{}, invalidAnswer(fmt.Errorf("verdict %q is not one of the three values", v.Verdict))
+	}
+	if strings.TrimSpace(v.Reason) == "" || len(v.Reason) > enrichment.MaxReasonBytes {
+		return enrichment.Verdict{}, invalidAnswer(fmt.Errorf("reason for %q is empty or longer than %d bytes", v.Dimension, enrichment.MaxReasonBytes))
+	}
+	return enrichment.Verdict{Dimension: dimension, Verdict: verdict, Reason: v.Reason}, nil
+}
+
+func parseRequirements(raw []string) ([]string, error) {
+	if len(raw) > enrichment.MaxRequirements {
+		return nil, invalidAnswer(fmt.Errorf("more than %d requirements", enrichment.MaxRequirements))
+	}
+	var out []string
+	for _, requirement := range raw {
 		if strings.TrimSpace(requirement) == "" || len(requirement) > enrichment.MaxRequirementBytes {
-			return enrichment.Result{}, invalidAnswer(fmt.Errorf("requirement is empty or longer than %d bytes", enrichment.MaxRequirementBytes))
+			return nil, invalidAnswer(fmt.Errorf("requirement is empty or longer than %d bytes", enrichment.MaxRequirementBytes))
 		}
-		out.Requirements = append(out.Requirements, requirement)
+		out = append(out, requirement)
 	}
 	return out, nil
 }

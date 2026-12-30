@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/sourcediscovery"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func (f botFixture) withDiscovery(t *testing.T, admins []int64) botFixture {

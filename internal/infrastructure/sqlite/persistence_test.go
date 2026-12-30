@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/tests/contracts"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/tests/contracts"
 )
 
 func persistedSource(now time.Time) sources.Source {
@@ -51,12 +51,10 @@ func persistedDelta(now time.Time) app.JobDelta {
 	return app.JobDelta{Job: job, Member: member, Add: []jobs.DedupKey{{Kind: "U", Hash: "url", JobID: job.JobID}}}
 }
 
-func TestPersistenceAcrossReopen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "jobradar.db")
+func seedPersistenceDB(t *testing.T, path string, now time.Time) (sources.Source, app.JobDelta, any, rg.Reservation) {
+	t.Helper()
 	ctx := t.Context()
-	now := contracts.Now()
 	first := open(t, path)
-
 	source := persistedSource(now)
 	if err := first.Sources().PutSource(ctx, source, 0); err != nil {
 		t.Fatal(err)
@@ -85,6 +83,14 @@ func TestPersistenceAcrossReopen(t *testing.T) {
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return source, delta, lease, reservation
+}
+
+func TestPersistenceAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobradar.db")
+	ctx := t.Context()
+	now := contracts.Now()
+	source, delta, lease, reservation := seedPersistenceDB(t, path, now)
 
 	second := open(t, path)
 	source.Version = 1

@@ -8,8 +8,31 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
 )
+
+func assertClassifiedError(t *testing.T, failure *Error, cause error, wantKind httpfetch.Kind, wantRetry time.Duration, wantTransport bool) {
+	t.Helper()
+	if failure.Provider != "lever" {
+		t.Errorf("Provider = %q, want lever", failure.Provider)
+	}
+	if failure.Kind != wantKind {
+		t.Errorf("Kind = %v, want %v", failure.Kind, wantKind)
+	}
+	if failure.RetryAfter != wantRetry {
+		t.Errorf("RetryAfter = %v, want %v", failure.RetryAfter, wantRetry)
+	}
+	if !errors.Is(failure, cause) {
+		t.Errorf("error %v lost the cause", failure)
+	}
+	var transport httpfetch.Error
+	if got := errors.As(failure, &transport); got != wantTransport {
+		t.Errorf("errors.As reached httpfetch.Error = %v, want %v", got, wantTransport)
+	}
+	if !strings.Contains(failure.Error(), "lever") || !strings.Contains(failure.Error(), string(wantKind)) {
+		t.Errorf("Error() = %q, want the provider and the kind", failure.Error())
+	}
+}
 
 func TestClassify(t *testing.T) {
 	for _, c := range []struct {
@@ -91,25 +114,7 @@ func TestClassify(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			failure := Classify("lever", c.cause)
-			if failure.Provider != "lever" {
-				t.Errorf("Provider = %q, want lever", failure.Provider)
-			}
-			if failure.Kind != c.wantKind {
-				t.Errorf("Kind = %v, want %v", failure.Kind, c.wantKind)
-			}
-			if failure.RetryAfter != c.wantRetry {
-				t.Errorf("RetryAfter = %v, want %v", failure.RetryAfter, c.wantRetry)
-			}
-			if !errors.Is(failure, c.cause) {
-				t.Errorf("error %v lost the cause", failure)
-			}
-			var transport httpfetch.Error
-			if got := errors.As(failure, &transport); got != c.wantTransport {
-				t.Errorf("errors.As reached httpfetch.Error = %v, want %v", got, c.wantTransport)
-			}
-			if !strings.Contains(failure.Error(), "lever") || !strings.Contains(failure.Error(), string(c.wantKind)) {
-				t.Errorf("Error() = %q, want the provider and the kind", failure.Error())
-			}
+			assertClassifiedError(t, failure, c.cause, c.wantKind, c.wantRetry, c.wantTransport)
 		})
 	}
 }

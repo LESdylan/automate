@@ -6,20 +6,20 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/discovery"
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/matching"
-	"github.com/univers42/jobRadar42/internal/domain/normalize"
-	"github.com/univers42/jobRadar42/internal/domain/scheduling"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
-	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/discovery"
+	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/matching"
+	"github.com/LESdylan/automate/internal/domain/normalize"
+	"github.com/LESdylan/automate/internal/domain/scheduling"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/memory"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
 const userID = "u1"
@@ -351,21 +351,26 @@ func TestClosing(t *testing.T) {
 			redue(t, f.store, src.SourceID, f.now)
 			tc.second(provider)
 			f.run(t, rg.Normal)
-			member := membership(t, f.store, src.SourceID, "1")
-			job, err := f.store.GetJob(t.Context(), jobID)
-			if tc.wantClosed {
-				if err != nil || member.State != "expired" || job.Status != jobs.Expired {
-					t.Fatalf("not closed: member %+v job %+v err %v", member, job, err)
-				}
-				if eventCount(t, f.store, events.JobExpired) != 1 {
-					t.Fatalf("closed events: %d", eventCount(t, f.store, events.JobExpired))
-				}
-			} else {
-				if err != nil || member.State != "active" || job.Status != jobs.Active {
-					t.Fatalf("closed unexpectedly: member %+v job %+v err %v", member, job, err)
-				}
-			}
+			assertClosingOutcome(t, f, src.SourceID, jobID, tc.wantClosed)
 		})
+	}
+}
+
+func assertClosingOutcome(t *testing.T, f fixture, sourceID, jobID string, wantClosed bool) {
+	t.Helper()
+	member := membership(t, f.store, sourceID, "1")
+	job, err := f.store.GetJob(t.Context(), jobID)
+	if wantClosed {
+		if err != nil || member.State != "expired" || job.Status != jobs.Expired {
+			t.Fatalf("not closed: member %+v job %+v err %v", member, job, err)
+		}
+		if eventCount(t, f.store, events.JobExpired) != 1 {
+			t.Fatalf("closed events: %d", eventCount(t, f.store, events.JobExpired))
+		}
+		return
+	}
+	if err != nil || member.State != "active" || job.Status != jobs.Active {
+		t.Fatalf("closed unexpectedly: member %+v job %+v err %v", member, job, err)
 	}
 }
 

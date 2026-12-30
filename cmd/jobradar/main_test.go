@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/runtime"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/runtime"
 )
 
 func TestCommands(t *testing.T) {
@@ -31,6 +31,15 @@ func TestCommands(t *testing.T) {
 		if tc.args == "tick" && strings.Count(logs.String(), "correlation_id") != 1 {
 			t.Fatal(logs.String())
 		}
+	}
+}
+
+func TestUnknownCommandIsAUsageError(t *testing.T) {
+	t.Setenv("JOBRADAR_CONFIG", "")
+	var logs bytes.Buffer
+	code := run(t.Context(), []string{"bogus"}, io.Discard, &logs)
+	if code != 2 || !strings.Contains(logs.String(), "unknown command") || strings.Contains(logs.String(), "command failed") {
+		t.Fatal(code, logs.String())
 	}
 }
 

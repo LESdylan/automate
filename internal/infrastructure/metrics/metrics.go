@@ -132,29 +132,9 @@ func (r *Registry) Collect(fn func()) {
 }
 
 func (r *Registry) register(k kind, name, help string, buckets []float64, labels []string) (*family, error) {
-	if !validMetricName(name) {
-		return nil, fmt.Errorf("metrics: invalid metric name %q", name)
-	}
-	seen := make(map[string]bool, len(labels))
-	for _, l := range labels {
-		if !validLabelName(l) {
-			return nil, fmt.Errorf("metrics: invalid label name %q for %s", l, name)
-		}
-		if seen[l] {
-			return nil, fmt.Errorf("metrics: duplicate label name %q for %s", l, name)
-		}
-		seen[l] = true
-		if k == histogramKind && l == bucketLabel {
-			return nil, fmt.Errorf("metrics: label name %q is reserved for histogram buckets", l)
-		}
-	}
-	var bounds []float64
-	if k == histogramKind {
-		var err error
-		bounds, err = normalizeBuckets(buckets)
-		if err != nil {
-			return nil, fmt.Errorf("metrics: %s: %w", name, err)
-		}
+	bounds, err := validateRegistration(k, name, buckets, labels)
+	if err != nil {
+		return nil, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -179,6 +159,33 @@ func (r *Registry) register(k kind, name, help string, buckets []float64, labels
 	}
 	r.families[name] = f
 	return f, nil
+}
+
+func validateRegistration(k kind, name string, buckets []float64, labels []string) ([]float64, error) {
+	if !validMetricName(name) {
+		return nil, fmt.Errorf("metrics: invalid metric name %q", name)
+	}
+	seen := make(map[string]bool, len(labels))
+	for _, l := range labels {
+		if !validLabelName(l) {
+			return nil, fmt.Errorf("metrics: invalid label name %q for %s", l, name)
+		}
+		if seen[l] {
+			return nil, fmt.Errorf("metrics: duplicate label name %q for %s", l, name)
+		}
+		seen[l] = true
+		if k == histogramKind && l == bucketLabel {
+			return nil, fmt.Errorf("metrics: label name %q is reserved for histogram buckets", l)
+		}
+	}
+	if k != histogramKind {
+		return nil, nil
+	}
+	bounds, err := normalizeBuckets(buckets)
+	if err != nil {
+		return nil, fmt.Errorf("metrics: %s: %w", name, err)
+	}
+	return bounds, nil
 }
 
 type family struct {

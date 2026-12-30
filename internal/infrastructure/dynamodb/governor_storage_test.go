@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/storetest"
 	sdk "github.com/aws/aws-sdk-go-v2/service/dynamodb"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/storetest"
 )
 
 func TestStorage(t *testing.T) {
@@ -54,71 +54,89 @@ func TestExpiryPartition(t *testing.T) {
 	check(t, err, nil)
 }
 
+func runLedgerEncodingCase(t *testing.T, day time.Time, n int) {
+	t.Helper()
+	c := &counterClient{}
+	s := New(c, "table")
+	for i := range max(n, 1) {
+		at := day.Add(time.Duration(i) * 24 * time.Hour / time.Duration(max(n, 1)))
+		b := s.batch()
+		check(t, s.recordUsage(t.Context(), b, rg.Reservation{SettledAt: &at, Actual: rg.ResourceCost{"requests": int64(min(n, 1))}}), nil)
+		if n == 0 {
+			if len(b.ops) != 0 {
+				t.Fatal("zero usage wrote a ledger row")
+			}
+			return
+		}
+		if len(b.ops) != 1 || b.ops[0].Put == nil {
+			t.Fatal(b.ops)
+		}
+		c.row = b.ops[0].Put.Item
+	}
+	d, err := s.day(t.Context(), day)
+	check(t, err, nil)
+	if len(d.hours) != 24 || d.totals["requests"] != int64(n) {
+		t.Fatal(d)
+	}
+}
+
 func TestLedgerEncoding(t *testing.T) {
 	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, n := range []int{0, 3000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			c := &counterClient{}
-			s := New(c, "table")
-			for i := range max(n, 1) {
-				at := day.Add(time.Duration(i) * 24 * time.Hour / time.Duration(max(n, 1)))
-				b := s.batch()
-				check(t, s.recordUsage(t.Context(), b, rg.Reservation{SettledAt: &at, Actual: rg.ResourceCost{"requests": int64(min(n, 1))}}), nil)
-				if n == 0 {
-					if len(b.ops) != 0 {
-						t.Fatal("zero usage wrote a ledger row")
-					}
-					return
-				}
-				if len(b.ops) != 1 || b.ops[0].Put == nil {
-					t.Fatal(b.ops)
-				}
-				c.row = b.ops[0].Put.Item
-			}
-			d, err := s.day(t.Context(), day)
-			check(t, err, nil)
-			if len(d.hours) != 24 || d.totals["requests"] != int64(n) {
-				t.Fatal(d)
-			}
+			runLedgerEncodingCase(t, day, n)
 		})
+	}
+}
+
+func testGovernorUsageReads(t *testing.T, g *rg.Governor, s *Store, now *time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	meter := s.Meter()
+	meter.Reset()
+	for range 100 {
+		*now = now.Add(time.Minute)
+		_, err := g.GetUsage(ctx)
+		check(t, err, nil)
+	}
+	if got := meter.Snapshot(); got.Write != 0 || got.Read <= 0 {
+		t.Fatalf("100 reads consumed %+v", got)
+	}
+}
+
+func testGovernorDailyCommits(t *testing.T, g *rg.Governor, s *Store, now *time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	meter := s.Meter()
+	var tenth float64
+	for i := 1; i <= 400; i++ {
+		r, err := g.Reserve(ctx, now.Format(time.DateOnly), rg.ResourceCost{"requests": 1})
+		check(t, err, nil)
+		meter.Reset()
+		check(t, g.Commit(ctx, r.ID, r.Reserved), nil)
+		writes := meter.Snapshot().Write
+		if i == 10 {
+			tenth = writes
+		}
+		if i == 400 && (writes <= 0 || writes > tenth) {
+			t.Fatalf("commit 10 used %g writes, commit 400 used %g", tenth, writes)
+		}
+		*now = now.AddDate(0, 0, 1)
 	}
 }
 
 func TestGovernorCapacity(t *testing.T) {
 	for _, operation := range []string{"daily commits", "usage reads"} {
 		t.Run(operation, func(t *testing.T) {
-			ctx, s := t.Context(), fresh(t)
+			s := fresh(t)
 			now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 			g, err := rg.New(s, func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 1000}}})
 			check(t, err, nil)
-			meter := s.Meter()
-			meter.Reset()
 			if operation == "usage reads" {
-				for range 100 {
-					now = now.Add(time.Minute)
-					_, err := g.GetUsage(ctx)
-					check(t, err, nil)
-				}
-				if got := meter.Snapshot(); got.Write != 0 || got.Read <= 0 {
-					t.Fatalf("100 reads consumed %+v", got)
-				}
+				testGovernorUsageReads(t, g, s, &now)
 				return
 			}
-			var tenth float64
-			for i := 1; i <= 400; i++ {
-				r, err := g.Reserve(ctx, now.Format(time.DateOnly), rg.ResourceCost{"requests": 1})
-				check(t, err, nil)
-				meter.Reset()
-				check(t, g.Commit(ctx, r.ID, r.Reserved), nil)
-				writes := meter.Snapshot().Write
-				if i == 10 {
-					tenth = writes
-				}
-				if i == 400 && (writes <= 0 || writes > tenth) {
-					t.Fatalf("commit 10 used %g writes, commit 400 used %g", tenth, writes)
-				}
-				now = now.AddDate(0, 0, 1)
-			}
+			testGovernorDailyCommits(t, g, s, &now)
 		})
 	}
 }

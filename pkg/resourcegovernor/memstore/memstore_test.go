@@ -3,9 +3,9 @@ package memstore_test
 import (
 	"testing"
 
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/memstore"
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/storetest"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/memstore"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/storetest"
 )
 
 func TestContract(t *testing.T) {

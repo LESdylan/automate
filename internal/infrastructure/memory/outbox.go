@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/candidates"
 )
 
 type intent [sha256.Size]byte
@@ -70,8 +70,14 @@ func (s *Store) ListDue(ctx context.Context, through time.Time, limit int, curso
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := s.clock.Now()
-	return page(ctx, &s.outbox, scope("due", stamp(through)), "", stamp(through)+"$", limit, cursor, func(v candidates.NotificationOutbox) (candidates.NotificationOutbox, bool) {
-		return v, v.DispatchState == "pending" && now.Before(v.ExpiresAt)
+	return page(ctx, &s.outbox, pageQuery[candidates.NotificationOutbox]{
+		query:   scope("due", stamp(through)),
+		through: stamp(through) + "$",
+		limit:   limit,
+		cursor:  cursor,
+		visible: func(v candidates.NotificationOutbox) (candidates.NotificationOutbox, bool) {
+			return v, v.DispatchState == "pending" && now.Before(v.ExpiresAt)
+		},
 	})
 }
 

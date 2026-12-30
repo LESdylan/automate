@@ -2,11 +2,12 @@ package automation_test
 
 import (
 	"testing"
+	"time"
 
-	"github.com/univers42/jobRadar42/internal/application/automation"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/events/schematest"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/application/automation"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/events/schematest"
+	"github.com/LESdylan/automate/internal/domain/jobs"
 )
 
 func TestEmittedEventsConform(t *testing.T) {
@@ -45,27 +46,39 @@ func TestEmittedEventsConform(t *testing.T) {
 		t.Fatal(err)
 	}
 	schematest.Check(t, page.Events...)
-	byKey := map[string]events.Envelope{}
-	count := map[events.Type]int{}
-	for _, e := range page.Events {
-		byKey[e.IdempotencyKey] = e
-		count[e.Type]++
-	}
 	want := map[events.Type]int{events.JobDiscovered: 1, events.JobUpdated: 1, events.SourceDiscovered: 1, events.ApplicationCreated: 1, events.ApplicationStatusChanged: 2}
-	for kind, n := range want {
-		if count[kind] != n {
-			t.Errorf("%s: %d events, want %d", kind, count[kind], n)
-		}
-	}
-	for key, correlation := range map[string]string{
+	assertEventCounts(t, page.Events, want)
+	assertEventIdentities(t, page.Events, f.now, map[string]string{
 		"job.discovered/" + jobID + "/" + created.ContentHash:                 "automation/i1",
 		"source.discovered/lever:newboard":                                    "automation/c1",
 		"application.created/u1/" + jobID + "/automation/a1":                  "automation/automation/a1",
 		"application.status_changed/u1/" + jobID + "/automation/a2":           "automation/automation/a2",
 		"job.updated/" + jobID + "/" + jobs.ContentHash(mustJob(t, f, jobID)): "automation/i2",
-	} {
+	})
+}
+
+func assertEventCounts(t *testing.T, got []events.Envelope, want map[events.Type]int) {
+	t.Helper()
+	count := map[events.Type]int{}
+	for _, e := range got {
+		count[e.Type]++
+	}
+	for kind, n := range want {
+		if count[kind] != n {
+			t.Errorf("%s: %d events, want %d", kind, count[kind], n)
+		}
+	}
+}
+
+func assertEventIdentities(t *testing.T, got []events.Envelope, now time.Time, want map[string]string) {
+	t.Helper()
+	byKey := map[string]events.Envelope{}
+	for _, e := range got {
+		byKey[e.IdempotencyKey] = e
+	}
+	for key, correlation := range want {
 		e, ok := byKey[key]
-		if !ok || e.ID != events.NewID(f.now, key) || e.CorrelationID != correlation {
+		if !ok || e.ID != events.NewID(now, key) || e.CorrelationID != correlation {
 			t.Errorf("identity of %s changed: %+v", key, e)
 		}
 	}

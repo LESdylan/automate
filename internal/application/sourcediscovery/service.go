@@ -12,10 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/events"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 const (
@@ -134,6 +134,10 @@ func StoreCandidate(ctx context.Context, store app.SourceStore, provider sources
 			return Proposal{SourceID: id, Provider: provider, Token: token, Outcome: OutcomeRefused, Reason: "the pending candidate limit is reached"}, nil
 		}
 	}
+	return storeNewCandidate(ctx, store, id, provider, token, name)
+}
+
+func storeNewCandidate(ctx context.Context, store app.SourceStore, id string, provider sources.Provider, token, name string) (Proposal, error) {
 	if name == "" {
 		name = token
 	}
@@ -229,20 +233,23 @@ func (s *Service) RecordJobURLs(sourceID string, job jobs.Job) {
 		if err != nil || string(provider)+":"+token == sourceID {
 			continue
 		}
-		if len(s.jobPairs) >= maxJobPairs {
+		if !s.recordJobPair(provider, token) {
 			return
 		}
-		known := false
-		for _, p := range s.jobPairs {
-			if p.provider == provider && p.token == token {
-				known = true
-				break
-			}
-		}
-		if !known {
-			s.jobPairs = append(s.jobPairs, jobPair{provider: provider, token: token})
+	}
+}
+
+func (s *Service) recordJobPair(provider sources.Provider, token string) bool {
+	if len(s.jobPairs) >= maxJobPairs {
+		return false
+	}
+	for _, p := range s.jobPairs {
+		if p.provider == provider && p.token == token {
+			return true
 		}
 	}
+	s.jobPairs = append(s.jobPairs, jobPair{provider: provider, token: token})
+	return true
 }
 
 func (s *Service) nextIntake() (string, jobPair, bool) {
@@ -392,7 +399,7 @@ func apiHost(provider sources.Provider) string {
 func (s *Service) emitDiscovered(ctx context.Context, src sources.Source, actor string) error {
 	payload, err := json.Marshal(map[string]any{
 		"source_id": src.SourceID, "provider": string(src.Provider), "token": src.Token,
-		"origin": "source-discovery", "validation_result": "valid", "state": string(src.State), "proposed_by": events.Clip(actor, maxProposer),
+		"origin": stepName, "validation_result": "valid", "state": string(src.State), "proposed_by": events.Clip(actor, maxProposer),
 	})
 	if err != nil {
 		return fmt.Errorf("encode source event: %w", err)

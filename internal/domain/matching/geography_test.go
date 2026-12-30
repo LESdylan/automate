@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/candidates"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	normalizer "github.com/univers42/jobRadar42/internal/domain/normalize"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	normalizer "github.com/LESdylan/automate/internal/domain/normalize"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 func replayJob(t *testing.T, p jobs.Posting) jobs.Job {
@@ -123,25 +123,30 @@ func TestEvaluateLiveReplay(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			posting := jobs.Posting{ExternalID: "1", Title: ptr(c.title), Locations: ptr(c.locations), Remote: ptr(true)}
-			if c.description != "" {
-				posting.Description = ptr(c.description)
-			}
-			profile, preferences := spainCandidate()
-			got := Evaluate(DefaultConfig(), profile, preferences, replayJob(t, posting))
-			if !slices.Equal(got.RejectedBy, c.rejectedBy) {
-				t.Errorf("rejectedBy = %v, want %v (score %d)", got.RejectedBy, c.rejectedBy, got.Score)
-			}
-			if got.Rejected != (len(c.rejectedBy) > 0) {
-				t.Errorf("rejected = %t, want %t", got.Rejected, len(c.rejectedBy) > 0)
-			}
-			if got.Score < c.minScore {
-				t.Errorf("score = %d, want at least %d", got.Score, c.minScore)
-			}
-			if got.Rejected && got.Notify {
-				t.Error("rejected result notifies")
-			}
+			checkLiveReplayCase(t, c.title, c.locations, c.description, c.rejectedBy, c.minScore)
 		})
+	}
+}
+
+func checkLiveReplayCase(t *testing.T, title string, locations []string, description string, rejectedBy []Dimension, minScore int) {
+	t.Helper()
+	posting := jobs.Posting{ExternalID: "1", Title: ptr(title), Locations: ptr(locations), Remote: ptr(true)}
+	if description != "" {
+		posting.Description = ptr(description)
+	}
+	profile, preferences := spainCandidate()
+	got := Evaluate(DefaultConfig(), profile, preferences, replayJob(t, posting))
+	if !slices.Equal(got.RejectedBy, rejectedBy) {
+		t.Errorf("rejectedBy = %v, want %v (score %d)", got.RejectedBy, rejectedBy, got.Score)
+	}
+	if got.Rejected != (len(rejectedBy) > 0) {
+		t.Errorf("rejected = %t, want %t", got.Rejected, len(rejectedBy) > 0)
+	}
+	if got.Score < minScore {
+		t.Errorf("score = %d, want at least %d", got.Score, minScore)
+	}
+	if got.Rejected && got.Notify {
+		t.Error("rejected result notifies")
 	}
 }
 
@@ -337,16 +342,7 @@ func TestLocationParts(t *testing.T) {
 		{"unrelated city", []string{"Paris, France"}, []string{"Madrid"}, []string{"Spain"}, candidates.Incompatible},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			job := jobs.Job{RemotePolicy: ptr(jobs.Onsite)}
-			if c.locations != nil {
-				job.Location = ptr(c.locations)
-			}
-			if c.name == "job country code against accepted name" {
-				job.Country = ptr("ES")
-			}
-			if c.name == "job country name against accepted code" {
-				job.Country = ptr("Spain")
-			}
+			job := locationPartsJob(c.locations, c.name)
 			preferences := candidates.UserPreferences{Locations: ptr(c.accepted)}
 			profile := candidates.CandidateProfile{}
 			if c.countries != nil {
@@ -358,4 +354,18 @@ func TestLocationParts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func locationPartsJob(locations []string, name string) jobs.Job {
+	job := jobs.Job{RemotePolicy: ptr(jobs.Onsite)}
+	if locations != nil {
+		job.Location = ptr(locations)
+	}
+	if name == "job country code against accepted name" {
+		job.Country = ptr("ES")
+	}
+	if name == "job country name against accepted code" {
+		job.Country = ptr("Spain")
+	}
+	return job
 }

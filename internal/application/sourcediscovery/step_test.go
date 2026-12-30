@@ -7,21 +7,21 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/application/sourcediscovery"
-	"github.com/univers42/jobRadar42/internal/application/tick"
-	"github.com/univers42/jobRadar42/internal/domain/jobs"
-	"github.com/univers42/jobRadar42/internal/domain/scheduling"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/httpfetch"
-	"github.com/univers42/jobRadar42/internal/infrastructure/memory"
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/ashby"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/fetcherr"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/greenhouse"
-	"github.com/univers42/jobRadar42/internal/infrastructure/providers/lever"
-	rg "github.com/univers42/jobRadar42/pkg/resourcegovernor"
-	"github.com/univers42/jobRadar42/pkg/resourcegovernor/memstore"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/sourcediscovery"
+	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/scheduling"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/memory"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/ashby"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/greenhouse"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/lever"
+	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
+	"github.com/LESdylan/automate/pkg/resourcegovernor/memstore"
 )
 
 func posting(id string) jobs.Posting {
@@ -73,23 +73,28 @@ func TestValidationOutcomes(t *testing.T) {
 			if provider.calls != 1 {
 				t.Fatalf("provider calls = %d, want 1", provider.calls)
 			}
-			src, err := f.store.GetSource(t.Context(), "greenhouse:acme")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if src.State != tc.wantState || src.Enabled != tc.wantEnabled {
-				t.Errorf("candidate = %+v, want state %s enabled %v", src, tc.wantState, tc.wantEnabled)
-			}
-			if (tc.wantState == sources.Validated || tc.wantState == sources.Active) && src.FailureCount != 0 {
-				t.Errorf("a %s candidate keeps failure count %d, want 0", tc.wantState, src.FailureCount)
-			}
-			if tc.wantState == sources.Active && src.BaselineComplete {
-				t.Error("an activated source must start with a silent baseline")
-			}
-			if tc.wantEvent != "" {
-				assertEventType(t, f.store, tc.wantEvent)
-			}
+			assertValidationOutcome(t, f, tc.wantState, tc.wantEnabled, tc.wantEvent)
 		})
+	}
+}
+
+func assertValidationOutcome(t *testing.T, f sdFixture, wantState sources.State, wantEnabled bool, wantEvent string) {
+	t.Helper()
+	src, err := f.store.GetSource(t.Context(), "greenhouse:acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.State != wantState || src.Enabled != wantEnabled {
+		t.Errorf("candidate = %+v, want state %s enabled %v", src, wantState, wantEnabled)
+	}
+	if (wantState == sources.Validated || wantState == sources.Active) && src.FailureCount != 0 {
+		t.Errorf("a %s candidate keeps failure count %d, want 0", wantState, src.FailureCount)
+	}
+	if wantState == sources.Active && src.BaselineComplete {
+		t.Error("an activated source must start with a silent baseline")
+	}
+	if wantEvent != "" {
+		assertEventType(t, f.store, wantEvent)
 	}
 }
 
@@ -160,44 +165,54 @@ func TestModeWalkAndCollectionOrdering(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.runStep(t, mode)
-			provider := f.provider(sources.Greenhouse)
-			src, err := f.store.GetSource(t.Context(), "greenhouse:acme")
-			if err != nil {
-				t.Fatal(err)
-			}
-			result := f.svc.Result()
-			usage, err := f.gov.GetUsage(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode == rg.Normal {
-				if provider.calls != 1 || src.State == sources.Pending || result.Skipped {
-					t.Fatalf("NORMAL: calls=%d state=%s skipped=%v", provider.calls, src.State, result.Skipped)
-				}
-				if usage.Used[sourcediscovery.ResourceValidation] != 1 {
-					t.Fatalf("NORMAL dedicated usage = %d, want 1", usage.Used[sourcediscovery.ResourceValidation])
-				}
-			} else {
-				if provider.calls != 0 || src.State != sources.Pending || !result.Skipped {
-					t.Fatalf("%s: calls=%d state=%s skipped=%v, want no work and a skip report", mode, provider.calls, src.State, result.Skipped)
-				}
-				if usage.Used[sourcediscovery.ResourceValidation] != 0 {
-					t.Fatalf("%s reserved %d validations, want 0", mode, usage.Used[sourcediscovery.ResourceValidation])
-				}
-			}
-			selected := scheduling.Select(scheduling.DefaultPolicy(), []sources.Source{due}, scheduling.Mode(mode), epoch(), scheduling.Budget{MaxFetches: 10})
-			if mode == rg.Optimized {
-				if len(selected) == 0 {
-					t.Fatal("collection stopped at OPTIMIZED while discovery is already off; discovery must be disabled first")
-				}
-				if provider.calls != 0 {
-					t.Fatal("discovery ran at OPTIMIZED")
-				}
-			}
-			if mode == rg.Paused && len(selected) != 0 {
-				t.Fatal("collection fetched while paused")
-			}
+			assertModeBehavior(t, f, mode, due)
 		})
+	}
+}
+
+func assertModeBehavior(t *testing.T, f sdFixture, mode rg.OperatingMode, due sources.Source) {
+	t.Helper()
+	provider := f.provider(sources.Greenhouse)
+	src, err := f.store.GetSource(t.Context(), "greenhouse:acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := f.svc.Result()
+	usage, err := f.gov.GetUsage(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode == rg.Normal {
+		if provider.calls != 1 || src.State == sources.Pending || result.Skipped {
+			t.Fatalf("NORMAL: calls=%d state=%s skipped=%v", provider.calls, src.State, result.Skipped)
+		}
+		if usage.Used[sourcediscovery.ResourceValidation] != 1 {
+			t.Fatalf("NORMAL dedicated usage = %d, want 1", usage.Used[sourcediscovery.ResourceValidation])
+		}
+	} else {
+		if provider.calls != 0 || src.State != sources.Pending || !result.Skipped {
+			t.Fatalf("%s: calls=%d state=%s skipped=%v, want no work and a skip report", mode, provider.calls, src.State, result.Skipped)
+		}
+		if usage.Used[sourcediscovery.ResourceValidation] != 0 {
+			t.Fatalf("%s reserved %d validations, want 0", mode, usage.Used[sourcediscovery.ResourceValidation])
+		}
+	}
+	assertCollectionOrdering(t, mode, due, provider.calls)
+}
+
+func assertCollectionOrdering(t *testing.T, mode rg.OperatingMode, due sources.Source, calls int) {
+	t.Helper()
+	selected := scheduling.Select(scheduling.DefaultPolicy(), []sources.Source{due}, scheduling.Mode(mode), epoch(), scheduling.Budget{MaxFetches: 10})
+	if mode == rg.Optimized {
+		if len(selected) == 0 {
+			t.Fatal("collection stopped at OPTIMIZED while discovery is already off; discovery must be disabled first")
+		}
+		if calls != 0 {
+			t.Fatal("discovery ran at OPTIMIZED")
+		}
+	}
+	if mode == rg.Paused && len(selected) != 0 {
+		t.Fatal("collection fetched while paused")
 	}
 }
 

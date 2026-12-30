@@ -14,6 +14,27 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+func applyMigration(ctx context.Context, tx *sql.Tx, name string, current int64) error {
+	version, err := migrationVersion(name)
+	if err != nil {
+		return err
+	}
+	if version <= current {
+		return nil
+	}
+	script, err := migrations.ReadFile(name)
+	if err != nil {
+		return fmt.Errorf("read migration %s: %w", name, err)
+	}
+	if _, err := tx.ExecContext(ctx, string(script)); err != nil {
+		return fmt.Errorf("apply migration %s: %w", name, err)
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_version (version) VALUES (?)", version); err != nil {
+		return fmt.Errorf("record migration %s: %w", name, err)
+	}
+	return nil
+}
+
 func (db *DB) migrate(ctx context.Context) error {
 	files, err := fs.Glob(migrations, "migrations/*.sql")
 	if err != nil {
@@ -29,22 +50,8 @@ func (db *DB) migrate(ctx context.Context) error {
 			return fmt.Errorf("read schema version: %w", err)
 		}
 		for _, name := range files {
-			version, err := migrationVersion(name)
-			if err != nil {
+			if err := applyMigration(ctx, tx, name, current); err != nil {
 				return err
-			}
-			if version <= current {
-				continue
-			}
-			script, err := migrations.ReadFile(name)
-			if err != nil {
-				return fmt.Errorf("read migration %s: %w", name, err)
-			}
-			if _, err := tx.ExecContext(ctx, string(script)); err != nil {
-				return fmt.Errorf("apply migration %s: %w", name, err)
-			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO schema_version (version) VALUES (?)", version); err != nil {
-				return fmt.Errorf("record migration %s: %w", name, err)
 			}
 		}
 		return nil

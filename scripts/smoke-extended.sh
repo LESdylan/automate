@@ -20,15 +20,16 @@ teardown() { compose down -v --remove-orphans >/dev/null 2>&1 || true; }
 trap teardown EXIT
 
 usage_value() {
+  local resource="$1"
   compose exec -T jobradar-extended /jobradar admin usage |
-    sed -n "s/.*\"Used\":{[^}]*\"$1\":\([0-9]\{1,\}\).*/\1/p"
+    sed -n "s/.*\"Used\":{[^}]*\"$resource\":\([0-9]\{1,\}\).*/\1/p"
 }
 
 wait_counter() {
   local resource="$1" target="$2" tries="$3" value="" i=0
-  while [ "$i" -lt "$tries" ]; do
+  while [[ "$i" -lt "$tries" ]]; do
     value="$(usage_value "$resource")"
-    if [ -n "$value" ] && [ "$value" -ge "$target" ]; then
+    if [[ -n "$value" ]] && [[ "$value" -ge "$target" ]]; then
       printf '%s' "$value"
       return 0
     fi
@@ -45,16 +46,16 @@ sent_count() {
 }
 
 chat_count() {
-  local n
-  n="$(curl -fsS --max-time 10 "$mock/_mock/sent" | grep -o "\"chat_id\":$1" | wc -l || true)"
+  local chat_id="$1" n
+  n="$(curl -fsS --max-time 10 "$mock/_mock/sent" | grep -o "\"chat_id\":$chat_id" | wc -l || true)"
   printf '%s' "${n:-0}"
 }
 
 wait_messages() {
   local target="$1" tries="$2" n=0 i=0
-  while [ "$i" -lt "$tries" ]; do
+  while [[ "$i" -lt "$tries" ]]; do
     n="$(sent_count)"
-    if [ "$n" -ge "$target" ]; then
+    if [[ "$n" -ge "$target" ]]; then
       printf '%s' "$n"
       return 0
     fi
@@ -67,9 +68,9 @@ wait_messages() {
 wait_healthy() {
   local id status tries=0
   id="$(compose ps -aq jobradar-extended)"
-  while [ "$tries" -lt 60 ]; do
+  while [[ "$tries" -lt 60 ]]; do
     status="$(docker inspect --format '{{.State.Health.Status}}' "$id")"
-    if [ "$status" = healthy ]; then
+    if [[ "$status" = healthy ]]; then
       return 0
     fi
     tries=$((tries + 1))
@@ -80,7 +81,7 @@ wait_healthy() {
 
 wait_paused() {
   local want="$1" tries=0 state=""
-  while [ "$tries" -lt 60 ]; do
+  while [[ "$tries" -lt 60 ]]; do
     state="$(compose exec -T jobradar-extended /jobradar admin status)"
     if printf '%s' "$state" | grep -q "\"Paused\":$want"; then
       return 0
@@ -92,8 +93,9 @@ wait_paused() {
 }
 
 send_update() {
+  local update_id="$1" user_id="$2" text="$3"
   curl -fsS --max-time 10 -X POST "$mock/_mock/updates" -H 'Content-Type: application/json' \
-    -d "{\"update_id\":$1,\"message\":{\"message_id\":$1,\"from\":{\"id\":$2},\"chat\":{\"id\":$2},\"text\":\"$3\"}}" >/dev/null
+    -d "{\"update_id\":$update_id,\"message\":{\"message_id\":$update_id,\"from\":{\"id\":$user_id},\"chat\":{\"id\":$user_id},\"text\":\"$text\"}}" >/dev/null
 }
 
 step "1/9 compose up --build --wait, profile extended, project $project"
@@ -101,7 +103,7 @@ compose up -d --build --wait --wait-timeout 180 || fail "stack did not become he
 
 step "2/9 two ticks complete and the seeded baseline stays silent on PostgreSQL"
 wait_counter scheduler_invocations 2 120 >/dev/null || fail "no tick completed"
-[ "$(sent_count)" = 0 ] || fail "the silent baseline sent a notification"
+[[ "$(sent_count)" = 0 ]] || fail "the silent baseline sent a notification"
 
 step "3/9 publishing one new matching job through the mock control endpoint"
 curl -fsS --max-time 10 -X PUT "$mock/_mock/jobs/greenhouse/orbit/3" -H 'Content-Type: application/json' -d '{}' >/dev/null ||
@@ -110,16 +112,16 @@ curl -fsS --max-time 10 -X PUT "$mock/_mock/jobs/greenhouse/orbit/3" -H 'Content
 step "4/9 waiting for exactly one notification (high tier base interval is 5 minutes)"
 wait_messages 1 420 >/dev/null || fail "no notification arrived within 420 s"
 count="$(sent_count)"
-[ "$count" = 1 ] || fail "expected exactly one message, got $count"
+[[ "$count" = 1 ]] || fail "expected exactly one message, got $count"
 
 step "5/9 restart jobradar-extended and let several ticks pass"
 before="$(usage_value scheduler_invocations)"
-[ -n "$before" ] || fail "no invocation counter before the restart"
+[[ -n "$before" ]] || fail "no invocation counter before the restart"
 compose restart jobradar-extended
 wait_healthy || fail "jobradar-extended did not become healthy after restart"
 wait_counter scheduler_invocations "$((before + 5))" 90 >/dev/null || fail "ticks did not resume after restart"
 count="$(sent_count)"
-[ "$count" = 1 ] || fail "a delivered notification was resent after restart: $count messages"
+[[ "$count" = 1 ]] || fail "a delivered notification was resent after restart: $count messages"
 
 step "6/9 /pause from the allowed user 1001"
 send_update 100 1001 "/pause extended" || fail "the mock did not accept the pause update"
@@ -134,12 +136,12 @@ invocations="$(usage_value scheduler_invocations)"
 send_update 102 2002 "/help" || fail "the mock did not accept the unauthorized update"
 wait_counter scheduler_invocations "$((invocations + 3))" 90 >/dev/null || fail "ticks did not pass after the unauthorized update"
 replies="$(chat_count 2002)"
-[ "$replies" = 0 ] || fail "an unauthorized user received $replies replies"
+[[ "$replies" = 0 ]] || fail "an unauthorized user received $replies replies"
 
 step "9/9 /sources confirms the baseline of the seeded board completed"
 send_update 103 1001 "/sources" || fail "the mock did not accept the sources update"
 tries=0
-while [ "$tries" -lt 60 ]; do
+while [[ "$tries" -lt 60 ]]; do
   sent="$(curl -fsS --max-time 10 "$mock/_mock/sent")" || sent=""
   if grep -q 'baseline: complete' <<<"$sent"; then
     break
@@ -147,6 +149,6 @@ while [ "$tries" -lt 60 ]; do
   tries=$((tries + 1))
   sleep 1
 done
-[ "$tries" -lt 60 ] || fail "the seeded board never reported a completed baseline"
+[[ "$tries" -lt 60 ]] || fail "the seeded board never reported a completed baseline"
 
 step "extended smoke ok"

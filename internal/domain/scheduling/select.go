@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 type Budget struct {
@@ -19,6 +19,20 @@ func Select(p Policy, all []sources.Source, mode Mode, now time.Time, budget Bud
 	if budget.MaxFetches <= 0 {
 		return nil
 	}
+	due := dueSources(p, all, mode, now)
+	slices.SortFunc(due, func(a, b sources.Source) int {
+		if c := cmp.Compare(rank(a.Priority), rank(b.Priority)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(overdue(b, now), overdue(a, now)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.SourceID, b.SourceID)
+	})
+	return applyBudget(due, budget)
+}
+
+func dueSources(p Policy, all []sources.Source, mode Mode, now time.Time) []sources.Source {
 	due := make([]sources.Source, 0, len(all))
 	for _, s := range all {
 		if !s.Enabled || s.State == sources.Disabled || !allowed(mode, s.Priority) {
@@ -37,15 +51,10 @@ func Select(p Policy, all []sources.Source, mode Mode, now time.Time, budget Bud
 		}
 		due = append(due, s)
 	}
-	slices.SortFunc(due, func(a, b sources.Source) int {
-		if c := cmp.Compare(rank(a.Priority), rank(b.Priority)); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(overdue(b, now), overdue(a, now)); c != 0 {
-			return c
-		}
-		return strings.Compare(a.SourceID, b.SourceID)
-	})
+	return due
+}
+
+func applyBudget(due []sources.Source, budget Budget) []sources.Source {
 	selected := make([]sources.Source, 0, min(len(due), budget.MaxFetches))
 	hosts := make(map[string]int)
 	for _, s := range due {

@@ -23,31 +23,38 @@ func TestGoSourcesCarryNoComments(t *testing.T) {
 		if entryErr != nil {
 			return entryErr
 		}
-		name := entry.Name()
 		if entry.IsDir() {
-			if path != root && (strings.HasPrefix(name, ".") || name == "testdata" || name == "vendor") {
+			if shouldSkipCommentDir(path, root, entry.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !strings.HasSuffix(name, ".go") {
+		if !strings.HasSuffix(entry.Name(), ".go") {
 			return nil
 		}
-		file, parseErr := parser.ParseFile(fset, path, nil, parser.ParseComments)
-		if parseErr != nil {
-			return parseErr
-		}
-		for _, group := range file.Comments {
-			for _, comment := range group.List {
-				if strings.HasPrefix(comment.Text, "//go:") {
-					continue
-				}
-				t.Errorf("%s: comment found", fset.Position(comment.Pos()))
-			}
-		}
-		return nil
+		return checkGoFileComments(t, fset, path)
 	})
 	if walkErr != nil {
 		t.Fatal(walkErr)
 	}
+}
+
+func shouldSkipCommentDir(path, root, name string) bool {
+	return path != root && (strings.HasPrefix(name, ".") || name == "testdata" || name == "vendor")
+}
+
+func checkGoFileComments(t *testing.T, fset *token.FileSet, path string) error {
+	t.Helper()
+	file, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+	if err != nil {
+		return err
+	}
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			if !strings.HasPrefix(comment.Text, "//go:") {
+				t.Errorf("%s: comment found", fset.Position(comment.Pos()))
+			}
+		}
+	}
+	return nil
 }

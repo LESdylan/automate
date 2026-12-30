@@ -104,79 +104,92 @@ func TestTokenBucketIsPerHost(t *testing.T) {
 	}
 }
 
+type concurrencyLimitCase struct {
+	name  string
+	hosts int
+	limit int
+	calls int
+}
+
 func TestConcurrencyLimit(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		hosts int
-		limit int
-		calls int
-	}{
+	for _, c := range []concurrencyLimitCase{
 		{"single host", 1, 3, 24},
 		{"two hosts share the global limit", 2, 3, 24},
 		{"limit of one", 1, 1, 6},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var inFlight, peak atomic.Int64
-			handler := func(w http.ResponseWriter, r *http.Request) {
-				cur := inFlight.Add(1)
-				for {
-					old := peak.Load()
-					if cur <= old || peak.CompareAndSwap(old, cur) {
-						break
-					}
-				}
-				time.Sleep(5 * time.Millisecond)
-				inFlight.Add(-1)
-				_, _ = io.WriteString(w, "ok")
-			}
-			var urls []string
-			first := newServer(t, handler)
-			urls = append(urls, first.URL+"/")
-			if c.hosts == 2 {
-				second := newServer(t, handler)
-				urls = append(urls, "http://localhost:"+portOf(t, second.URL)+"/")
-			}
-			cfg := serverConfig(t, first.URL)
-			cfg.AllowedHosts = []string{"127.0.0.1", "localhost"}
-			cfg.MaxConcurrency = c.limit
-			cfg.PerHostRate = 100000
-			cfg.PerHostBurst = 100000
-			cl := newTestClient(t, cfg, newRecorder())
-
-			var wg sync.WaitGroup
-			errs := make(chan error, c.calls)
-			for i := range c.calls {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					if _, err := cl.Get(context.Background(), Request{URL: urls[i%len(urls)]}); err != nil {
-						errs <- err
-					}
-				}()
-			}
-			wg.Wait()
-			close(errs)
-			for err := range errs {
-				t.Errorf("Get: %v", err)
-			}
-			if got := peak.Load(); got > int64(c.limit) {
-				t.Errorf("peak in-flight = %d, limit %d", got, c.limit)
-			}
-			if got := peak.Load(); got == 0 {
-				t.Error("no request reached the server")
-			}
+			runConcurrencyLimitCase(t, c)
 		})
 	}
 }
 
+func runConcurrencyLimitCase(t *testing.T, c concurrencyLimitCase) {
+	t.Helper()
+	var inFlight, peak atomic.Int64
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		recordPeak(&inFlight, &peak)
+		time.Sleep(5 * time.Millisecond)
+		inFlight.Add(-1)
+		_, _ = io.WriteString(w, "ok")
+	}
+	var urls []string
+	first := newServer(t, handler)
+	urls = append(urls, first.URL+"/")
+	if c.hosts == 2 {
+		second := newServer(t, handler)
+		urls = append(urls, "http://localhost:"+portOf(t, second.URL)+"/")
+	}
+	cfg := serverConfig(t, first.URL)
+	cfg.AllowedHosts = []string{"127.0.0.1", "localhost"}
+	cfg.MaxConcurrency = c.limit
+	cfg.PerHostRate = 100000
+	cfg.PerHostBurst = 100000
+	cl := newTestClient(t, cfg, newRecorder())
+
+	var wg sync.WaitGroup
+	errs := make(chan error, c.calls)
+	for i := range c.calls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := cl.Get(context.Background(), Request{URL: urls[i%len(urls)]}); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("Get: %v", err)
+	}
+	if got := peak.Load(); got > int64(c.limit) {
+		t.Errorf("peak in-flight = %d, limit %d", got, c.limit)
+	}
+	if peak.Load() == 0 {
+		t.Error("no request reached the server")
+	}
+}
+
+func recordPeak(inFlight, peak *atomic.Int64) {
+	cur := inFlight.Add(1)
+	for {
+		old := peak.Load()
+		if cur <= old || peak.CompareAndSwap(old, cur) {
+			return
+		}
+	}
+}
+
+type retryAfterCooldownCase struct {
+	name      string
+	status    int
+	header    string
+	wantDelay time.Duration
+	wantHits  int
+}
+
 func TestRetryAfterCooldown(t *testing.T) {
-	for _, c := range []struct {
-		name      string
-		status    int
-		header    string
-		wantDelay time.Duration
-		wantHits  int
-	}{
+	for _, c := range []retryAfterCooldownCase{
 		{"429 seconds", 429, "2", 2 * time.Second, 1},
 		{"503 seconds", 503, "5", 5 * time.Second, 1},
 		{"429 http date", 429, epoch().Add(3 * time.Second).Format(http.TimeFormat), 3 * time.Second, 1},
@@ -190,73 +203,83 @@ func TestRetryAfterCooldown(t *testing.T) {
 		{"503 garbage", 503, "later", 0, 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var hits atomic.Int64
-			var failing atomic.Bool
-			failing.Store(true)
-			srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
-				hits.Add(1)
-				if !failing.Load() {
-					_, _ = io.WriteString(w, "ok")
-					return
-				}
-				if c.header != "" {
-					w.Header().Set("Retry-After", c.header)
-				}
-				w.WriteHeader(c.status)
-			})
-			cfg := serverConfig(t, srv.URL)
-			cfg.MaxRetries = 2
-			r := newRecorder()
-			cl := newTestClient(t, cfg, r)
-			host := "127.0.0.1"
-
-			_, err := cl.Get(context.Background(), Request{URL: srv.URL + "/"})
-			if err == nil {
-				t.Fatal("expected an error")
-			}
-			if int(hits.Load()) != c.wantHits {
-				t.Errorf("server hits = %d, want %d", hits.Load(), c.wantHits)
-			}
-			wantCooldown := time.Time{}
-			if c.wantDelay > 0 {
-				wantCooldown = epoch().Add(c.wantDelay)
-			}
-			if got := cl.HostCooldown(host); !got.Equal(wantCooldown) {
-				t.Errorf("HostCooldown = %v, want %v", got, wantCooldown)
-			}
-
-			if c.wantDelay > 0 {
-				before := hits.Load()
-				_, err := cl.Get(context.Background(), Request{URL: srv.URL + "/"})
-				fe := errorOf(t, err)
-				if fe.Kind != RateLimited {
-					t.Errorf("kind during cooldown = %v, want rate_limited", fe.Kind)
-				}
-				if fe.RetryAfter != c.wantDelay {
-					t.Errorf("RetryAfter = %v, want %v", fe.RetryAfter, c.wantDelay)
-				}
-				if hits.Load() != before {
-					t.Errorf("cooldown made a network call: hits %d -> %d", before, hits.Load())
-				}
-				if got := r.recordedSleeps(); len(got) != 0 {
-					t.Errorf("cooldown slept %v", got)
-				}
-				r.advance(c.wantDelay)
-			}
-
-			failing.Store(false)
-			got, err := cl.Get(context.Background(), Request{URL: srv.URL + "/"})
-			if err != nil {
-				t.Fatalf("Get after cooldown: %v", err)
-			}
-			if string(got.Body) != "ok" {
-				t.Errorf("body = %q", got.Body)
-			}
-			if got := cl.HostCooldown(host); got.After(r.clock()) {
-				t.Errorf("cooldown %v is still in the future at %v", got, r.clock())
-			}
+			runRetryAfterCooldownCase(t, c)
 		})
 	}
+}
+
+func runRetryAfterCooldownCase(t *testing.T, c retryAfterCooldownCase) {
+	t.Helper()
+	var hits atomic.Int64
+	var failing atomic.Bool
+	failing.Store(true)
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if !failing.Load() {
+			_, _ = io.WriteString(w, "ok")
+			return
+		}
+		if c.header != "" {
+			w.Header().Set("Retry-After", c.header)
+		}
+		w.WriteHeader(c.status)
+	})
+	cfg := serverConfig(t, srv.URL)
+	cfg.MaxRetries = 2
+	r := newRecorder()
+	cl := newTestClient(t, cfg, r)
+	host := "127.0.0.1"
+
+	_, err := cl.Get(context.Background(), Request{URL: srv.URL + "/"})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if int(hits.Load()) != c.wantHits {
+		t.Errorf("server hits = %d, want %d", hits.Load(), c.wantHits)
+	}
+	wantCooldown := time.Time{}
+	if c.wantDelay > 0 {
+		wantCooldown = epoch().Add(c.wantDelay)
+	}
+	if got := cl.HostCooldown(host); !got.Equal(wantCooldown) {
+		t.Errorf("HostCooldown = %v, want %v", got, wantCooldown)
+	}
+
+	if c.wantDelay > 0 {
+		assertCooldownBlocks(t, cl, r, &hits, srv.URL+"/", c.wantDelay)
+	}
+
+	failing.Store(false)
+	got, err := cl.Get(context.Background(), Request{URL: srv.URL + "/"})
+	if err != nil {
+		t.Fatalf("Get after cooldown: %v", err)
+	}
+	if string(got.Body) != "ok" {
+		t.Errorf("body = %q", got.Body)
+	}
+	if got := cl.HostCooldown(host); got.After(r.clock()) {
+		t.Errorf("cooldown %v is still in the future at %v", got, r.clock())
+	}
+}
+
+func assertCooldownBlocks(t *testing.T, cl *Client, r *recorder, hits *atomic.Int64, rawURL string, wantDelay time.Duration) {
+	t.Helper()
+	before := hits.Load()
+	_, err := cl.Get(context.Background(), Request{URL: rawURL})
+	fe := errorOf(t, err)
+	if fe.Kind != RateLimited {
+		t.Errorf("kind during cooldown = %v, want rate_limited", fe.Kind)
+	}
+	if fe.RetryAfter != wantDelay {
+		t.Errorf("RetryAfter = %v, want %v", fe.RetryAfter, wantDelay)
+	}
+	if hits.Load() != before {
+		t.Errorf("cooldown made a network call: hits %d -> %d", before, hits.Load())
+	}
+	if got := r.recordedSleeps(); len(got) != 0 {
+		t.Errorf("cooldown slept %v", got)
+	}
+	r.advance(wantDelay)
 }
 
 func TestRetryAfterIsIgnoredOnOtherStatuses(t *testing.T) {

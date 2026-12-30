@@ -67,7 +67,7 @@ func TestNewID(t *testing.T) {
 	if id != NewID(at, long) || id == NewID(at, long+"x") {
 		t.Fatal("id must be stable for a key and differ between keys")
 	}
-	if earlier := NewID(at.Add(-time.Second), long); earlier >= id {
+	if NewID(at.Add(-time.Second), long) >= id {
 		t.Fatal("ids must sort by time")
 	}
 }

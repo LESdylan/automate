@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/univers42/jobRadar42/internal/config"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
-	"github.com/univers42/jobRadar42/internal/infrastructure/mock"
+	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/mock"
 )
 
 func TestPostgresDSNNotInError(t *testing.T) {
@@ -115,52 +115,55 @@ func candidateProfileUpdate(t *testing.T, c config.Config) {
 	c.Candidate.Titles, c.Candidate.RemoteEligibility = []string{}, []string{}
 	c.Candidate.ExcludedCompanyIDs, c.Candidate.ExcludedTitleKeywords = []string{}, []string{}
 	c.Candidate.SkillAliases = map[string][]string{}
-	build := func() *Runtime {
-		t.Helper()
-		r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	versions := func(r *Runtime) (int64, int64) {
-		t.Helper()
-		profile, err := r.matches.GetProfile(t.Context(), user)
-		if err != nil {
-			t.Fatal(err)
-		}
-		prefs, err := r.matches.GetPreferences(t.Context(), user)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return profile.Version, prefs.Version
-	}
-	first := build()
-	if p, q := versions(first); p != 1 || q != 1 {
-		t.Fatalf("seed versions = %d, %d", p, q)
-	}
+	first := openRuntime(t, c)
+	assertCandidateVersions(t, first, user, 1, "seed")
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
-	unchanged := build()
-	if p, q := versions(unchanged); p != 1 || q != 1 {
-		t.Fatalf("unchanged block rewrote versions = %d, %d", p, q)
-	}
+	unchanged := openRuntime(t, c)
+	assertCandidateVersions(t, unchanged, user, 1, "unchanged block rewrote")
 	if err := unchanged.Close(); err != nil {
 		t.Fatal(err)
 	}
 	c.Candidate.Skills = []string{"Go"}
 	c.Candidate.AcceptsRelocation = true
-	changed := build()
+	changed := openRuntime(t, c)
 	t.Cleanup(func() { _ = changed.Close() })
-	if p, q := versions(changed); p != 2 || q != 2 {
-		t.Fatalf("changed block versions = %d, %d, want 2, 2", p, q)
+	assertCandidateVersions(t, changed, user, 2, "changed block")
+	assertUpdatedCandidate(t, changed, user)
+}
+
+func openRuntime(t *testing.T, c config.Config) *Runtime {
+	t.Helper()
+	r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
 	}
-	profile, err := changed.matches.GetProfile(t.Context(), user)
+	return r
+}
+
+func assertCandidateVersions(t *testing.T, r *Runtime, user string, want int64, label string) {
+	t.Helper()
+	profile, err := r.matches.GetProfile(t.Context(), user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs, err := r.matches.GetPreferences(t.Context(), user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile.Version != want || prefs.Version != want {
+		t.Fatalf("%s versions = %d, %d, want %d, %d", label, profile.Version, prefs.Version, want, want)
+	}
+}
+
+func assertUpdatedCandidate(t *testing.T, r *Runtime, user string) {
+	t.Helper()
+	profile, err := r.matches.GetProfile(t.Context(), user)
 	if err != nil || profile.Skills == nil || (*profile.Skills)[0] != "Go" {
 		t.Fatalf("profile not updated: %+v %v", profile, err)
 	}
-	prefs, err := changed.matches.GetPreferences(t.Context(), user)
+	prefs, err := r.matches.GetPreferences(t.Context(), user)
 	if err != nil || !prefs.AcceptsRelocation {
 		t.Fatalf("preferences not updated: %+v %v", prefs, err)
 	}

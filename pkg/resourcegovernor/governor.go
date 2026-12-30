@@ -71,77 +71,114 @@ func (s *State) advance(now time.Time) {
 	s.LastActedAt = now
 }
 
+func applySnapshot(s *State, now time.Time, snapshot *UsageSnapshot) error {
+	if snapshot == nil {
+		return nil
+	}
+	if !s.Snapshot.SampledAt.After(now) && s.Snapshot.SampledAt.After(snapshot.SampledAt) {
+		return fmt.Errorf("%w: older snapshot", ErrConflict)
+	}
+	if snapshot.Period == s.Snapshot.Period && !snapshot.covers(s.Snapshot) {
+		return fmt.Errorf("%w: partial snapshot", ErrInvalid)
+	}
+	s.Snapshot = *snapshot
+	return nil
+}
+
+func stateChanged(s, current State, hasSnapshot bool) bool {
+	modeChanged := s.Mode != current.Mode || s.Reason != current.Reason
+	if current.Mode == "" && s.Mode == Normal {
+		modeChanged = false
+	}
+	return hasSnapshot || modeChanged || s.MarginSince != current.MarginSince || s.Pause != current.Pause
+}
+
+func (g *Governor) saveReadState(ctx context.Context, s *State, current State, hasSnapshot bool) (bool, error) {
+	if !stateChanged(*s, current, hasSnapshot) {
+		return false, nil
+	}
+	if err := g.store.SaveState(ctx, *s); err != nil {
+		if g.stale(ctx, s.Version, err) {
+			return true, nil
+		}
+		return false, unreliable(err)
+	}
+	s.Version++
+	s.skipMaintenance = true
+	return false, nil
+}
+
+func (g *Governor) validateOptionalSnapshot(snapshot *UsageSnapshot, at time.Time) error {
+	if snapshot == nil {
+		return nil
+	}
+	return g.validateSnapshot(*snapshot, at)
+}
+
+func (g *Governor) readAttempt(ctx context.Context, at time.Time, snapshot *UsageSnapshot, attempt int, firstVersion *int64, setFirstVersion bool) (reading, bool, error) {
+	s, err := g.load(ctx)
+	if err != nil {
+		return reading{}, false, err
+	}
+	if attempt == 0 && setFirstVersion {
+		*firstVersion = s.Version
+	}
+	s.skipMaintenance = s.Version != *firstVersion
+	if err := g.checkClock(s, at, false); err != nil {
+		return reading{}, false, err
+	}
+	if err := g.validateOptionalSnapshot(snapshot, at); err != nil {
+		return reading{}, false, err
+	}
+	s.advance(at)
+	now := s.LastActedAt
+	if err := g.settleExpired(ctx, now, *firstVersion); err != nil {
+		return reading{}, false, g.failClosed(ctx, now, s, err)
+	}
+	sample := s.Snapshot
+	if snapshot != nil {
+		sample = *snapshot
+	}
+	ledger, err := g.store.LoadCounters(ctx, periods(now), now, g.windowStart(now, sample))
+	if err != nil {
+		return reading{}, false, g.failClosed(ctx, now, s, err)
+	}
+	current, err := g.load(ctx)
+	if err != nil {
+		return reading{}, false, err
+	}
+	if current.Version != s.Version {
+		return reading{}, true, nil
+	}
+	current.skipMaintenance = s.skipMaintenance
+	if err := applySnapshot(&s, now, snapshot); err != nil {
+		return reading{}, false, err
+	}
+	usage, err := g.measure(now, &s, ledger)
+	if err != nil {
+		return reading{}, false, g.failClosed(ctx, now, current, err)
+	}
+	retry, err := g.saveReadState(ctx, &s, current, snapshot != nil)
+	if retry || err != nil {
+		return reading{}, retry, err
+	}
+	return reading{state: s, ledger: ledger, usage: usage, firstVersion: *firstVersion}, false, nil
+}
+
 func (g *Governor) read(ctx context.Context, at time.Time, snapshot *UsageSnapshot, carried *int64) (reading, error) {
 	var firstVersion int64
 	if carried != nil {
 		firstVersion = *carried
 	}
 	for attempt := 0; ; attempt++ {
-		s, err := g.load(ctx)
-		if err != nil {
-			return reading{}, err
-		}
-		if attempt == 0 && carried == nil {
-			firstVersion = s.Version
-		}
-		s.skipMaintenance = s.Version != firstVersion
-		if err := g.checkClock(s, at, false); err != nil {
-			return reading{}, err
-		}
-		if snapshot != nil {
-			if err := g.validateSnapshot(*snapshot, at); err != nil {
-				return reading{}, err
-			}
-		}
-		s.advance(at)
-		now := s.LastActedAt
-		if err := g.settleExpired(ctx, now, firstVersion); err != nil {
-			return reading{}, g.failClosed(ctx, now, s, err)
-		}
-		sample := s.Snapshot
-		if snapshot != nil {
-			sample = *snapshot
-		}
-		ledger, err := g.store.LoadCounters(ctx, periods(now), now, g.windowStart(now, sample))
-		if err != nil {
-			return reading{}, g.failClosed(ctx, now, s, err)
-		}
-		current, err := g.load(ctx)
-		if err != nil {
-			return reading{}, err
-		}
-		if current.Version != s.Version {
+		view, retry, err := g.readAttempt(ctx, at, snapshot, attempt, &firstVersion, carried == nil)
+		if retry {
 			continue
 		}
-		current.skipMaintenance = s.skipMaintenance
-		if snapshot != nil {
-			if !s.Snapshot.SampledAt.After(now) && s.Snapshot.SampledAt.After(snapshot.SampledAt) {
-				return reading{}, fmt.Errorf("%w: older snapshot", ErrConflict)
-			}
-			if snapshot.Period == s.Snapshot.Period && !snapshot.covers(s.Snapshot) {
-				return reading{}, fmt.Errorf("%w: partial snapshot", ErrInvalid)
-			}
-			s.Snapshot = *snapshot
-		}
-		usage, err := g.measure(now, &s, ledger)
 		if err != nil {
-			return reading{}, g.failClosed(ctx, now, current, err)
+			return reading{}, err
 		}
-		modeChanged := s.Mode != current.Mode || s.Reason != current.Reason
-		if current.Mode == "" && s.Mode == Normal {
-			modeChanged = false
-		}
-		if snapshot != nil || modeChanged || s.MarginSince != current.MarginSince || s.Pause != current.Pause {
-			if err := g.store.SaveState(ctx, s); err != nil {
-				if g.stale(ctx, s.Version, err) {
-					continue
-				}
-				return reading{}, unreliable(err)
-			}
-			s.Version++
-			s.skipMaintenance = true
-		}
-		return reading{state: s, ledger: ledger, usage: usage, firstVersion: firstVersion}, nil
+		return view, nil
 	}
 }
 
@@ -320,6 +357,57 @@ func replay(r Reservation, cost ResourceCost, emergency bool) (Reservation, erro
 	return r, nil
 }
 
+func applyReservedCost(ledger Ledger, keys []string, cost ResourceCost) {
+	for _, key := range keys {
+		c := ledger.Periods[key]
+		if c.Claimed == nil {
+			c.Claimed = ResourceCost{}
+		}
+		for name, n := range cost {
+			c.Claimed[name] += n
+		}
+		ledger.Periods[key] = c
+	}
+}
+
+func (g *Governor) reserveAttempt(ctx context.Context, id string, cost ResourceCost, emergency bool, carried *int64) (Reservation, *int64, error) {
+	now := g.clock().UTC()
+	view, err := g.read(ctx, now, nil, carried)
+	if err != nil {
+		return Reservation{}, nil, err
+	}
+	now = view.state.LastActedAt
+	stored, err := g.store.Get(ctx, id)
+	if err == nil {
+		if stored.RetentionExpired(now) {
+			return Reservation{}, nil, fmt.Errorf("%w: reservation %s retention expired", ErrConflict, id)
+		}
+		res, replayErr := replay(stored, cost, emergency)
+		return res, nil, replayErr
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return Reservation{}, nil, unreliable(err)
+	}
+	claims, err := g.admit(now, view, cost, emergency)
+	if err != nil {
+		return Reservation{}, nil, err
+	}
+	r := Reservation{ID: id, Periods: periods(now), Reserved: maps.Clone(cost), Emergency: emergency, State: Open, ValidUntil: now.Add(g.policy.ReservationTTL)}
+	applyReservedCost(view.ledger, r.Periods, cost)
+	if _, err = g.measure(now, &view.state, view.ledger); err != nil {
+		return Reservation{}, nil, err
+	}
+	stored, err = g.store.Create(ctx, r, claims, view.state)
+	if g.stale(ctx, view.state.Version, err) {
+		return Reservation{}, &view.firstVersion, nil
+	}
+	if err != nil {
+		return Reservation{}, nil, fmt.Errorf("create %s: %w", id, err)
+	}
+	res, replayErr := replay(stored, cost, emergency)
+	return res, nil, replayErr
+}
+
 func (g *Governor) reserve(ctx context.Context, id string, cost ResourceCost, emergency bool) (Reservation, error) {
 	if strings.TrimSpace(id) == "" {
 		return Reservation{}, fmt.Errorf("%w: missing id", ErrInvalid)
@@ -329,48 +417,10 @@ func (g *Governor) reserve(ctx context.Context, id string, cost ResourceCost, em
 	}
 	var carried *int64
 	for {
-		now := g.clock().UTC()
-		view, err := g.read(ctx, now, nil, carried)
-		if err != nil {
-			return Reservation{}, err
+		res, retry, err := g.reserveAttempt(ctx, id, cost, emergency, carried)
+		if retry == nil {
+			return res, err
 		}
-		carried = &view.firstVersion
-		now = view.state.LastActedAt
-		stored, err := g.store.Get(ctx, id)
-		if err == nil {
-			if stored.RetentionExpired(now) {
-				return Reservation{}, fmt.Errorf("%w: reservation %s retention expired", ErrConflict, id)
-			}
-			return replay(stored, cost, emergency)
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return Reservation{}, unreliable(err)
-		}
-		claims, err := g.admit(now, view, cost, emergency)
-		if err != nil {
-			return Reservation{}, err
-		}
-		r := Reservation{ID: id, Periods: periods(now), Reserved: maps.Clone(cost), Emergency: emergency, State: Open, ValidUntil: now.Add(g.policy.ReservationTTL)}
-		for _, key := range r.Periods {
-			c := view.ledger.Periods[key]
-			if c.Claimed == nil {
-				c.Claimed = ResourceCost{}
-			}
-			for name, n := range cost {
-				c.Claimed[name] += n
-			}
-			view.ledger.Periods[key] = c
-		}
-		if _, err = g.measure(now, &view.state, view.ledger); err != nil {
-			return Reservation{}, err
-		}
-		stored, err = g.store.Create(ctx, r, claims, view.state)
-		if g.stale(ctx, view.state.Version, err) {
-			continue
-		}
-		if err != nil {
-			return Reservation{}, fmt.Errorf("create %s: %w", id, err)
-		}
-		return replay(stored, cost, emergency)
+		carried = retry
 	}
 }

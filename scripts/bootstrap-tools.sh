@@ -37,12 +37,14 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$bin"
 
 fetch() {
-  curl -fsSL --retry 3 --max-time 600 -o "$3" "$1"
-  echo "$2  $3" | sha256sum -c - >/dev/null
+  local url="$1" sum="$2" dest="$3"
+  curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 600 -o "$dest" "$url"
+  echo "$sum  $dest" | sha256sum -c - >/dev/null
 }
 
 installed() {
-  [ -f "$tools/.$1" ]
+  local tool="$1"
+  [[ -f "$tools/.$tool" ]]
 }
 
 if ! installed "go-$go_version"; then

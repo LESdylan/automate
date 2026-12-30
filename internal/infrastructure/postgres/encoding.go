@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	app "github.com/univers42/jobRadar42/internal/application"
-	"github.com/univers42/jobRadar42/internal/domain/sources"
+	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 const timeLayout = "20060102150405.000000000"

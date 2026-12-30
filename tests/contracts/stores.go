@@ -316,14 +316,17 @@ func assertMembershipPresent(t *testing.T, s app.JobStore, jobID, sourceID, exte
 	t.Helper()
 	page, err := s.ListJobMemberships(t.Context(), jobID, 10, "")
 	check(t, err, nil)
+	found := false
 	for _, m := range page.Items {
 		if m.SourceID == sourceID && m.ExternalID == externalID {
 			equal(t, m.Version, version)
 			equal(t, m.JobID, jobID)
-			return
+			found = true
 		}
 	}
-	t.Fatalf("moved pointer missing for %s/%s in %s", sourceID, externalID, jobID)
+	if !found {
+		t.Fatalf("moved pointer missing for %s/%s in %s", sourceID, externalID, jobID)
+	}
 }
 
 func jobMembershipMove(t *testing.T, s app.JobStore) {

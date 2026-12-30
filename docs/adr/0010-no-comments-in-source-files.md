@@ -20,6 +20,13 @@ No prose comments in any source file. Only tool directives are permitted.
 
 Everything else is forbidden, including `//nolint` suppressions. Explanation belongs in Markdown under `docs/`.
 
+Two files or folders are outside the rule, each for a stated reason:
+
+| Outside the rule | Reason |
+|---|---|
+| `.env.example` | It is the setup guide a person fills in; each setting says how to obtain it. The shell check never covered this file |
+| `.agents/skills/` | Third-party skill files are kept exactly as published so they can be compared with their source. `scripts/check-no-comments.sh` skips this folder |
+
 ## Consequences
 
 | Effect | Detail |

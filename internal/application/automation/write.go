@@ -108,40 +108,40 @@ func (s *Service) recordApplicationStatus(ctx context.Context, userID, key strin
 		}
 		return ApplicationStatusResult{}, actual, fmt.Errorf("load job: %w", err)
 	}
-	now := s.now()
 	actionID := clip(automationPrefix+key, 256)
-	current, err := s.ensureApplication(ctx, userID, req, actionID, now, &actual)
+	current, now, err := s.ensureApplication(ctx, userID, req, actionID, &actual)
 	if err != nil {
 		return ApplicationStatusResult{}, actual, err
 	}
 	return s.transitionApplication(ctx, current, userID, req, actionID, now, &actual)
 }
 
-func (s *Service) ensureApplication(ctx context.Context, userID string, req ApplicationStatusRequest, actionID string, now time.Time, actual *rg.ResourceCost) (applications.Application, error) {
+func (s *Service) ensureApplication(ctx context.Context, userID string, req ApplicationStatusRequest, actionID string, actual *rg.ResourceCost) (applications.Application, time.Time, error) {
 	current, err := s.deps.Applications.GetApplication(ctx, userID, req.JobID)
-	if err == nil {
-		return current, nil
+	if err != nil && !errors.Is(err, app.ErrNotFound) {
+		return applications.Application{}, time.Time{}, fmt.Errorf("load application: %w", err)
 	}
-	if !errors.Is(err, app.ErrNotFound) {
-		return applications.Application{}, fmt.Errorf("load application: %w", err)
+	now := s.now()
+	if err == nil {
+		return current, now, nil
 	}
 	initial, err := applications.NewApplication(userID, req.JobID, now, req.Actor, clip(actionID+"/discovered", 256))
 	if err != nil {
-		return applications.Application{}, fmt.Errorf("new application: %w", err)
+		return applications.Application{}, time.Time{}, fmt.Errorf("new application: %w", err)
 	}
 	if err := s.deps.Applications.PutApplication(ctx, initial, 0); err != nil && !errors.Is(err, app.ErrConflict) {
-		return applications.Application{}, fmt.Errorf("create application: %w", err)
+		return applications.Application{}, time.Time{}, fmt.Errorf("create application: %w", err)
 	}
 	(*actual)[ResourceWrites]++
 	current, err = s.deps.Applications.GetApplication(ctx, userID, req.JobID)
 	if err != nil {
-		return applications.Application{}, fmt.Errorf("reload application: %w", err)
+		return applications.Application{}, time.Time{}, fmt.Errorf("reload application: %w", err)
 	}
 	ev := applicationEvent{kind: events.ApplicationCreated, userID: userID, jobID: req.JobID, to: applications.Discovered, actor: req.Actor, actionID: actionID, now: now}
 	if err := s.appendApplicationEvent(ctx, ev); err != nil {
-		return applications.Application{}, err
+		return applications.Application{}, time.Time{}, err
 	}
-	return current, nil
+	return current, now, nil
 }
 
 func (s *Service) transitionApplication(ctx context.Context, current applications.Application, userID string, req ApplicationStatusRequest, actionID string, now time.Time, actual *rg.ResourceCost) (ApplicationStatusResult, rg.ResourceCost, error) {

@@ -94,7 +94,6 @@ func (s *Service) ingestOne(ctx context.Context, users []matchContext, source so
 func (s *Service) applyIngestedJob(ctx context.Context, users []matchContext, source sources.Source, job jobs.Job, member sources.Membership, outcome dedup.Outcome, key string, now time.Time, item IngestResultItem) (IngestResultItem, bool, error) {
 	created := outcome.Kind == dedup.New
 	var previous *jobs.Job
-	add, remove := dedupKeys(job), []jobs.DedupKey(nil)
 	if !created {
 		old, err := s.deps.Jobs.GetJob(ctx, outcome.Of)
 		if err != nil {
@@ -105,9 +104,16 @@ func (s *Service) applyIngestedJob(ctx context.Context, users []matchContext, so
 		job.FirstObservedAt = old.FirstObservedAt
 		job.RepostOf, job.PossibleDuplicateOf = old.RepostOf, old.PossibleDuplicateOf
 		previous = &old
-		add, remove = diffKeys(dedupKeys(old), dedupKeys(job))
 	}
 	job.LastObservedAt, job.LastUpdatedAt = now, now
+	add, remove := dedupKeys(job), []jobs.DedupKey(nil)
+	if !created {
+		old, err := s.deps.Jobs.GetJob(ctx, job.JobID)
+		if err != nil {
+			return item, false, fmt.Errorf("reload job keys: %w", err)
+		}
+		add, remove = diffKeys(dedupKeys(old), dedupKeys(job))
+	}
 	member.SourceID, member.ExternalID, member.JobID = source.SourceID, job.ExternalID, job.JobID
 	member.ContentHash, member.State, member.PendingMatch = job.ContentHash, "active", true
 	delta := app.JobDelta{Member: member, Job: job, Add: add, Remove: remove}

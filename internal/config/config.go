@@ -279,58 +279,92 @@ func (c Config) maxClockAdvance() time.Duration {
 	return d
 }
 
+const envVarNamePattern = "^[A-Za-z_][A-Za-z0-9_]*$"
+
 func (c Config) Validate() error {
+	for _, check := range []func() error{
+		c.validateStorage,
+		c.validateAWS,
+		c.validateTick,
+		c.validateHTTPListen,
+		c.validateHTTP,
+		c.validateMetrics,
+		c.validateAI,
+		c.validateProviders,
+		c.validateFeeds,
+		c.validateDiscovery,
+		c.validateSourceDiscovery,
+		c.validateTelegram,
+		c.validateWebhook,
+		c.validateCandidate,
+		c.validateUsers,
+		c.validateLogLevel,
+		c.validateGovernor,
+	} {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c Config) validateStorage() error {
 	switch c.Storage.Driver {
 	case "memory":
+		return nil
 	case "sqlite":
 		if strings.TrimSpace(c.Storage.Path) == "" {
 			return errors.New("sqlite storage path required")
 		}
+		return nil
 	case "dynamodb":
-		if strings.TrimSpace(c.Storage.Table) == "" {
-			return errors.New("dynamodb table name required")
-		}
-		if strings.TrimSpace(c.Storage.Region) == "" {
-			return errors.New("dynamodb region required")
-		}
-		if c.Storage.ReadUnits <= 0 || c.Storage.WriteUnits <= 0 {
-			return errors.New("invalid provisioned capacity")
-		}
-		if c.Storage.Endpoint != "" {
-			if err := validateEndpoint(c.Storage.Endpoint); err != nil {
-				return err
-			}
-		}
+		return c.validateDynamoDB()
 	case "postgres":
-		if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", c.Storage.DSNEnv); !ok {
+		if ok, _ := regexp.MatchString(envVarNamePattern, c.Storage.DSNEnv); !ok {
 			return errors.New("invalid postgres DSN environment variable name")
 		}
 		if c.Storage.DSN == "" {
 			return errors.New("the postgres driver requires a DSN in " + c.Storage.DSNEnv)
 		}
+		return nil
 	default:
 		return errors.New("invalid storage driver")
 	}
-	if err := c.validateAWS(); err != nil {
-		return err
+}
+
+func (c Config) validateDynamoDB() error {
+	if strings.TrimSpace(c.Storage.Table) == "" {
+		return errors.New("dynamodb table name required")
 	}
+	if strings.TrimSpace(c.Storage.Region) == "" {
+		return errors.New("dynamodb region required")
+	}
+	if c.Storage.ReadUnits <= 0 || c.Storage.WriteUnits <= 0 {
+		return errors.New("invalid provisioned capacity")
+	}
+	if c.Storage.Endpoint != "" {
+		return validateEndpoint(c.Storage.Endpoint)
+	}
+	return nil
+}
+
+func (c Config) validateTick() error {
 	if c.Tick.Interval <= 0 || c.Tick.Deadline <= 0 || c.Tick.LeaseTTL < c.Tick.Deadline {
 		return errors.New("invalid tick durations")
 	}
+	return nil
+}
+
+func (c Config) validateHTTPListen() error {
 	if _, port, err := net.SplitHostPort(c.HTTP.Listen); err != nil {
 		return fmt.Errorf("http listen address: %w", err)
 	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return fmt.Errorf("http port: %w", err)
 	}
-	if err := c.validateHTTP(); err != nil {
-		return err
-	}
-	if err := c.validateMetrics(); err != nil {
-		return err
-	}
-	if err := c.validateAI(); err != nil {
-		return err
-	}
+	return nil
+}
+
+func (c Config) validateProviders() error {
 	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby} {
 		if raw == "" {
 			continue
@@ -339,19 +373,14 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
-	if err := c.validateFeeds(); err != nil {
-		return err
-	}
+	return nil
+}
+
+func (c Config) validateTelegram() error {
 	if err := validateAPIBaseURL(c.Telegram.APIBaseURL, c.Providers.AllowPrivateNetworks); err != nil {
 		return err
 	}
-	if err := c.validateDiscovery(); err != nil {
-		return err
-	}
-	if err := c.validateSourceDiscovery(); err != nil {
-		return err
-	}
-	if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", c.Telegram.TokenEnv); !ok {
+	if ok, _ := regexp.MatchString(envVarNamePattern, c.Telegram.TokenEnv); !ok {
 		return errors.New("invalid token environment variable name")
 	}
 	for _, id := range c.Telegram.AllowedUserIDs {
@@ -373,19 +402,18 @@ func (c Config) Validate() error {
 	if c.Telegram.MaxNotificationsPerUserPerDay < 0 {
 		return errors.New("invalid daily limit of notifications per user")
 	}
-	if err := c.validateWebhook(); err != nil {
-		return err
-	}
-	if err := c.validateCandidate(); err != nil {
-		return err
-	}
-	if err := c.validateUsers(); err != nil {
-		return err
-	}
+	return nil
+}
+
+func (c Config) validateLogLevel() error {
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(c.Log.Level)); err != nil {
 		return fmt.Errorf("log level: %w", err)
 	}
+	return nil
+}
+
+func (c Config) validateGovernor() error {
 	if c.Governor.MaxClockAdvance != "" {
 		if d, err := time.ParseDuration(c.Governor.MaxClockAdvance); err != nil || d < 0 {
 			return errors.New("invalid governor max clock advance")
@@ -414,7 +442,7 @@ func (c Config) validateWebhook() error {
 	if ok, _ := regexp.MatchString(`^(/[A-Za-z0-9._~-]+)+$`, hook.Path); !ok || path.Clean(hook.Path) != hook.Path {
 		return errors.New("invalid telegram webhook path")
 	}
-	if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", hook.SecretEnv); !ok {
+	if ok, _ := regexp.MatchString(envVarNamePattern, hook.SecretEnv); !ok {
 		return errors.New("invalid webhook secret environment variable name")
 	}
 	switch c.Telegram.Mode {
@@ -471,7 +499,7 @@ func (c Config) validateFeeds() error {
 }
 
 func (c Config) validateHTTP() error {
-	if ok, _ := regexp.MatchString("^[A-Za-z_][A-Za-z0-9_]*$", c.HTTP.TokenEnv); !ok {
+	if ok, _ := regexp.MatchString(envVarNamePattern, c.HTTP.TokenEnv); !ok {
 		return errors.New("invalid API token environment variable name")
 	}
 	if c.HTTP.MaxBodyBytes <= 0 || c.HTTP.MaxQueryBytes <= 0 || c.HTTP.MaxHeaderBytes <= 0 {
@@ -511,7 +539,27 @@ func (c Config) validateMetrics() error {
 }
 
 func (c Config) validateAI() error {
-	a := c.AI
+	if err := c.AI.validateBounds(); err != nil {
+		return err
+	}
+	if !c.AI.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(c.AI.Model) == "" || strings.ContainsAny(c.AI.Model, " \t\r\n") {
+		return errors.New("the AI stage requires a model name")
+	}
+	if err := validateAIBaseURL(c.AI.BaseURL, c.AI.AllowRemote); err != nil {
+		return err
+	}
+	for _, l := range c.Governor.Limits {
+		if l.Resource == "inference_operations" {
+			return nil
+		}
+	}
+	return errors.New("the AI stage requires a governor limit for inference_operations")
+}
+
+func (a AIConfig) validateBounds() error {
 	timeout, err := a.Every()
 	if err != nil {
 		return err
@@ -531,21 +579,7 @@ func (c Config) validateAI() error {
 	if math.IsNaN(a.MinConfidence) || a.MinConfidence < 0 || a.MinConfidence > 1 {
 		return errors.New("invalid ai minimum confidence")
 	}
-	if !a.Enabled {
-		return nil
-	}
-	if strings.TrimSpace(a.Model) == "" || strings.ContainsAny(a.Model, " \t\r\n") {
-		return errors.New("the AI stage requires a model name")
-	}
-	if err := validateAIBaseURL(a.BaseURL, a.AllowRemote); err != nil {
-		return err
-	}
-	for _, l := range c.Governor.Limits {
-		if l.Resource == "inference_operations" {
-			return nil
-		}
-	}
-	return errors.New("the AI stage requires a governor limit for inference_operations")
+	return nil
 }
 
 func validateAIBaseURL(raw string, allowRemote bool) error {
@@ -597,6 +631,10 @@ func (c Config) validateAWS() error {
 	if c.AWS.FreeTier.MaxPages <= 0 || c.AWS.FreeTier.PageSize <= 0 || c.AWS.FreeTier.PageSize > 1000 {
 		return errors.New("invalid free tier paging")
 	}
+	return c.validateFreeTierMappings()
+}
+
+func (c Config) validateFreeTierMappings() error {
 	limits := make(map[string]Limit, len(c.Governor.Limits))
 	for _, l := range c.Governor.Limits {
 		limits[l.Resource] = l
@@ -636,6 +674,10 @@ func (c Config) validateDiscovery() error {
 			return errors.New("invalid discovery user ID")
 		}
 	}
+	return c.validateSeeds()
+}
+
+func (c Config) validateSeeds() error {
 	registered := make(map[string]bool, len(c.Providers.Feeds))
 	for token := range c.Providers.Feeds {
 		registered[strings.ToLower(token)] = true
@@ -747,6 +789,12 @@ func overrideKey(key string) bool {
 	return true
 }
 
+type rawTickStrings struct {
+	Interval string `json:"interval"`
+	Deadline string `json:"deadline"`
+	LeaseTTL string `json:"lease_ttl"`
+}
+
 func Parse(ctx context.Context, data []byte) (Config, error) {
 	if err := ctx.Err(); err != nil {
 		return Config{}, err
@@ -754,42 +802,16 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 	c := Default()
 	raw := &struct {
 		*Config
-		Tick struct {
-			Interval string `json:"interval"`
-			Deadline string `json:"deadline"`
-			LeaseTTL string `json:"lease_ttl"`
-		} `json:"tick"`
+		Tick rawTickStrings `json:"tick"`
 	}{Config: &c}
-	raw.Tick.Interval, raw.Tick.Deadline, raw.Tick.LeaseTTL = c.Tick.Interval.String(), c.Tick.Deadline.String(), c.Tick.LeaseTTL.String()
-	overrides := make(map[string]string)
-	if len(data) > 0 {
-		var fields map[string]json.RawMessage
-		if err := decode(data, &fields); err != nil {
-			return Config{}, fmt.Errorf("config: %w", err)
-		}
-		if fields == nil {
-			return Config{}, errors.New("expected configuration object")
-		}
-		flat := len(fields) > 0
-		for key := range fields {
-			flat = flat && overrideKey(key)
-		}
-		if flat {
-			for key, value := range fields {
-				var text string
-				if err := json.Unmarshal(value, &text); err != nil {
-					return Config{}, fmt.Errorf("config %s: %w", key, err)
-				}
-				overrides[key] = text
-			}
-		} else {
-			if err := decode(data, &raw); err != nil {
-				return Config{}, fmt.Errorf("config: %w", err)
-			}
-			if raw == nil {
-				return Config{}, errors.New("expected configuration object")
-			}
-		}
+	raw.Tick = rawTickStrings{
+		Interval: c.Tick.Interval.String(),
+		Deadline: c.Tick.Deadline.String(),
+		LeaseTTL: c.Tick.LeaseTTL.String(),
+	}
+	overrides, err := parseConfigPayload(data, raw)
+	if err != nil {
+		return Config{}, err
 	}
 	lookup := func(key string) (string, bool) {
 		if alias := contractName(key); alias != "" {
@@ -802,6 +824,65 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		}
 		return os.LookupEnv("JOBRADAR_" + key)
 	}
+	applyStringOverrides(&c, &raw.Tick, lookup)
+	if err := applyTypedOverrides(&c, lookup); err != nil {
+		return Config{}, err
+	}
+	if err := applyTickDurations(&c, raw.Tick); err != nil {
+		return Config{}, err
+	}
+	c.Telegram.Token = os.Getenv(c.Telegram.TokenEnv)
+	c.Telegram.Webhook.Secret = os.Getenv(c.Telegram.Webhook.SecretEnv)
+	c.HTTP.Token = os.Getenv(c.HTTP.TokenEnv)
+	c.Storage.DSN = os.Getenv(c.Storage.DSNEnv)
+	c.Derive()
+	if err := c.Validate(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
+func parseConfigPayload(data []byte, raw any) (map[string]string, error) {
+	overrides := make(map[string]string)
+	if len(data) == 0 {
+		return overrides, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := decode(data, &fields); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	if fields == nil {
+		return nil, errors.New("expected configuration object")
+	}
+	if isFlatOverrides(fields) {
+		for key, value := range fields {
+			var text string
+			if err := json.Unmarshal(value, &text); err != nil {
+				return nil, fmt.Errorf("config %s: %w", key, err)
+			}
+			overrides[key] = text
+		}
+		return overrides, nil
+	}
+	if err := decode(data, raw); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	return overrides, nil
+}
+
+func isFlatOverrides(fields map[string]json.RawMessage) bool {
+	if len(fields) == 0 {
+		return false
+	}
+	for key := range fields {
+		if !overrideKey(key) {
+			return false
+		}
+	}
+	return true
+}
+
+func applyStringOverrides(c *Config, tick *rawTickStrings, lookup func(string) (string, bool)) {
 	for key, dest := range map[string]*string{
 		"STORAGE_DRIVER": &c.Storage.Driver, "STORAGE_PATH": &c.Storage.Path, "HTTP_LISTEN": &c.HTTP.Listen,
 		"STORAGE_TABLE": &c.Storage.Table, "STORAGE_ENDPOINT": &c.Storage.Endpoint, "STORAGE_REGION": &c.Storage.Region,
@@ -814,12 +895,15 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 		"TELEGRAM_MODE":  &c.Telegram.Mode, "TELEGRAM_WEBHOOK_LISTEN": &c.Telegram.Webhook.Listen,
 		"TELEGRAM_WEBHOOK_PATH": &c.Telegram.Webhook.Path, "TELEGRAM_WEBHOOK_SECRET_ENV": &c.Telegram.Webhook.SecretEnv,
 		"METRICS_LISTEN": &c.Metrics.Listen, "AI_BASE_URL": &c.AI.BaseURL, "AI_MODEL": &c.AI.Model, "AI_TIMEOUT": &c.AI.Timeout,
-		"TICK_INTERVAL": &raw.Tick.Interval, "TICK_DEADLINE": &raw.Tick.Deadline, "TICK_LEASE_TTL": &raw.Tick.LeaseTTL,
+		"TICK_INTERVAL": &tick.Interval, "TICK_DEADLINE": &tick.Deadline, "TICK_LEASE_TTL": &tick.LeaseTTL,
 	} {
 		if v, ok := lookup(key); ok {
 			*dest = v
 		}
 	}
+}
+
+func applyTypedOverrides(c *Config, lookup func(string) (string, bool)) error {
 	for key, dest := range map[string]any{
 		"GOVERNOR_LIMITS":                  &c.Governor.Limits,
 		"GOVERNOR_REQUIRE_SNAPSHOT":        &c.Governor.RequireSnapshot,
@@ -855,24 +939,24 @@ func Parse(ctx context.Context, data []byte) (Config, error) {
 	} {
 		if v, ok := lookup(key); ok {
 			if err := decode([]byte(v), dest); err != nil {
-				return Config{}, fmt.Errorf("%s: %w", key, err)
+				return fmt.Errorf("%s: %w", key, err)
 			}
 		}
 	}
-	for dest, v := range map[*time.Duration]string{&c.Tick.Interval: raw.Tick.Interval, &c.Tick.Deadline: raw.Tick.Deadline, &c.Tick.LeaseTTL: raw.Tick.LeaseTTL} {
+	return nil
+}
+
+func applyTickDurations(c *Config, tick rawTickStrings) error {
+	for dest, v := range map[*time.Duration]string{
+		&c.Tick.Interval: tick.Interval,
+		&c.Tick.Deadline: tick.Deadline,
+		&c.Tick.LeaseTTL: tick.LeaseTTL,
+	} {
 		d, err := time.ParseDuration(v)
 		if err != nil {
-			return Config{}, fmt.Errorf("tick duration: %w", err)
+			return fmt.Errorf("tick duration: %w", err)
 		}
 		*dest = d
 	}
-	c.Telegram.Token = os.Getenv(c.Telegram.TokenEnv)
-	c.Telegram.Webhook.Secret = os.Getenv(c.Telegram.Webhook.SecretEnv)
-	c.HTTP.Token = os.Getenv(c.HTTP.TokenEnv)
-	c.Storage.DSN = os.Getenv(c.Storage.DSNEnv)
-	c.Derive()
-	if err := c.Validate(); err != nil {
-		return Config{}, err
-	}
-	return c, nil
+	return nil
 }

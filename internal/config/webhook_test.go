@@ -13,12 +13,31 @@ func TestWebhookDefaults(t *testing.T) {
 	}
 }
 
+type webhookTestCase struct {
+	name, data, secret string
+	ok, secretError    bool
+}
+
+func assertWebhookCase(t *testing.T, tc webhookTestCase) {
+	t.Helper()
+	t.Setenv("JOBRADAR_TELEGRAM_WEBHOOK_SECRET", tc.secret)
+	c, err := Parse(t.Context(), []byte(tc.data))
+	if (err == nil) != tc.ok || errors.Is(err, ErrWebhookSecret) != tc.secretError {
+		t.Fatalf("err = %v", err)
+	}
+	if tc.ok && c.Telegram.Webhook.Secret != tc.secret {
+		t.Error("secret not read from the environment")
+	}
+	if tc.secretError {
+		if !strings.Contains(err.Error(), "JOBRADAR_TELEGRAM_WEBHOOK_SECRET") || tc.secret != "" && strings.Contains(err.Error(), tc.secret) {
+			t.Errorf("message must name the variable and hide the value: %v", err)
+		}
+	}
+}
+
 func TestWebhookMode(t *testing.T) {
 	t.Setenv("JOBRADAR_CONFIG", "")
-	for _, tc := range []struct {
-		name, data, secret string
-		ok, secretError    bool
-	}{
+	for _, tc := range []webhookTestCase{
 		{"polling needs no secret", `{}`, "", true, false},
 		{"polling ignores a malformed secret", `{}`, "not valid!", true, false},
 		{"webhook", `{"telegram":{"mode":"webhook"}}`, "aZ09_-", true, false},
@@ -38,19 +57,7 @@ func TestWebhookMode(t *testing.T) {
 		{"secret in the file", `{"telegram":{"webhook":{"secret":"x"}}}`, "good", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("JOBRADAR_TELEGRAM_WEBHOOK_SECRET", tc.secret)
-			c, err := Parse(t.Context(), []byte(tc.data))
-			if (err == nil) != tc.ok || errors.Is(err, ErrWebhookSecret) != tc.secretError {
-				t.Fatalf("err = %v", err)
-			}
-			if tc.ok && c.Telegram.Webhook.Secret != tc.secret {
-				t.Error("secret not read from the environment")
-			}
-			if tc.secretError {
-				if !strings.Contains(err.Error(), "JOBRADAR_TELEGRAM_WEBHOOK_SECRET") || tc.secret != "" && strings.Contains(err.Error(), tc.secret) {
-					t.Errorf("message must name the variable and hide the value: %v", err)
-				}
-			}
+			assertWebhookCase(t, tc)
 		})
 	}
 }

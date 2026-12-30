@@ -24,16 +24,18 @@ func (f *fakeAPI) GetParameter(_ context.Context, in *sdk.GetParameterInput, _ .
 	return f.out, f.err
 }
 
+type tokenTestCase struct {
+	name    string
+	param   string
+	out     *sdk.GetParameterOutput
+	err     error
+	want    string
+	wantErr bool
+}
+
 func TestToken(t *testing.T) {
 	failure := errors.New("access denied")
-	for _, tc := range []struct {
-		name    string
-		param   string
-		out     *sdk.GetParameterOutput
-		err     error
-		want    string
-		wantErr bool
-	}{
+	for _, tc := range []tokenTestCase{
 		{
 			name:  "decrypted value",
 			param: "jobradar/telegram-token",
@@ -71,26 +73,31 @@ func TestToken(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			api := &fakeAPI{out: tc.out, err: tc.err}
-			got, err := Token(t.Context(), api, tc.param)
-			if (err != nil) != tc.wantErr || got != tc.want {
-				t.Fatalf("token = %q, err = %v", got, err)
-			}
-			if tc.wantErr && strings.Contains(err.Error(), "123456:token") {
-				t.Fatalf("error carries the secret: %v", err)
-			}
-			if tc.err != nil && !errors.Is(err, tc.err) {
-				t.Fatalf("error not wrapped: %v", err)
-			}
-			if strings.TrimSpace(tc.param) == "" {
-				if api.calls != 0 {
-					t.Fatal("called the API without a name")
-				}
-				return
-			}
-			if api.calls != 1 || api.in.Name == nil || *api.in.Name != tc.param || api.in.WithDecryption == nil || !*api.in.WithDecryption {
-				t.Fatalf("input = %+v", api.in)
-			}
+			runTokenCase(t, tc)
 		})
+	}
+}
+
+func runTokenCase(t *testing.T, tc tokenTestCase) {
+	t.Helper()
+	api := &fakeAPI{out: tc.out, err: tc.err}
+	got, err := Token(t.Context(), api, tc.param)
+	if (err != nil) != tc.wantErr || got != tc.want {
+		t.Fatalf("token = %q, err = %v", got, err)
+	}
+	if tc.wantErr && strings.Contains(err.Error(), "123456:token") {
+		t.Fatalf("error carries the secret: %v", err)
+	}
+	if tc.err != nil && !errors.Is(err, tc.err) {
+		t.Fatalf("error not wrapped: %v", err)
+	}
+	if strings.TrimSpace(tc.param) == "" {
+		if api.calls != 0 {
+			t.Fatal("called the API without a name")
+		}
+		return
+	}
+	if api.calls != 1 || api.in.Name == nil || *api.in.Name != tc.param || api.in.WithDecryption == nil || !*api.in.WithDecryption {
+		t.Fatalf("input = %+v", api.in)
 	}
 }

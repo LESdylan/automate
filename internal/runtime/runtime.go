@@ -796,6 +796,9 @@ func (r *Runtime) Run(ctx context.Context) (tick.Report, error) {
 func (r *Runtime) RunMeasured(ctx context.Context, started time.Time) (tick.Report, rg.ResourceCost, error) {
 	r.started.Store(&started)
 	r.measured.Store(nil)
+	if r.meter != nil {
+		r.meter.Reset()
+	}
 	if r.ai != nil {
 		r.ai.dispatched.Store(0)
 	}

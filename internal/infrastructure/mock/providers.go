@@ -84,7 +84,6 @@ func fixture(provider, board, id, title string) object {
 
 func (s *server) change(w http.ResponseWriter, r *http.Request) {
 	provider, board, id := r.PathValue("provider"), r.PathValue("board"), r.PathValue("id")
-	key := provider + "/" + board
 	job := fixture(provider, board, id, "Junior Engineer")
 	if job == nil || provider == "greenhouse" && job["id"] == int64(0) {
 		w.WriteHeader(400)
@@ -95,30 +94,37 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
+	if status := s.applyChange(r.Method, provider, provider+"/"+board, id, job, patch); status != http.StatusOK {
+		w.WriteHeader(status)
+		return
+	}
+	reply(r.Context(), w, true)
+}
+
+func (s *server) applyChange(method, provider, key, id string, job, patch object) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	jobs := s.boards[key]
-	if r.Method == "DELETE" {
+	if method == "DELETE" {
 		if jobs[id] == nil {
-			w.WriteHeader(404)
-			return
+			return http.StatusNotFound
 		}
 		delete(jobs, id)
-	} else {
-		if jobs == nil {
-			jobs = make(map[string]object)
-			s.boards[key] = jobs
-		}
-		if jobs[id] != nil {
-			job = maps.Clone(jobs[id])
-		}
-		if provider != "ashby" {
-			delete(patch, "id")
-		}
-		maps.Copy(job, patch)
-		jobs[id] = job
+		return http.StatusOK
 	}
-	reply(r.Context(), w, true)
+	if jobs == nil {
+		jobs = make(map[string]object)
+		s.boards[key] = jobs
+	}
+	if jobs[id] != nil {
+		job = maps.Clone(jobs[id])
+	}
+	if provider != "ashby" {
+		delete(patch, "id")
+	}
+	maps.Copy(job, patch)
+	jobs[id] = job
+	return http.StatusOK
 }
 
 func (s *server) provider(w http.ResponseWriter, r *http.Request, name string) {
@@ -129,45 +135,10 @@ func (s *server) provider(w http.ResponseWriter, r *http.Request, name string) {
 		w.WriteHeader(404)
 		return
 	}
-	q := r.URL.Query()
-	var result any
-	if id := r.PathValue("id"); id != "" {
-		if jobs[id] == nil {
-			w.WriteHeader(404)
-			return
-		}
-		result = jobs[id]
-	} else {
-		list := make([]object, 0, len(jobs))
-		for _, id := range slices.Sorted(maps.Keys(jobs)) {
-			job := maps.Clone(jobs[id])
-			if name == "greenhouse" {
-				if q.Get("content") != "true" {
-					delete(job, "content")
-					delete(job, "departments")
-					delete(job, "offices")
-				}
-			}
-			if name == "ashby" && q.Get("includeCompensation") != "true" {
-				delete(job, "compensation")
-			}
-			list = append(list, job)
-		}
-		switch name {
-		case "greenhouse":
-			result = object{"jobs": list, "meta": object{"total": len(list)}}
-		case "lever":
-			skip, ok := page(q, "skip", 0)
-			limit, valid := page(q, "limit", len(list))
-			if !ok || !valid || q.Get("mode") != "json" {
-				w.WriteHeader(400)
-				return
-			}
-			list = list[min(skip, len(list)):]
-			result = list[:min(limit, len(list))]
-		case "ashby":
-			result = object{"jobs": list}
-		}
+	result, status := providerResult(jobs, name, r.PathValue("id"), r.URL.Query())
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+		return
 	}
 	body, err := json.Marshal(result)
 	if err != nil {
@@ -176,15 +147,64 @@ func (s *server) provider(w http.ResponseWriter, r *http.Request, name string) {
 	}
 	tag := fmt.Sprintf(`"%x"`, sha256.Sum256(body))
 	w.Header().Set("ETag", tag)
-	for value := range strings.SplitSeq(r.Header.Get("If-None-Match"), ",") {
-		v := strings.TrimSpace(value)
-		if v == "*" || strings.TrimPrefix(v, "W/") == tag {
-			w.WriteHeader(304)
-			return
-		}
+	if matchesETag(r.Header.Get("If-None-Match"), tag) {
+		w.WriteHeader(304)
+		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
+}
+
+func providerResult(jobs map[string]object, name, id string, q url.Values) (any, int) {
+	if id != "" {
+		if jobs[id] == nil {
+			return nil, http.StatusNotFound
+		}
+		return jobs[id], http.StatusOK
+	}
+	list := providerList(jobs, name, q)
+	switch name {
+	case "greenhouse":
+		return object{"jobs": list, "meta": object{"total": len(list)}}, http.StatusOK
+	case "lever":
+		skip, ok := page(q, "skip", 0)
+		limit, valid := page(q, "limit", len(list))
+		if !ok || !valid || q.Get("mode") != "json" {
+			return nil, http.StatusBadRequest
+		}
+		list = list[min(skip, len(list)):]
+		return list[:min(limit, len(list))], http.StatusOK
+	case "ashby":
+		return object{"jobs": list}, http.StatusOK
+	}
+	return nil, http.StatusOK
+}
+
+func providerList(jobs map[string]object, name string, q url.Values) []object {
+	list := make([]object, 0, len(jobs))
+	for _, id := range slices.Sorted(maps.Keys(jobs)) {
+		job := maps.Clone(jobs[id])
+		if name == "greenhouse" && q.Get("content") != "true" {
+			delete(job, "content")
+			delete(job, "departments")
+			delete(job, "offices")
+		}
+		if name == "ashby" && q.Get("includeCompensation") != "true" {
+			delete(job, "compensation")
+		}
+		list = append(list, job)
+	}
+	return list
+}
+
+func matchesETag(header, tag string) bool {
+	for value := range strings.SplitSeq(header, ",") {
+		v := strings.TrimSpace(value)
+		if v == "*" || strings.TrimPrefix(v, "W/") == tag {
+			return true
+		}
+	}
+	return false
 }
 
 func page(q url.Values, key string, fallback int) (int, bool) {

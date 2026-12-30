@@ -113,8 +113,13 @@ func (t *Tick) mode(ctx context.Context) (rg.OperatingMode, error) {
 	return mode, nil
 }
 
+func (t *Tick) validConfig() bool {
+	return t.cfg.Deadline > 0 && t.cfg.LeaseTTL >= t.cfg.Deadline && t.cfg.Measure != nil &&
+		t.deps.Reservations != nil && t.deps.State != nil && t.deps.Governor != nil
+}
+
 func (t *Tick) Execute(ctx context.Context, id string, now time.Time) (report Report, err error) {
-	if t.cfg.Deadline <= 0 || t.cfg.LeaseTTL < t.cfg.Deadline || t.cfg.Measure == nil || t.deps.Reservations == nil || t.deps.State == nil || t.deps.Governor == nil {
+	if !t.validConfig() {
 		report.Outcome = "failed"
 		return report, fmt.Errorf("tick configuration: %w", rg.ErrInvalid)
 	}
@@ -159,6 +164,11 @@ func (t *Tick) Execute(ctx context.Context, id string, now time.Time) (report Re
 		ordinary, stop = t.deps.Control.WorkContext(ordinary)
 		defer stop()
 	}
+	return t.executeOrdinary(work, ordinary, id, report)
+}
+
+func (t *Tick) executeOrdinary(work, ordinary context.Context, id string, report Report) (Report, error) {
+	var err error
 	report.Mode, err = t.mode(ordinary)
 	if err != nil {
 		return report, err
@@ -176,15 +186,9 @@ func (t *Tick) Execute(ctx context.Context, id string, now time.Time) (report Re
 	if errors.Is(stepErr, rg.ErrPaused) {
 		report.Mode = rg.Paused
 	}
-	actual := t.cfg.WorstCase
-	if !errors.Is(stepErr, context.DeadlineExceeded) && work.Err() == nil {
-		actual = t.cfg.Measure(time.Since(start), counts)
-	}
-	if cause := context.Cause(work); cause != nil {
-		actual = t.cfg.WorstCase
-		if !errors.Is(stepErr, cause) {
-			stepErr = errors.Join(stepErr, cause)
-		}
+	actual := t.actualCost(work, start, counts, stepErr)
+	if cause := context.Cause(work); cause != nil && !errors.Is(stepErr, cause) {
+		stepErr = errors.Join(stepErr, cause)
 	}
 	commitErr := t.commit(work, id, actual)
 	if stepErr != nil || commitErr != nil {
@@ -192,6 +196,13 @@ func (t *Tick) Execute(ctx context.Context, id string, now time.Time) (report Re
 	}
 	report.Outcome = "completed"
 	return report, nil
+}
+
+func (t *Tick) actualCost(work context.Context, start time.Time, counts Counters, stepErr error) rg.ResourceCost {
+	if !errors.Is(stepErr, context.DeadlineExceeded) && work.Err() == nil && context.Cause(work) == nil {
+		return t.cfg.Measure(time.Since(start), counts)
+	}
+	return t.cfg.WorstCase
 }
 
 func (r *Report) refusal(err error) error {
@@ -270,24 +281,11 @@ func (t *Tick) run(ctx context.Context, control bool, report *Report) (Counters,
 			return run.Counters.Snapshot(), errors.Join(failures, err)
 		}
 		if !control {
-			mode, err := t.mode(ctx)
-			if err != nil {
+			if err := t.refreshMode(ctx, run, report); err != nil {
 				return run.Counters.Snapshot(), err
 			}
-			run.Mode, report.Mode = mode, mode
-			if mode == rg.Paused {
-				return run.Counters.Snapshot(), rg.ErrPaused
-			}
 		}
-		start := time.Now()
-		err := step.Run(ctx, run)
-		duration := time.Since(start)
-		if cause := context.Cause(ctx); cause != nil {
-			err = errors.Join(err, cause)
-		} else if run.Remaining() == 0 {
-			err = errors.Join(err, context.DeadlineExceeded)
-		}
-		report.Steps = append(report.Steps, StepReport{Name: step.Name(), Duration: duration, Error: err})
+		err := t.runStep(ctx, step, run, report)
 		if err != nil {
 			failures = errors.Join(failures, fmt.Errorf("step %s: %w", step.Name(), err))
 			if !control {
@@ -296,4 +294,29 @@ func (t *Tick) run(ctx context.Context, control bool, report *Report) (Counters,
 		}
 	}
 	return run.Counters.Snapshot(), failures
+}
+
+func (t *Tick) refreshMode(ctx context.Context, run *Run, report *Report) error {
+	mode, err := t.mode(ctx)
+	if err != nil {
+		return err
+	}
+	run.Mode, report.Mode = mode, mode
+	if mode == rg.Paused {
+		return rg.ErrPaused
+	}
+	return nil
+}
+
+func (t *Tick) runStep(ctx context.Context, step Step, run *Run, report *Report) error {
+	start := time.Now()
+	err := step.Run(ctx, run)
+	duration := time.Since(start)
+	if cause := context.Cause(ctx); cause != nil {
+		err = errors.Join(err, cause)
+	} else if run.Remaining() == 0 {
+		err = errors.Join(err, context.DeadlineExceeded)
+	}
+	report.Steps = append(report.Steps, StepReport{Name: step.Name(), Duration: duration, Error: err})
+	return err
 }

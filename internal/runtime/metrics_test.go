@@ -99,14 +99,14 @@ func TestMetricsScrapeAfterTwoTicks(t *testing.T) {
 
 func TestMetricsDisabled(t *testing.T) {
 	r := newWiredRuntime(t, config.Default())
-	if h := r.MetricsHandler(); h != nil {
+	if r.MetricsHandler() != nil {
 		t.Fatal("a disabled registry must not expose a handler")
 	}
 	if report, err := r.Run(t.Context()); err != nil || report.Outcome != "completed" {
 		t.Fatal(report, err)
 	}
 	serveTicks(t, r, 1)
-	if h := r.MetricsHandler(); h != nil {
+	if r.MetricsHandler() != nil {
 		t.Fatal("serve must not enable a disabled registry")
 	}
 }

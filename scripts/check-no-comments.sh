@@ -7,7 +7,7 @@ checked='\.(sh|bash|ya?ml|sql|tf|tfvars|hcl|toml|mk|tpl|conf)$|(^|/)(Makefile|Do
 
 found=0
 while IFS= read -r file; do
-  [ -f "$file" ] || continue
+  [[ -f "$file" ]] || continue
   awk '
     FNR == 1 && /^#!/ { next }
     /^# syntax=/ { next }
@@ -18,7 +18,7 @@ while IFS= read -r file; do
   ' "$file" || found=1
 done < <(git ls-files -co --exclude-standard | grep -E "$checked" | grep -v "^\.agents/skills/" || true)
 
-if [ "$found" -ne 0 ]; then
+if [[ "$found" -ne 0 ]]; then
   echo "comments are not allowed in source files" >&2
 fi
 exit "$found"

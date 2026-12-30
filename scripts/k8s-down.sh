@@ -6,9 +6,9 @@ cd "$root"
 
 cluster="jobradar42"
 
-if [ -n "${TOOLS:-}" ] && [ -x "$TOOLS/bin/kind" ]; then
+if [[ -n "${TOOLS:-}" ]] && [[ -x "$TOOLS/bin/kind" ]]; then
   kind="$TOOLS/bin/kind"
-elif [ -x "$root/.tools/bin/kind" ]; then
+elif [[ -x "$root/.tools/bin/kind" ]]; then
   kind="$root/.tools/bin/kind"
 else
   kind="kind"

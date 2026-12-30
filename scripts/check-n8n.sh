@@ -8,11 +8,11 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || fail "jq is required"
 
 dir="automation/n8n/workflows"
-[ -d "$dir" ] || fail "$dir is missing"
+[[ -d "$dir" ]] || fail "$dir is missing"
 
 expected=(01-job-digest 02-email-job-ingestion 03-application-tracker 04-source-discovery 05-budget-alert 06-optional-ai-enrichment 07-follow-up-reminders)
 n="$(find "$dir" -maxdepth 1 -type f -name '*.json' | grep -c .)"
-[ "$n" -eq 7 ] || fail "expected 7 workflow files, found $n"
+[[ "$n" -eq 7 ]] || fail "expected 7 workflow files, found $n"
 
 secret='(xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer [A-Za-z0-9._~+/-]{20,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,})'
 
@@ -43,10 +43,10 @@ JQEOF
 
 for name in "${expected[@]}"; do
   f="$dir/$name.json"
-  [ -f "$f" ] || fail "missing workflow $f"
+  [[ -f "$f" ]] || fail "missing workflow $f"
   jq empty "$f" || fail "invalid JSON: $f"
   v="$(jq -r --arg secret "$secret" "$checks"' | .[]' "$f")"
-  [ -z "$v" ] || fail "$f:
+  [[ -z "$v" ]] || fail "$f:
 $v"
 done
 

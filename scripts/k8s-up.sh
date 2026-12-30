@@ -36,7 +36,7 @@ if kubectl -n kube-system get daemonset kindnet >/dev/null 2>&1; then
   fail "cluster $cluster runs kindnetd, which does not enforce NetworkPolicy; run scripts/k8s-down.sh then scripts/k8s-up.sh"
 fi
 manifest="$(mktemp)"
-curl -fsSL --retry 3 --max-time 120 -o "$manifest" "$calico_manifest" || fail "downloading the Calico manifest failed"
+curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 120 -o "$manifest" "$calico_manifest" || fail "downloading the Calico manifest failed"
 printf '%s  %s\n' "$calico_sha256" "$manifest" | sha256sum -c - >/dev/null || fail "the Calico manifest does not match its pinned checksum"
 kubectl apply -f "$manifest" || fail "applying the Calico manifest failed"
 rm -f "$manifest"

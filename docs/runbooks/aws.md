@@ -417,9 +417,17 @@ unknown until read from the account (Unverified assumption U). Fill the table fr
 
 A read on 2026-12-30 from an account on the credit-based Free plan, with no usage that month,
 returned zero rows. Whether the API reports usage for an account on that plan is not yet known. With
-`governor.require_snapshot` set and no stored snapshot for the current month, every governor read
-fails with `missing or misdated snapshot`. The function invoked that way on 2026-12-30 ended with
-that error before it polled Telegram, and before the step that would fetch a snapshot.
+`governor.require_snapshot` set and no stored snapshot for the current month, the governor is
+paused with the reason `no usage snapshot for this month`: ordinary work is refused, and the control
+step still runs from the emergency allocation, so Telegram is answered and the usage step keeps
+asking for a snapshot, once per tick until one is accepted. Recovery after the first accepted snapshot
+takes one level per 30 minutes.
+
+The same holds at each month change, until `GetFreeTierUsage` reports rows for the new month. How long
+that takes is part of Unverified assumption U.
+
+Before the fix recorded in ADR 0013, a missing snapshot was an error: the function invoked that way
+on 2026-12-30 ended with `missing or misdated snapshot` before it polled Telegram.
 
 ### Free plan accounts
 

@@ -545,6 +545,20 @@ func assertNoToken(t *testing.T, err error) {
 	}
 }
 
+func TestResponseBodyArrivingAfterHeadersIsRead(t *testing.T) {
+	c, _ := serverClient(t, Config{}, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		time.Sleep(20 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	})
+	if err := c.Acknowledge(t.Context(), "callback", "done"); err != nil {
+		t.Fatalf("late body: %v", err)
+	}
+}
+
 func TestSendValidation(t *testing.T) {
 	one := func(b app.Button) [][]app.Button { return [][]app.Button{{b}} }
 	long := strings.Repeat("a", 4096)

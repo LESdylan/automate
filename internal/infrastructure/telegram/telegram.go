@@ -161,7 +161,13 @@ func (c *Client) endpoint(method string) string {
 }
 
 func (c *Client) call(ctx context.Context, method string, body any) (json.RawMessage, error) {
-	resp, err := c.doRequest(ctx, method, body)
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, &Error{Method: method, Description: "encode request", Err: err, invalid: true}
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
+	defer cancel()
+	resp, err := c.doRequest(ctx, method, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -169,13 +175,7 @@ func (c *Client) call(ctx context.Context, method string, body any) (json.RawMes
 	return c.readResponse(method, resp)
 }
 
-func (c *Client) doRequest(ctx context.Context, method string, body any) (*http.Response, error) {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return nil, &Error{Method: method, Description: "encode request", Err: err, invalid: true}
-	}
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
-	defer cancel()
+func (c *Client) doRequest(ctx context.Context, method string, payload []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(method), bytes.NewReader(payload))
 	if err != nil {
 		return nil, &Error{Method: method, Err: c.safeCause(err), invalid: true}

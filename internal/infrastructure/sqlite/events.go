@@ -76,6 +76,47 @@ func (s store) reconcileEvents(ctx context.Context, tx *sql.Tx, row stateRow) (s
 	return row, nil
 }
 
+func insertAndTrimEvent(ctx context.Context, tx *sql.Tx, e events.Envelope, count int64) (int64, string, error) {
+	if _, err := exec(ctx, tx, insertEventSQL, e.ID, string(e.Type), e.SchemaVersion, milliseconds(e.OccurredAt),
+		e.CorrelationID, optionalText(e.UserID), e.IdempotencyKey, []byte(e.Payload), millisecondsPtr(e.ExpiresAt)); err != nil {
+		return 0, "", err
+	}
+	count++
+	if count <= 10000 {
+		return count, "", nil
+	}
+	var oldest string
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM integration_events WHERE id > '' ORDER BY id LIMIT 1").Scan(&oldest); err != nil {
+		return 0, "", fmt.Errorf("read oldest event: %w", err)
+	}
+	if err := written(exec(ctx, tx, "DELETE FROM integration_events WHERE id = ?", oldest)); err != nil {
+		return 0, "", err
+	}
+	return count - 1, oldest, nil
+}
+
+func checkEventUnique(ctx context.Context, tx *sql.Tx, e events.Envelope, transition bool) (bool, error) {
+	old, found, err := eventRow(ctx, tx, e.ID)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		if !transition && reflect.DeepEqual(old, e) {
+			return true, nil
+		}
+		return false, app.ErrConflict
+	}
+	var key string
+	err = tx.QueryRowContext(ctx, "SELECT id FROM integration_events WHERE idempotency_key = ?", e.IdempotencyKey).Scan(&key)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("read idempotency key: %w", err)
+	}
+	if err == nil {
+		return false, app.ErrConflict
+	}
+	return false, nil
+}
+
 func (s store) appendEvent(ctx context.Context, tx *sql.Tx, row stateRow, e events.Envelope, transition bool) error {
 	if err := e.Validate(); err != nil {
 		return fmt.Errorf("event: %w", err)
@@ -85,23 +126,8 @@ func (s store) appendEvent(ctx context.Context, tx *sql.Tx, row stateRow, e even
 	if e.ExpiresAt == nil || e.ExpiresAt.After(expiry) {
 		e.ExpiresAt = &expiry
 	}
-	old, found, err := eventRow(ctx, tx, e.ID)
-	if err != nil {
+	if replay, err := checkEventUnique(ctx, tx, e, transition); err != nil || replay {
 		return err
-	}
-	if found {
-		if !transition && reflect.DeepEqual(old, e) {
-			return nil
-		}
-		return app.ErrConflict
-	}
-	var key string
-	err = tx.QueryRowContext(ctx, "SELECT id FROM integration_events WHERE idempotency_key = ?", e.IdempotencyKey).Scan(&key)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("read idempotency key: %w", err)
-	}
-	if err == nil {
-		return app.ErrConflict
 	}
 	now := s.db.now()
 	deleted, lost, err := pruneEvents(ctx, tx, now.UnixMilli(), math.MaxInt64)
@@ -111,21 +137,12 @@ func (s store) appendEvent(ctx context.Context, tx *sql.Tx, row stateRow, e even
 	row.lostThrough = max(row.lostThrough, lost)
 	count := row.state.EventCount - deleted
 	if now.Before(*e.ExpiresAt) {
-		if _, err := exec(ctx, tx, insertEventSQL, e.ID, string(e.Type), e.SchemaVersion, milliseconds(e.OccurredAt),
-			e.CorrelationID, optionalText(e.UserID), e.IdempotencyKey, []byte(e.Payload), millisecondsPtr(e.ExpiresAt)); err != nil {
+		nextCount, trimmed, err := insertAndTrimEvent(ctx, tx, e, count)
+		if err != nil {
 			return err
 		}
-		count++
-		if count > 10000 {
-			var oldest string
-			if err := tx.QueryRowContext(ctx, "SELECT id FROM integration_events WHERE id > '' ORDER BY id LIMIT 1").Scan(&oldest); err != nil {
-				return fmt.Errorf("read oldest event: %w", err)
-			}
-			if err := written(exec(ctx, tx, "DELETE FROM integration_events WHERE id = ?", oldest)); err != nil {
-				return err
-			}
-			row.lostThrough, count = max(row.lostThrough, oldest), count-1
-		}
+		count = nextCount
+		row.lostThrough = max(row.lostThrough, trimmed)
 	} else {
 		row.lostThrough = max(row.lostThrough, e.ID)
 	}

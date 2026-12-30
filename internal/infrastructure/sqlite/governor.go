@@ -24,7 +24,7 @@ func governorState(ctx context.Context, s session) (rg.State, error) {
 	var v rg.State
 	var margin, changed, sampled sql.NullInt64
 	var actual, forecast, limits, opened, last, latest, recovery sql.NullString
-	err := s.QueryRowContext(ctx, "SELECT "+governorColumns+" FROM governor_state WHERE state_key = 'GOVERNOR'").
+	err := s.QueryRowContext(ctx, sqlSelect+governorColumns+" FROM governor_state WHERE state_key = 'GOVERNOR'").
 		Scan(&v.Mode, &v.Reason, &margin, &v.Pause.Paused, &v.Pause.Manual, &v.Pause.Reason, &v.Pause.Actor,
 			&changed, &v.Snapshot.Period, &sampled, &actual, &forecast, &limits, &opened, &last, &latest, &recovery, &v.Version)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -161,6 +161,30 @@ type ledgerEntry struct {
 	buckets rg.HourlyUsage
 }
 
+func decodeLedgerBuckets(buckets sql.NullString, stamps map[string]rg.ResourceCost, day time.Time, totals rg.ResourceCost) (rg.HourlyUsage, error) {
+	if buckets.Valid {
+		usage := rg.HourlyUsage{}
+		for key, cost := range stamps {
+			at, err := strconv.ParseInt(key, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("decode ledger bucket: %w", err)
+			}
+			if err := usage.Record(time.UnixMilli(at), cost); err != nil {
+				return nil, fmt.Errorf("%w: %w", rg.ErrUnreliable, err)
+			}
+		}
+		return usage, nil
+	}
+	if len(totals) > 0 {
+		usage := rg.HourlyUsage{}
+		if err := usage.Record(day.Add(24*time.Hour-time.Nanosecond), totals); err != nil {
+			return nil, fmt.Errorf("%w: compacted day: %w", rg.ErrUnreliable, err)
+		}
+		return usage, nil
+	}
+	return nil, nil
+}
+
 func ledgerRow(ctx context.Context, s session, day time.Time) (ledgerEntry, error) {
 	var entry ledgerEntry
 	var totals, buckets sql.NullString
@@ -179,26 +203,12 @@ func ledgerRow(ctx context.Context, s session, day time.Time) (ledgerEntry, erro
 	if d.err != nil {
 		return ledgerEntry{}, d.err
 	}
-	if buckets.Valid {
-		entry.buckets = rg.HourlyUsage{}
-		for key, cost := range stamps {
-			at, err := strconv.ParseInt(key, 10, 64)
-			if err != nil {
-				return ledgerEntry{}, fmt.Errorf("decode ledger bucket: %w", err)
-			}
-			if err := entry.buckets.Record(time.UnixMilli(at), cost); err != nil {
-				return ledgerEntry{}, fmt.Errorf("%w: %w", rg.ErrUnreliable, err)
-			}
-		}
-	}
 	if entry.totals == nil {
 		entry.totals = rg.ResourceCost{}
 	}
-	if !buckets.Valid && len(entry.totals) > 0 {
-		entry.buckets = rg.HourlyUsage{}
-		if err := entry.buckets.Record(day.Add(24*time.Hour-time.Nanosecond), entry.totals); err != nil {
-			return ledgerEntry{}, fmt.Errorf("%w: compacted day: %w", rg.ErrUnreliable, err)
-		}
+	entry.buckets, err = decodeLedgerBuckets(buckets, stamps, day, entry.totals)
+	if err != nil {
+		return ledgerEntry{}, err
 	}
 	return entry, nil
 }
@@ -278,7 +288,7 @@ func scanReservation(row scanner) (rg.Reservation, error) {
 }
 
 func reservationRow(ctx context.Context, s session, id string) (rg.Reservation, bool, error) {
-	r, err := scanReservation(s.QueryRowContext(ctx, "SELECT "+reservationColumns+" FROM resource_reservations WHERE reservation_id = ?", id))
+	r, err := scanReservation(s.QueryRowContext(ctx, sqlSelect+reservationColumns+" FROM resource_reservations WHERE reservation_id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return rg.Reservation{}, false, nil
 	}
@@ -326,154 +336,194 @@ func (s store) Get(ctx context.Context, id string) (rg.Reservation, error) {
 	return r, nil
 }
 
+func validNewReservation(r rg.Reservation, claims []rg.Claim) bool {
+	return r.ID != "" && r.State == rg.Open && !r.StartBlocked && r.StartedAt == nil && r.SettledAt == nil && len(r.Actual) == 0 &&
+		len(r.Reserved) > 0 && !r.ValidUntil.IsZero() && len(claims) == len(r.Periods) && len(claims) > 0
+}
+
+func claimCreatePeriod(ctx context.Context, tx *sql.Tx, r rg.Reservation, claim rg.Claim, current rg.State) (rg.Counters, error) {
+	c, err := countersRow(ctx, tx, claim.Period)
+	if err != nil {
+		return rg.Counters{}, err
+	}
+	if err := current.CheckCounter(claim.Period, c); err != nil {
+		return rg.Counters{}, err
+	}
+	if c.Version != claim.Version {
+		return rg.Counters{}, rg.ErrConflict
+	}
+	if c.Version == math.MaxInt64 {
+		return rg.Counters{}, rg.ErrInvalid
+	}
+	for name, maximum := range claim.MaxClaimed {
+		if c.Claimed[name] > maximum {
+			return rg.Counters{}, &rg.QuotaError{Resource: name}
+		}
+	}
+	next := rg.ResourceCost{}
+	maps.Copy(next, c.Claimed)
+	if err := increment(next, r.Reserved); err != nil {
+		return rg.Counters{}, err
+	}
+	c.Claimed, c.Version = next, c.Version+1
+	return c, nil
+}
+
+func prepareCreateClaims(ctx context.Context, tx *sql.Tx, r rg.Reservation, claims []rg.Claim, current rg.State) (map[string]rg.Counters, error) {
+	pending := make(map[string]rg.Counters)
+	for _, claim := range claims {
+		key := claim.Period
+		if _, duplicate := pending[key]; duplicate || !slices.Contains(r.Periods, key) {
+			return nil, rg.ErrInvalid
+		}
+		c, err := claimCreatePeriod(ctx, tx, r, claim, current)
+		if err != nil {
+			return nil, err
+		}
+		pending[key] = c
+	}
+	return pending, nil
+}
+
+func createReservationTx(ctx context.Context, tx *sql.Tx, r rg.Reservation, claims []rg.Claim, state rg.State) (rg.Reservation, error) {
+	stored, found, err := reservationRow(ctx, tx, r.ID)
+	if err != nil {
+		return rg.Reservation{}, err
+	}
+	if found {
+		return stored, nil
+	}
+	current, err := governorState(ctx, tx)
+	if err != nil {
+		return rg.Reservation{}, err
+	}
+	if err := checkGovernor(current, state); err != nil {
+		return rg.Reservation{}, err
+	}
+	if !validNewReservation(r, claims) {
+		return rg.Reservation{}, rg.ErrInvalid
+	}
+	pending, err := prepareCreateClaims(ctx, tx, r, claims, current)
+	if err != nil {
+		return rg.Reservation{}, err
+	}
+	for key, c := range pending {
+		if err := saveCounters(ctx, tx, key, c); err != nil {
+			return rg.Reservation{}, err
+		}
+	}
+	if err := saveReservation(ctx, tx, r); err != nil {
+		return rg.Reservation{}, err
+	}
+	cutoff := state.PreserveAccounting(current, r.Periods...)
+	state.Version++
+	if err := saveGovernor(ctx, tx, state, cutoff); err != nil {
+		return rg.Reservation{}, err
+	}
+	return cloneReservation(r), nil
+}
+
 func (s store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim, state rg.State) (rg.Reservation, error) {
 	var out rg.Reservation
 	err := s.db.writeGovernor(ctx, func(tx *sql.Tx) error {
-		stored, found, err := reservationRow(ctx, tx, r.ID)
-		if err != nil {
-			return err
-		}
-		if found {
-			out = stored
-			return nil
-		}
-		current, err := governorState(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := checkGovernor(current, state); err != nil {
-			return err
-		}
-		if r.ID == "" || r.State != rg.Open || r.StartBlocked || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) != 0 ||
-			len(r.Reserved) == 0 || r.ValidUntil.IsZero() || len(claims) != len(r.Periods) || len(claims) == 0 {
-			return rg.ErrInvalid
-		}
-		pending := make(map[string]rg.Counters)
-		for _, claim := range claims {
-			key := claim.Period
-			if _, duplicate := pending[key]; duplicate || !slices.Contains(r.Periods, key) {
-				return rg.ErrInvalid
-			}
-			c, err := countersRow(ctx, tx, key)
-			if err != nil {
-				return err
-			}
-			if err := current.CheckCounter(key, c); err != nil {
-				return err
-			}
-			if c.Version != claim.Version {
-				return rg.ErrConflict
-			}
-			if c.Version == math.MaxInt64 {
-				return rg.ErrInvalid
-			}
-			for name, maximum := range claim.MaxClaimed {
-				if c.Claimed[name] > maximum {
-					return &rg.QuotaError{Resource: name}
-				}
-			}
-			next := rg.ResourceCost{}
-			maps.Copy(next, c.Claimed)
-			if err := increment(next, r.Reserved); err != nil {
-				return err
-			}
-			c.Claimed, c.Version = next, c.Version+1
-			pending[key] = c
-		}
-		for key, c := range pending {
-			if err := saveCounters(ctx, tx, key, c); err != nil {
-				return err
-			}
-		}
-		if err := saveReservation(ctx, tx, r); err != nil {
-			return err
-		}
-		cutoff := state.PreserveAccounting(current, r.Periods...)
-		state.Version++
-		if err := saveGovernor(ctx, tx, state, cutoff); err != nil {
-			return err
-		}
-		out = cloneReservation(r)
-		return nil
+		var err error
+		out, err = createReservationTx(ctx, tx, r, claims, state)
+		return err
 	})
 	return out, err
 }
 
+func recordTransitionLedger(ctx context.Context, tx *sql.Tx, change rg.Reservation, state *rg.State) error {
+	if change.Actual.IsZero() {
+		return nil
+	}
+	at := change.SettledAt.UTC()
+	day := at.Truncate(24 * time.Hour)
+	state.RecordLedgerDay(day)
+	entry, err := ledgerRow(ctx, tx, day)
+	if err != nil {
+		return err
+	}
+	if err := increment(entry.totals, change.Actual); err != nil {
+		return err
+	}
+	if entry.buckets == nil {
+		entry.buckets = rg.HourlyUsage{}
+	}
+	if err := entry.buckets.Record(at, change.Actual); err != nil {
+		return err
+	}
+	return saveLedger(ctx, tx, day, entry)
+}
+
+func closeTransitionReservation(ctx context.Context, tx *sql.Tx, stored, after rg.Reservation, state *rg.State) error {
+	change := stored.AccountingChange(after, state.LastActedAt)
+	pending := make(map[string]rg.Counters)
+	for _, key := range stored.Periods {
+		c, err := countersRow(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		adjusted, err := c.Adjust(change.Reserved, change.Actual)
+		if err != nil {
+			return err
+		}
+		if adjusted.Version == math.MaxInt64 {
+			return rg.ErrInvalid
+		}
+		adjusted.Version++
+		pending[key] = adjusted
+	}
+	if err := recordTransitionLedger(ctx, tx, change, state); err != nil {
+		return err
+	}
+	for key, c := range pending {
+		if err := saveCounters(ctx, tx, key, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func transitionReservationTx(ctx context.Context, tx *sql.Tx, before, after rg.Reservation, state rg.State) error {
+	stored, found, err := reservationRow(ctx, tx, before.ID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return rg.ErrNotFound
+	}
+	current, err := governorState(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := checkGovernor(current, state); err != nil {
+		return err
+	}
+	cutoff := state.PreserveAccounting(current)
+	if !stored.AllowsTransition(before, after) {
+		return rg.ErrConflict
+	}
+	if after.State != rg.Open {
+		if err := closeTransitionReservation(ctx, tx, stored, after, &state); err != nil {
+			return err
+		}
+	}
+	if err := saveReservation(ctx, tx, after); err != nil {
+		return err
+	}
+	state.Version++
+	return saveGovernor(ctx, tx, state, cutoff)
+}
+
 func (s store) Transition(ctx context.Context, before, after rg.Reservation, state rg.State) error {
 	return s.db.writeGovernor(ctx, func(tx *sql.Tx) error {
-		stored, found, err := reservationRow(ctx, tx, before.ID)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return rg.ErrNotFound
-		}
-		current, err := governorState(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := checkGovernor(current, state); err != nil {
-			return err
-		}
-		cutoff := state.PreserveAccounting(current)
-		if !stored.AllowsTransition(before, after) {
-			return rg.ErrConflict
-		}
-		if after.State != rg.Open {
-			change := stored.AccountingChange(after, state.LastActedAt)
-			pending := make(map[string]rg.Counters)
-			for _, key := range stored.Periods {
-				c, err := countersRow(ctx, tx, key)
-				if err != nil {
-					return err
-				}
-				adjusted, err := c.Adjust(change.Reserved, change.Actual)
-				if err != nil {
-					return err
-				}
-				if adjusted.Version == math.MaxInt64 {
-					return rg.ErrInvalid
-				}
-				adjusted.Version++
-				pending[key] = adjusted
-			}
-			if !change.Actual.IsZero() {
-				at := change.SettledAt.UTC()
-				day := at.Truncate(24 * time.Hour)
-				state.RecordLedgerDay(day)
-				entry, err := ledgerRow(ctx, tx, day)
-				if err != nil {
-					return err
-				}
-				if err := increment(entry.totals, change.Actual); err != nil {
-					return err
-				}
-				if entry.buckets == nil {
-					entry.buckets = rg.HourlyUsage{}
-				}
-				if err := entry.buckets.Record(at, change.Actual); err != nil {
-					return err
-				}
-				if err := saveLedger(ctx, tx, day, entry); err != nil {
-					return err
-				}
-			}
-			for key, c := range pending {
-				if err := saveCounters(ctx, tx, key, c); err != nil {
-					return err
-				}
-			}
-		}
-		if err := saveReservation(ctx, tx, after); err != nil {
-			return err
-		}
-		state.Version++
-		return saveGovernor(ctx, tx, state, cutoff)
+		return transitionReservationTx(ctx, tx, before, after, state)
 	})
 }
 
 func (s store) ListExpired(ctx context.Context, now time.Time) ([]rg.Reservation, error) {
-	rows, err := s.db.handle.QueryContext(ctx, "SELECT "+reservationColumns+" FROM resource_reservations WHERE state = ? AND valid_until <= ? ORDER BY valid_until, reservation_id LIMIT ?", rg.Open, now.UnixMilli(), expiredBatch)
+	rows, err := s.db.handle.QueryContext(ctx, sqlSelect+reservationColumns+" FROM resource_reservations WHERE state = ? AND valid_until <= ? ORDER BY valid_until, reservation_id LIMIT ?", rg.Open, now.UnixMilli(), expiredBatch)
 	if err != nil {
 		return nil, fmt.Errorf("list expired reservations: %w", err)
 	}

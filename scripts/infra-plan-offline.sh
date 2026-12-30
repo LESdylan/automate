@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 2 ]; then
+if [[ "$#" -ne 2 ]]; then
   printf 'usage: %s <environment> <out.json>\n' "${BASH_SOURCE[0]}" >&2
   exit 2
 fi
@@ -18,7 +18,7 @@ case "$environment" in
 esac
 
 for credential in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE AWS_CONTAINER_CREDENTIALS_RELATIVE_URI AWS_CONTAINER_CREDENTIALS_FULL_URI AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN; do
-  if [ -n "${!credential:-}" ]; then
+  if [[ -n "${!credential:-}" ]]; then
     printf 'refusing to plan offline: AWS credential variable %s is set\n' "$credential" >&2
     exit 1
   fi
@@ -39,7 +39,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as archive:
 PY
 
 prevent_destroy=false
-if [ "$environment" = production ]; then
+if [[ "$environment" = production ]]; then
   prevent_destroy=true
 fi
 

@@ -25,16 +25,16 @@ backend_pod() {
 usage() {
   local pod
   pod="$(backend_pod)"
-  [ -n "$pod" ] || return 0
+  [[ -n "$pod" ]] || return 0
   k exec "$pod" -- /jobradar admin usage 2>/dev/null |
     sed -n 's/.*"Used":{[^}]*"scheduler_invocations":\([0-9]\{1,\}\).*/\1/p' || true
 }
 
 wait_usage() {
   local target="$1" value="" tries=0
-  while [ "$tries" -lt 90 ]; do
+  while [[ "$tries" -lt 90 ]]; do
     value="$(usage)"
-    if [ -n "$value" ] && [ "$value" -gt "$target" ]; then
+    if [[ -n "$value" ]] && [[ "$value" -gt "$target" ]]; then
       printf '%s' "$value"
       return 0
     fi
@@ -46,11 +46,11 @@ wait_usage() {
 
 wait_ready() {
   local exclude="$1" tries=0 name ready
-  while [ "$tries" -lt 180 ]; do
+  while [[ "$tries" -lt 180 ]]; do
     name="$(backend_pod)"
-    if [ -n "$name" ] && [ "$name" != "$exclude" ]; then
+    if [[ -n "$name" ]] && [[ "$name" != "$exclude" ]]; then
       ready="$(k get pod "$name" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
-      if [ "$ready" = "True" ]; then
+      if [[ "$ready" = "True" ]]; then
         printf '%s' "$name"
         return 0
       fi
@@ -63,7 +63,7 @@ wait_ready() {
 
 wait_pod_gone() {
   local name="$1" tries=0
-  while [ "$tries" -lt 60 ]; do
+  while [[ "$tries" -lt 60 ]]; do
     k get pod "$name" >/dev/null 2>&1 || return 0
     tries=$((tries + 1))
     sleep 1
@@ -73,9 +73,9 @@ wait_pod_gone() {
 
 wait_running() {
   local selector="$1" tries=0 phase
-  while [ "$tries" -lt 120 ]; do
+  while [[ "$tries" -lt 120 ]]; do
     phase="$(k get pods -l "$selector" -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)"
-    if [ "$phase" = "Running" ]; then
+    if [[ "$phase" = "Running" ]]; then
       return 0
     fi
     tries=$((tries + 1))
@@ -86,9 +86,9 @@ wait_running() {
 
 wait_job_succeeded() {
   local tries=0 completed
-  while [ "$tries" -lt 120 ]; do
+  while [[ "$tries" -lt 120 ]]; do
     completed="$(k get jobs -o jsonpath='{.items[?(@.status.succeeded==1)].metadata.name}' 2>/dev/null || true)"
-    if [ -n "$completed" ]; then
+    if [[ -n "$completed" ]]; then
       return 0
     fi
     tries=$((tries + 1))
@@ -97,11 +97,14 @@ wait_job_succeeded() {
   return 1
 }
 
-probe_get() { k exec "$1" -- wget -q -O /dev/null -T 5 "$2"; }
+probe_get() {
+  local pod="$1" url="$2"
+  k exec "$pod" -- wget -q -O /dev/null -T 5 "$url"
+}
 
 probe_reaches() {
   local pod="$1" url="$2" tries=0
-  while [ "$tries" -lt 15 ]; do
+  while [[ "$tries" -lt 15 ]]; do
     if probe_get "$pod" "$url"; then
       return 0
     fi
@@ -113,7 +116,7 @@ probe_reaches() {
 
 probe_blocked() {
   local pod="$1" url="$2" tries=0
-  while [ "$tries" -lt 2 ]; do
+  while [[ "$tries" -lt 2 ]]; do
     if probe_get "$pod" "$url"; then
       return 1
     fi
@@ -123,13 +126,14 @@ probe_blocked() {
 }
 
 create_probe_pod() {
+  local name="$1" label="$2"
   k create -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Pod
 metadata:
-  name: $1
+  name: $name
   labels:
-    $2
+    $label
 spec:
   restartPolicy: Never
   terminationGracePeriodSeconds: 1
@@ -147,10 +151,13 @@ spec:
 EOF
 }
 
-count_words() { printf '%s' "$1" | wc -w | tr -d ' '; }
+count_words() {
+  local text="$1"
+  printf '%s' "$text" | wc -w | tr -d ' '
+}
 
 cleanup() {
-  if [ -n "$pf_pid" ]; then
+  if [[ -n "$pf_pid" ]]; then
     kill "$pf_pid" >/dev/null 2>&1 || true
   fi
   k delete pod np-allowed np-denied --ignore-not-found --wait=false --grace-period=1 >/dev/null 2>&1 || true
@@ -170,14 +177,14 @@ done
 step "2/5 server mode: readiness, health, governor growth, PVC survival"
 k rollout status "deployment/$release" --timeout=180s || fail "backend deployment not ready"
 old="$(backend_pod)"
-[ -n "$old" ] || fail "no backend pod found"
+[[ -n "$old" ]] || fail "no backend pod found"
 k exec "$old" -- /jobradar health || fail "health subcommand failed"
 recorded="$(wait_usage 0)" || fail "no tick consumed quota"
 k port-forward "svc/$release" 18080:8080 --address 127.0.0.1 >/dev/null 2>&1 &
 pf_pid=$!
 pf_ok=""
 tries=0
-while [ "$tries" -lt 10 ]; do
+while [[ "$tries" -lt 10 ]]; do
   if curl -fsS --max-time 5 http://127.0.0.1:18080/readyz >/dev/null 2>&1; then
     pf_ok=1
     break
@@ -187,13 +194,13 @@ while [ "$tries" -lt 10 ]; do
 done
 kill "$pf_pid" >/dev/null 2>&1 || true
 pf_pid=""
-[ -n "$pf_ok" ] || fail "loopback port-forward /readyz failed"
+[[ -n "$pf_ok" ]] || fail "loopback port-forward /readyz failed"
 k delete pod "$old" --wait=false || fail "pod delete failed"
 new="$(wait_ready "$old")" || fail "replacement pod did not become ready"
-[ "$new" != "$old" ] || fail "pod was not replaced"
+[[ "$new" != "$old" ]] || fail "pod was not replaced"
 wait_pod_gone "$old" || fail "the deleted pod $old did not terminate"
 after="$(usage)"
-if [ -z "$after" ] || [ "$after" -lt "$recorded" ]; then
+if [[ -z "$after" ]] || [[ "$after" -lt "$recorded" ]]; then
   fail "usage $after lost state, expected at least $recorded"
 fi
 grown="$(wait_usage "$after")" || fail "usage did not grow past $after after recreation"
@@ -278,13 +285,13 @@ step "NetworkPolicy ingress and egress enforced, metrics reachable only with the
 step "4/5 cronjob mode: a job completes and Forbid prevents overlap"
 helm upgrade "$release" "$chart" -n "$namespace" --reuse-values --set mode=cronjob --set config.metrics.enabled=false --wait --timeout 3m || fail "helm upgrade to cronjob failed"
 cp="$(k get cronjob "$release" -o jsonpath='{.spec.concurrencyPolicy}')"
-[ "$cp" = "Forbid" ] || fail "concurrencyPolicy is $cp, expected Forbid"
+[[ "$cp" = "Forbid" ]] || fail "concurrencyPolicy is $cp, expected Forbid"
 bl="$(k get cronjob "$release" -o jsonpath='{.spec.jobTemplate.spec.backoffLimit}')"
-[ "$bl" = "0" ] || fail "backoffLimit is $bl, expected 0"
+[[ "$bl" = "0" ]] || fail "backoffLimit is $bl, expected 0"
 ad="$(k get cronjob "$release" -o jsonpath='{.spec.jobTemplate.spec.activeDeadlineSeconds}')"
-[ "$ad" -lt 60 ] || fail "activeDeadlineSeconds $ad is not below the 60s interval"
+[[ "$ad" -lt 60 ]] || fail "activeDeadlineSeconds $ad is not below the 60s interval"
 sd="$(k get cronjob "$release" -o jsonpath='{.spec.startingDeadlineSeconds}')"
-[ -n "$sd" ] || fail "startingDeadlineSeconds is not set"
+[[ -n "$sd" ]] || fail "startingDeadlineSeconds is not set"
 wait_job_succeeded || fail "no CronJob job completed"
 step "a tick job completed; observing Forbid with a deliberately slow run"
 k patch cronjob "$release" --type=json \
@@ -292,12 +299,12 @@ k patch cronjob "$release" --type=json \
 slow_job=""
 slow_pod=""
 tries=0
-while [ "$tries" -lt 120 ]; do
+while [[ "$tries" -lt 120 ]]; do
   candidate="$(k get pods -l "$backend_selector" --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
-  if [ -n "$candidate" ]; then
+  if [[ -n "$candidate" ]]; then
     job="$(k get pod "$candidate" -o jsonpath='{.metadata.ownerReferences[0].name}' 2>/dev/null || true)"
     cmd="$(k get job "$job" -o jsonpath='{.spec.template.spec.containers[0].args[0]}' 2>/dev/null || true)"
-    if [ "$cmd" = "mock" ]; then
+    if [[ "$cmd" = "mock" ]]; then
       slow_job="$job"
       slow_pod="$candidate"
       break
@@ -306,17 +313,17 @@ while [ "$tries" -lt 120 ]; do
   tries=$((tries + 1))
   sleep 1
 done
-[ -n "$slow_job" ] || fail "no scheduled job ran the patched slow command within 120s"
+[[ -n "$slow_job" ]] || fail "no scheduled job ran the patched slow command within 120s"
 start_iso="$(k get job "$slow_job" -o jsonpath='{.status.startTime}')"
-[ -n "$start_iso" ] || fail "slow job $slow_job has no startTime"
+[[ -n "$start_iso" ]] || fail "slow job $slow_job has no startTime"
 job_start="$(date -d "$start_iso" +%s)"
-[ "$(date +%s)" -lt "$((job_start + 45))" ] || fail "the slow job pod started too late to observe a full schedule slot"
+[[ "$(date +%s)" -lt "$((job_start + 45))" ]] || fail "the slow job pod started too late to observe a full schedule slot"
 observe_until=$((job_start + 70))
 initial_jobs="$(k get jobs -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)"
 max_active=0
-while [ "$(date +%s)" -lt "$observe_until" ]; do
+while [[ "$(date +%s)" -lt "$observe_until" ]]; do
   active="$(count_words "$(k get pods -l "$backend_selector" --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)")"
-  if [ "$active" -gt "$max_active" ]; then
+  if [[ "$active" -gt "$max_active" ]]; then
     max_active="$active"
   fi
   sleep 2
@@ -327,14 +334,14 @@ read -r -a after <<<"$final_jobs"
 for job in "${after[@]}"; do
   seen=""
   for old in "${before[@]}"; do
-    if [ "$old" = "$job" ]; then
+    if [[ "$old" = "$job" ]]; then
       seen=1
       break
     fi
   done
-  [ -n "$seen" ] || fail "Forbid violated: job $job started while $slow_job was active"
+  [[ -n "$seen" ]] || fail "Forbid violated: job $job started while $slow_job was active"
 done
-[ "$max_active" -le 1 ] || fail "Forbid violated: $max_active job pods ran at once"
+[[ "$max_active" -le 1 ]] || fail "Forbid violated: $max_active job pods ran at once"
 step "Forbid observed across a schedule slot: max concurrent job pods=$max_active, no new job while $slow_job ran"
 k delete job "$slow_job" --ignore-not-found >/dev/null
 wait_pod_gone "$slow_pod" || true
@@ -343,17 +350,17 @@ step "5/5 pod security: non-root 65532 and read-only root filesystem"
 helm upgrade "$release" "$chart" -n "$namespace" --reuse-values --set mode=server --wait --timeout 3m || fail "helm upgrade to server failed"
 k rollout status "deployment/$release" --timeout=180s || fail "backend not ready"
 pod="$(backend_pod)"
-[ -n "$pod" ] || fail "no backend pod"
+[[ -n "$pod" ]] || fail "no backend pod"
 uid="$(k get pod "$pod" -o jsonpath='{.spec.securityContext.runAsUser}')"
-[ "$uid" = "65532" ] || fail "pod runAsUser is $uid, expected 65532"
+[[ "$uid" = "65532" ]] || fail "pod runAsUser is $uid, expected 65532"
 nonroot="$(k get pod "$pod" -o jsonpath='{.spec.securityContext.runAsNonRoot}')"
-[ "$nonroot" = "true" ] || fail "pod runAsNonRoot is $nonroot"
+[[ "$nonroot" = "true" ]] || fail "pod runAsNonRoot is $nonroot"
 ro="$(k get pod "$pod" -o jsonpath='{.spec.containers[0].securityContext.readOnlyRootFilesystem}')"
-[ "$ro" = "true" ] || fail "root filesystem is not read-only"
+[[ "$ro" = "true" ]] || fail "root filesystem is not read-only"
 esc="$(k get pod "$pod" -o jsonpath='{.spec.containers[0].securityContext.allowPrivilegeEscalation}')"
-[ "$esc" = "false" ] || fail "allowPrivilegeEscalation is $esc"
+[[ "$esc" = "false" ]] || fail "allowPrivilegeEscalation is $esc"
 cap="$(k get pod "$pod" -o jsonpath='{.spec.containers[0].securityContext.capabilities.drop[0]}')"
-[ "$cap" = "ALL" ] || fail "capabilities drop is $cap"
+[[ "$cap" = "ALL" ]] || fail "capabilities drop is $cap"
 k exec "$pod" -- /jobradar health || fail "health failed under the restricted security context"
 step "pod security ok: uid 65532, read-only root, capabilities dropped"
 

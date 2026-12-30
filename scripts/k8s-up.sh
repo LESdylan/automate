@@ -13,9 +13,9 @@ calico_manifest="https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/
 calico_sha256="3368e62807b949438842e31f46c9b6df741731b4c755d0a622dd062b2cb20495"
 export IMAGE_TAG="$image_tag"
 
-if [ -n "${TOOLS:-}" ] && [ -x "$TOOLS/bin/kind" ]; then
+if [[ -n "${TOOLS:-}" ]] && [[ -x "$TOOLS/bin/kind" ]]; then
   kind="$TOOLS/bin/kind"
-elif [ -x "$root/.tools/bin/kind" ]; then
+elif [[ -x "$root/.tools/bin/kind" ]]; then
   kind="$root/.tools/bin/kind"
 else
   kind="kind"

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -lt 1 ]; then
+if [[ "$#" -lt 1 ]]; then
   printf 'usage: %s <plan.json>...\n' "${BASH_SOURCE[0]}" >&2
   exit 2
 fi
 
 evaluate() {
-  jq -s -r -f /dev/stdin "$1" <<'JQ'
+  local plan="$1"
+  jq -s -r -f /dev/stdin "$plan" <<'JQ'
 def allow:
   ["aws_lambda_function","aws_lambda_function_event_invoke_config","aws_scheduler_schedule","aws_dynamodb_table","aws_iam_role","aws_iam_role_policy","aws_cloudwatch_log_group","aws_budgets_budget","aws_iam_openid_connect_provider"];
 
@@ -300,7 +301,7 @@ for plan in "$@"; do
     status=1
     continue
   fi
-  if [ -n "$violations" ]; then
+  if [[ -n "$violations" ]]; then
     while IFS= read -r line; do
       printf '%s: %s\n' "$plan" "$line"
     done <<< "$violations"
@@ -308,11 +309,11 @@ for plan in "$@"; do
   fi
 done
 
-if [ "$#" -gt 1 ]; then
+if [[ "$#" -gt 1 ]]; then
   if ! combined="$(totals "$@" 2>&1)"; then
     printf 'combined: invalid plan JSON\n'
     status=1
-  elif [ -n "$combined" ]; then
+  elif [[ -n "$combined" ]]; then
     while IFS= read -r line; do
       printf 'combined: %s\n' "$line"
     done <<< "$combined"

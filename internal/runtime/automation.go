@@ -87,10 +87,6 @@ func (r *Runtime) RequestRun(ctx context.Context, _ string) (string, error) {
 		return "", rg.ErrQuotaExceeded
 	}
 	runID := "run-" + rand.Text()
-	r.runs.Add(1)
-	go func() {
-		defer r.runs.Done()
-		_, _ = r.Run(r.lifecycle)
-	}()
+	r.triggerRun()
 	return runID, nil
 }

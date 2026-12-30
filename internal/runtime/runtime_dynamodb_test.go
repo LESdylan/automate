@@ -58,6 +58,21 @@ func TestDynamoDBRuntime(t *testing.T) {
 		return r
 	}
 	r := build()
+	assertInitialDynamoRun(t, ctx, r)
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := build()
+	t.Cleanup(func() { _ = restarted.Close() })
+	assertDynamoUsage(t, ctx, restarted, 1, "state lost on restart")
+	if _, _, err := restarted.RunMeasured(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	assertDynamoUsage(t, ctx, restarted, 2, "usage")
+}
+
+func assertInitialDynamoRun(t *testing.T, ctx context.Context, r *Runtime) {
+	t.Helper()
 	report, measured, err := r.RunMeasured(ctx, time.Now())
 	if err != nil || report.Outcome != "completed" {
 		t.Fatalf("report = %+v, err = %v", report, err)
@@ -72,21 +87,13 @@ func TestDynamoDBRuntime(t *testing.T) {
 	if err != nil || usage.Used["scheduler_invocations"] != 1 || usage.Used["dynamodb_write_units"] <= 0 {
 		t.Fatalf("usage = %+v, err = %v", usage, err)
 	}
-	if err := r.Close(); err != nil {
-		t.Fatal(err)
-	}
-	restarted := build()
-	t.Cleanup(func() { _ = restarted.Close() })
-	usage, err = restarted.Governor.GetUsage(ctx)
-	if err != nil || usage.Used["scheduler_invocations"] != 1 {
-		t.Fatalf("state lost on restart: %+v, err = %v", usage, err)
-	}
-	if _, _, err := restarted.RunMeasured(ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	usage, err = restarted.Governor.GetUsage(ctx)
-	if err != nil || usage.Used["scheduler_invocations"] != 2 {
-		t.Fatalf("usage = %+v, err = %v", usage, err)
+}
+
+func assertDynamoUsage(t *testing.T, ctx context.Context, r *Runtime, want int64, label string) {
+	t.Helper()
+	usage, err := r.Governor.GetUsage(ctx)
+	if err != nil || usage.Used["scheduler_invocations"] != want {
+		t.Fatalf("%s: %+v, err = %v", label, usage, err)
 	}
 }
 

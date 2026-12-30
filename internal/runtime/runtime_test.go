@@ -51,32 +51,37 @@ func TestAdminNotice(t *testing.T) {
 
 func TestSteps(t *testing.T) {
 	for _, paused := range []bool{false, true} {
-		r, err := New(t.Context(), config.Default(), slog.New(slog.DiscardHandler))
-		if err != nil {
+		assertStepOutcome(t, paused)
+	}
+}
+
+func assertStepOutcome(t *testing.T, paused bool) {
+	t.Helper()
+	r, err := New(t.Context(), config.Default(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if paused {
+		if err := r.Control.Pause(ctx, "maintenance", "admin"); err != nil {
 			t.Fatal(err)
 		}
-		ctx := t.Context()
-		if paused {
-			if err := r.Control.Pause(ctx, "maintenance", "admin"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		report, err := r.Run(ctx)
-		if err != nil || len(report.Steps) == 0 || report.Steps[0].Name != "control" || (len(report.Steps) == 1) != paused {
-			t.Fatal(report, err)
-		}
-		age, err := r.Ready(ctx)
-		if err != nil || age == nil {
-			t.Fatal(age, err)
-		}
-		cursor, err := r.store.GetCursor(ctx, "heartbeat")
-		if paused && !errors.Is(err, app.ErrNotFound) || !paused && (err != nil || cursor.After == nil) {
-			t.Fatal(cursor, err)
-		}
-		usage, err := r.Governor.GetUsage(ctx)
-		if err != nil || (usage.Used["scheduler_invocations"] == 0) != paused {
-			t.Fatal(usage, err)
-		}
+	}
+	report, err := r.Run(ctx)
+	if err != nil || len(report.Steps) == 0 || report.Steps[0].Name != "control" || (len(report.Steps) == 1) != paused {
+		t.Fatal(report, err)
+	}
+	age, err := r.Ready(ctx)
+	if err != nil || age == nil {
+		t.Fatal(age, err)
+	}
+	cursor, err := r.store.GetCursor(ctx, "heartbeat")
+	if paused && !errors.Is(err, app.ErrNotFound) || !paused && (err != nil || cursor.After == nil) {
+		t.Fatal(cursor, err)
+	}
+	usage, err := r.Governor.GetUsage(ctx)
+	if err != nil || (usage.Used["scheduler_invocations"] == 0) != paused {
+		t.Fatal(usage, err)
 	}
 }
 
@@ -113,100 +118,125 @@ func TestServe(t *testing.T) {
 func TestStorageDrivers(t *testing.T) {
 	for _, driver := range []string{"memory", "sqlite"} {
 		t.Run(driver, func(t *testing.T) {
-			ctx := t.Context()
-			c := config.Default()
-			c.Storage.Driver = driver
-			if driver == "sqlite" {
-				c.Storage.Path = filepath.Join(t.TempDir(), "jobradar.db")
-			}
-			build := func() *Runtime {
-				t.Helper()
-				r, err := New(ctx, c, slog.New(slog.DiscardHandler))
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = r.Close() })
-				return r
-			}
-			r := build()
-			if (r.purge != nil) != (driver == "sqlite") || (r.close != nil) != (driver == "sqlite") || r.purgeEvery != time.Hour {
-				t.Fatal(driver, r.purgeEvery)
-			}
-			if report, err := r.Run(ctx); err != nil || report.Outcome != "completed" {
-				t.Fatal(report, err)
-			}
-			usage, err := r.Governor.GetUsage(ctx)
-			if err != nil || usage.Used["scheduler_invocations"] != 1 {
-				t.Fatal(usage, err)
-			}
-			cursor, err := r.store.GetCursor(ctx, "heartbeat")
-			if err != nil || cursor.After == nil {
-				t.Fatal(cursor, err)
-			}
-			if driver == "memory" {
-				return
-			}
-			used, heartbeat := usage.Used["scheduler_invocations"], *cursor.After
-			if err := r.Close(); err != nil {
-				t.Fatal(err)
-			}
-			rebuilt := build()
-			cursor, err = rebuilt.store.GetCursor(ctx, "heartbeat")
-			if err != nil || cursor.After == nil || *cursor.After != heartbeat {
-				t.Fatal(cursor, err)
-			}
-			usage, err = rebuilt.Governor.GetUsage(ctx)
-			if err != nil || usage.Used["scheduler_invocations"] != used {
-				t.Fatal(usage, err)
-			}
-			if report, err := rebuilt.Run(ctx); err != nil || report.Outcome != "completed" {
-				t.Fatal(report, err)
-			}
-			usage, err = rebuilt.Governor.GetUsage(ctx)
-			if err != nil || usage.Used["scheduler_invocations"] <= used {
-				t.Fatal(usage, err)
-			}
+			assertStorageDriver(t, driver)
 		})
 	}
 }
 
+func assertStorageDriver(t *testing.T, driver string) {
+	t.Helper()
+	ctx := t.Context()
+	c := config.Default()
+	c.Storage.Driver = driver
+	if driver == "sqlite" {
+		c.Storage.Path = filepath.Join(t.TempDir(), "jobradar.db")
+	}
+	build := func() *Runtime {
+		t.Helper()
+		r, err := New(ctx, c, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		return r
+	}
+	r := build()
+	if (r.purge != nil) != (driver == "sqlite") || (r.close != nil) != (driver == "sqlite") || r.purgeEvery != time.Hour {
+		t.Fatal(driver, r.purgeEvery)
+	}
+	used, heartbeat := runAndCheckDriverState(t, ctx, r)
+	if driver == "memory" {
+		return
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	assertSQLiteRestart(t, ctx, build(), used, heartbeat)
+}
+
+func runAndCheckDriverState(t *testing.T, ctx context.Context, r *Runtime) (int64, string) {
+	t.Helper()
+	if report, err := r.Run(ctx); err != nil || report.Outcome != "completed" {
+		t.Fatal(report, err)
+	}
+	usage, err := r.Governor.GetUsage(ctx)
+	if err != nil || usage.Used["scheduler_invocations"] != 1 {
+		t.Fatal(usage, err)
+	}
+	cursor, err := r.store.GetCursor(ctx, "heartbeat")
+	if err != nil || cursor.After == nil {
+		t.Fatal(cursor, err)
+	}
+	return usage.Used["scheduler_invocations"], *cursor.After
+}
+
+func assertSQLiteRestart(t *testing.T, ctx context.Context, rebuilt *Runtime, used int64, heartbeat string) {
+	t.Helper()
+	cursor, err := rebuilt.store.GetCursor(ctx, "heartbeat")
+	if err != nil || cursor.After == nil || *cursor.After != heartbeat {
+		t.Fatal(cursor, err)
+	}
+	usage, err := rebuilt.Governor.GetUsage(ctx)
+	if err != nil || usage.Used["scheduler_invocations"] != used {
+		t.Fatal(usage, err)
+	}
+	if report, err := rebuilt.Run(ctx); err != nil || report.Outcome != "completed" {
+		t.Fatal(report, err)
+	}
+	usage, err = rebuilt.Governor.GetUsage(ctx)
+	if err != nil || usage.Used["scheduler_invocations"] <= used {
+		t.Fatal(usage, err)
+	}
+}
+
+type servePurgeCase struct {
+	name  string
+	every time.Duration
+	fail  bool
+	want  int32
+}
+
 func TestServePurge(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		every time.Duration
-		fail  bool
-		want  int32
-	}{{"hourly", time.Hour, false, 1}, {"hourly failure", time.Hour, true, 1}, {"every tick", 0, false, 3}} {
+	for _, tc := range []servePurgeCase{
+		{"hourly", time.Hour, false, 1},
+		{"hourly failure", time.Hour, true, 1},
+		{"every tick", 0, false, 3},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			r, err := New(ctx, config.Default(), slog.New(slog.DiscardHandler))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var purges, ticks atomic.Int32
-			r.interval, r.purgeEvery = time.Millisecond, tc.every
-			r.purge = func(ctx context.Context, now time.Time) (int64, error) {
-				if ctx.Err() != nil || now.IsZero() {
-					t.Error("purge context or timestamp")
-				}
-				purges.Add(1)
-				if tc.fail {
-					return 0, errors.New("purge failed")
-				}
-				return 2, nil
-			}
-			execute := r.execute
-			r.execute = func(ctx context.Context, id string, now time.Time) (tick.Report, error) {
-				if ticks.Add(1) == 3 {
-					cancel()
-				}
-				return execute(ctx, id, now)
-			}
-			if err := r.Serve(ctx); err != nil || purges.Load() != tc.want || ticks.Load() != 3 {
-				t.Fatal(err, purges.Load(), ticks.Load())
-			}
+			runServePurgeCase(t, tc)
 		})
+	}
+}
+
+func runServePurgeCase(t *testing.T, tc servePurgeCase) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, err := New(ctx, config.Default(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var purges, ticks atomic.Int32
+	r.interval, r.purgeEvery = time.Millisecond, tc.every
+	r.purge = func(ctx context.Context, now time.Time) (int64, error) {
+		if ctx.Err() != nil || now.IsZero() {
+			t.Error("purge context or timestamp")
+		}
+		purges.Add(1)
+		if tc.fail {
+			return 0, errors.New("purge failed")
+		}
+		return 2, nil
+	}
+	execute := r.execute
+	r.execute = func(ctx context.Context, id string, now time.Time) (tick.Report, error) {
+		if ticks.Add(1) == 3 {
+			cancel()
+		}
+		return execute(ctx, id, now)
+	}
+	if err := r.Serve(ctx); err != nil || purges.Load() != tc.want || ticks.Load() != 3 {
+		t.Fatal(err, purges.Load(), ticks.Load())
 	}
 }
 
@@ -425,50 +455,44 @@ func TestBaselineIsSilentAndOneNotificationSurvivesRestart(t *testing.T) {
 	srv := httptest.NewServer(mock.New())
 	defer srv.Close()
 	c := telegramConfig(t, srv.URL)
-	build := func() *Runtime {
-		t.Helper()
-		r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	r := build()
-	if report, err := r.Run(t.Context()); err != nil || report.Outcome != "completed" {
-		t.Fatal(report, err)
-	}
-	source, err := r.sources.GetSource(t.Context(), "greenhouse:orbit")
-	if err != nil || !source.BaselineComplete {
-		t.Fatalf("baseline: %+v %v", source, err)
-	}
-	if got := len(mockSentMessages(t, srv.URL)); got != 0 {
-		t.Fatalf("the silent baseline sent %d messages", got)
-	}
+	r := newWiredRuntime(t, c)
+	runCompletedTick(t, r)
+	assertBaselineSilent(t, r, srv.URL)
 	publishMockJob(t, srv.URL, "greenhouse", "orbit", "3")
 	redueSource(t, r, "greenhouse:orbit")
-	if report, err := r.Run(t.Context()); err != nil || report.Outcome != "completed" {
-		t.Fatal(report, err)
-	}
+	runCompletedTick(t, r)
 	messages := mockSentMessages(t, srv.URL)
-	if len(messages) != 1 {
-		t.Fatalf("messages = %d, want exactly one: %+v", len(messages), messages)
-	}
-	if messages[0]["chat_id"] != float64(1001) {
-		t.Errorf("chat = %v", messages[0]["chat_id"])
+	if len(messages) != 1 || messages[0]["chat_id"] != float64(1001) {
+		t.Fatalf("messages = %+v, want one for chat 1001", messages)
 	}
 	if err := r.Close(); err != nil {
 		t.Fatal(err)
 	}
-	restarted := build()
-	t.Cleanup(func() { _ = restarted.Close() })
+	restarted := newWiredRuntime(t, c)
 	redueSource(t, restarted, "greenhouse:orbit")
 	for range 3 {
-		if report, err := restarted.Run(t.Context()); err != nil || report.Outcome != "completed" {
-			t.Fatal(report, err)
-		}
+		runCompletedTick(t, restarted)
 	}
 	if got := len(mockSentMessages(t, srv.URL)); got != 1 {
 		t.Errorf("messages after restart = %d, want still one", got)
+	}
+}
+
+func runCompletedTick(t *testing.T, r *Runtime) {
+	t.Helper()
+	if report, err := r.Run(t.Context()); err != nil || report.Outcome != "completed" {
+		t.Fatal(report, err)
+	}
+}
+
+func assertBaselineSilent(t *testing.T, r *Runtime, srvURL string) {
+	t.Helper()
+	source, err := r.sources.GetSource(t.Context(), "greenhouse:orbit")
+	if err != nil || !source.BaselineComplete {
+		t.Fatalf("baseline: %+v %v", source, err)
+	}
+	if got := len(mockSentMessages(t, srvURL)); got != 0 {
+		t.Fatalf("the silent baseline sent %d messages", got)
 	}
 }
 

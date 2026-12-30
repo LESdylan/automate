@@ -63,37 +63,8 @@ func TestThreeUsersOnOneBoardEachReceiveTheirJobOnce(t *testing.T) {
 	redueSource(t, r, "greenhouse:orbit")
 	runTick(t, r)
 	runTick(t, r)
-	check := func(stage string) {
-		t.Helper()
-		messages := mockSentMessages(t, url)
-		got := make(map[float64]string)
-		for _, m := range messages {
-			chat, _ := m["chat_id"].(float64)
-			got[chat] += fmt.Sprint(m["text"])
-		}
-		if len(messages) != 3 {
-			t.Fatalf("%s: %d messages, want 3: %+v", stage, len(messages), messages)
-		}
-		for chat, title := range want {
-			for other, foreign := range want {
-				if strings.Contains(got[chat], foreign) != (other == chat) {
-					t.Errorf("%s: chat %v received %q, want only %q", stage, chat, got[chat], title)
-				}
-			}
-		}
-	}
-	check("first run")
-	for _, u := range c.Users {
-		page, err := r.matches.ListMatches(t.Context(), u.UserID, 100, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range page.Items {
-			if m.JobID == jobIDFor(t, r, map[string]string{"u1": "32", "u2": "33", "u3": "31"}[u.UserID]) {
-				t.Errorf("%s has a match for a job that does not fit", u.UserID)
-			}
-		}
-	}
+	assertUserMessages(t, url, want, "first run")
+	assertNoForeignMatches(t, r, c.Users)
 	if err := r.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +73,44 @@ func TestThreeUsersOnOneBoardEachReceiveTheirJobOnce(t *testing.T) {
 	for range 3 {
 		runTick(t, restarted)
 	}
-	check("after a restart")
+	assertUserMessages(t, url, want, "after a restart")
+}
+
+func assertUserMessages(t *testing.T, url string, want map[float64]string, stage string) {
+	t.Helper()
+	messages := mockSentMessages(t, url)
+	got := make(map[float64]string)
+	for _, m := range messages {
+		chat, _ := m["chat_id"].(float64)
+		got[chat] += fmt.Sprint(m["text"])
+	}
+	if len(messages) != 3 {
+		t.Fatalf("%s: %d messages, want 3: %+v", stage, len(messages), messages)
+	}
+	for chat, title := range want {
+		for other, foreign := range want {
+			if strings.Contains(got[chat], foreign) != (other == chat) {
+				t.Errorf("%s: chat %v received %q, want only %q", stage, chat, got[chat], title)
+			}
+		}
+	}
+}
+
+func assertNoForeignMatches(t *testing.T, r *Runtime, users []config.User) {
+	t.Helper()
+	foreignJob := map[string]string{"u1": "32", "u2": "33", "u3": "31"}
+	for _, u := range users {
+		page, err := r.matches.ListMatches(t.Context(), u.UserID, 100, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		badID := jobIDFor(t, r, foreignJob[u.UserID])
+		for _, m := range page.Items {
+			if m.JobID == badID {
+				t.Errorf("%s has a match for a job that does not fit", u.UserID)
+			}
+		}
+	}
 }
 
 func TestUsersShareOneFetchPerBoard(t *testing.T) {

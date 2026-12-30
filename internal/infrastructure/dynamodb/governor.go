@@ -14,6 +14,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
+const openReservationPK = "RSV#OPEN"
+
 func governorKey() key { return key{"SYS", "GOVERNOR"} }
 
 func (s *Store) LoadState(ctx context.Context) (rg.State, error) {
@@ -43,7 +45,7 @@ func (s *Store) prunePeriods(ctx context.Context, state *rg.State, cutoff time.T
 	}
 	cursor := ""
 	for {
-		page, err := list[rg.Reservation](ctx, s, query{pk: "RSV#OPEN"}, 1000, cursor)
+		page, err := list[rg.Reservation](ctx, s, query{pk: openReservationPK}, 1000, cursor)
 		if err != nil {
 			return fmt.Errorf("%w: read open periods: %w", rg.ErrUnreliable, err)
 		}
@@ -177,6 +179,31 @@ type ledgerDay struct {
 	version int64
 }
 
+func decodeLedgerBuckets(d *ledgerDay, at time.Time) error {
+	d.buckets = rg.HourlyUsage{}
+	day := at.UTC().Truncate(24 * time.Hour)
+	for offset, cost := range d.hours {
+		if offset < 0 || offset >= int64(24*time.Hour) || cost == nil || d.buckets.Record(day.Add(time.Duration(offset)), cost) != nil {
+			return rg.ErrUnreliable
+		}
+	}
+	for stamp, cost := range d.legacy {
+		if ledgerKey(stamp) != ledgerKey(at) || cost == nil || d.buckets.Record(stamp, cost) != nil {
+			return rg.ErrUnreliable
+		}
+	}
+	sum := rg.ResourceCost{}
+	for _, bucket := range d.buckets {
+		if increment(sum, bucket.Cost) != nil {
+			return rg.ErrUnreliable
+		}
+	}
+	if !maps.Equal(sum, d.totals) {
+		return rg.ErrUnreliable
+	}
+	return nil
+}
+
 func (s *Store) day(ctx context.Context, at time.Time) (ledgerDay, error) {
 	d, err := optional[ledgerDay](ctx, s, ledgerKey(at))
 	if err != nil {
@@ -188,26 +215,8 @@ func (s *Store) day(ctx context.Context, at time.Time) (ledgerDay, error) {
 	if d.totals == nil || (d.hours == nil) == (d.legacy == nil) {
 		return ledgerDay{}, rg.ErrUnreliable
 	}
-	d.buckets = rg.HourlyUsage{}
-	day := at.UTC().Truncate(24 * time.Hour)
-	for offset, cost := range d.hours {
-		if offset < 0 || offset >= int64(24*time.Hour) || cost == nil || d.buckets.Record(day.Add(time.Duration(offset)), cost) != nil {
-			return ledgerDay{}, rg.ErrUnreliable
-		}
-	}
-	for stamp, cost := range d.legacy {
-		if ledgerKey(stamp) != ledgerKey(at) || cost == nil || d.buckets.Record(stamp, cost) != nil {
-			return ledgerDay{}, rg.ErrUnreliable
-		}
-	}
-	sum := rg.ResourceCost{}
-	for _, bucket := range d.buckets {
-		if increment(sum, bucket.Cost) != nil {
-			return ledgerDay{}, rg.ErrUnreliable
-		}
-	}
-	if !maps.Equal(sum, d.totals) {
-		return ledgerDay{}, rg.ErrUnreliable
+	if err := decodeLedgerBuckets(&d, at); err != nil {
+		return ledgerDay{}, err
 	}
 	return d, nil
 }
@@ -302,6 +311,50 @@ func (s *Store) Get(ctx context.Context, id string) (rg.Reservation, error) {
 	return r, err
 }
 
+func validCreateReservation(r rg.Reservation, claims []rg.Claim, state rg.State) bool {
+	return r.State == rg.Open && !r.StartBlocked && r.StartedAt == nil && r.SettledAt == nil && len(r.Actual) == 0 && len(r.Reserved) > 0 && !r.ValidUntil.IsZero() && len(claims) > 0 && len(claims) == len(r.Periods) && state.Version != math.MaxInt64
+}
+
+func (s *Store) applyCreateClaim(ctx context.Context, b *batch, r rg.Reservation, claim rg.Claim, state rg.State) error {
+	c, err := s.counters(ctx, claim.Period)
+	if err != nil {
+		return err
+	}
+	if err := state.CheckCounter(claim.Period, c); err != nil {
+		return err
+	}
+	if c.Version != claim.Version {
+		return rg.ErrConflict
+	}
+	for name, maxBefore := range claim.MaxClaimed {
+		if c.Claimed[name] > maxBefore {
+			return &rg.QuotaError{Resource: name}
+		}
+	}
+	if c.Claimed == nil {
+		c.Claimed = rg.ResourceCost{}
+	}
+	if err := increment(c.Claimed, r.Reserved); err != nil {
+		return err
+	}
+	return b.saveCounters(claim.Period, c, claim.MaxClaimed)
+}
+
+func (s *Store) applyCreateClaims(ctx context.Context, b *batch, r rg.Reservation, claims []rg.Claim, state rg.State) error {
+	seen := map[string]bool{}
+	for _, claim := range claims {
+		key := claim.Period
+		if key == "" || seen[key] || !slices.Contains(r.Periods, key) {
+			return rg.ErrInvalid
+		}
+		seen[key] = true
+		if err := s.applyCreateClaim(ctx, b, r, claim, state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim, state rg.State) (rg.Reservation, error) {
 	var zero rg.Reservation
 	if r.ID == "" {
@@ -311,7 +364,7 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 	if !errors.Is(err, rg.ErrNotFound) {
 		return stored, err
 	}
-	if r.State != rg.Open || r.StartBlocked || r.StartedAt != nil || r.SettledAt != nil || len(r.Actual) > 0 || len(r.Reserved) == 0 || r.ValidUntil.IsZero() || len(claims) == 0 || len(claims) != len(r.Periods) || state.Version == math.MaxInt64 {
+	if !validCreateReservation(r, claims, state) {
 		return zero, rg.ErrInvalid
 	}
 	cutoff, err := s.prepareState(ctx, &state)
@@ -320,37 +373,8 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 	}
 	b := s.batch()
 	b.put(key{"RSV", r.ID}, &r, 0)
-	seen := map[string]bool{}
-	for _, claim := range claims {
-		key := claim.Period
-		if key == "" || seen[key] || !slices.Contains(r.Periods, key) {
-			return zero, rg.ErrInvalid
-		}
-		seen[key] = true
-		c, err := s.counters(ctx, key)
-		if err != nil {
-			return zero, err
-		}
-		if err := state.CheckCounter(key, c); err != nil {
-			return zero, err
-		}
-		if c.Version != claim.Version {
-			return zero, rg.ErrConflict
-		}
-		for name, maxBefore := range claim.MaxClaimed {
-			if c.Claimed[name] > maxBefore {
-				return zero, &rg.QuotaError{Resource: name}
-			}
-		}
-		if c.Claimed == nil {
-			c.Claimed = rg.ResourceCost{}
-		}
-		if err := increment(c.Claimed, r.Reserved); err != nil {
-			return zero, err
-		}
-		if err := b.saveCounters(key, c, claim.MaxClaimed); err != nil {
-			return zero, err
-		}
+	if err := s.applyCreateClaims(ctx, b, r, claims, state); err != nil {
+		return zero, err
 	}
 	if err := s.prunePeriods(ctx, &state, cutoff, ""); err != nil {
 		return zero, err
@@ -370,6 +394,33 @@ func (s *Store) Create(ctx context.Context, r rg.Reservation, claims []rg.Claim,
 	}
 	r.Periods, r.Reserved, r.Actual = slices.Clone(r.Periods), maps.Clone(r.Reserved), maps.Clone(r.Actual)
 	return r, nil
+}
+
+func (s *Store) closeReservation(ctx context.Context, b *batch, stored, after rg.Reservation, version int64, state *rg.State) error {
+	change := stored.AccountingChange(after, state.LastActedAt)
+	if stored.State == rg.Open {
+		b.remove(key{openReservationPK, stored.ID}, version)
+	}
+	for _, period := range stored.Periods {
+		c, err := s.counters(ctx, period)
+		if err != nil {
+			return err
+		}
+		adjusted, err := c.Adjust(change.Reserved, change.Actual)
+		if err != nil {
+			return fmt.Errorf("adjust %s: %w", period, err)
+		}
+		if err := b.saveCounters(period, adjusted, nil); err != nil {
+			return err
+		}
+	}
+	if err := s.recordUsage(ctx, b, change); err != nil {
+		return err
+	}
+	if !change.Actual.IsZero() {
+		state.RecordLedgerDay(*change.SettledAt)
+	}
+	return nil
 }
 
 func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, state rg.State) error {
@@ -394,28 +445,8 @@ func (s *Store) Transition(ctx context.Context, before, after rg.Reservation, st
 	b := s.batch()
 	b.put(key{"RSV", stored.ID}, &after, version)
 	if after.State != rg.Open {
-		change := stored.AccountingChange(after, state.LastActedAt)
-		if stored.State == rg.Open {
-			b.remove(key{"RSV#OPEN", stored.ID}, version)
-		}
-		for _, period := range stored.Periods {
-			c, err := s.counters(ctx, period)
-			if err != nil {
-				return err
-			}
-			adjusted, err := c.Adjust(change.Reserved, change.Actual)
-			if err != nil {
-				return fmt.Errorf("adjust %s: %w", period, err)
-			}
-			if err := b.saveCounters(period, adjusted, nil); err != nil {
-				return err
-			}
-		}
-		if err := s.recordUsage(ctx, b, change); err != nil {
+		if err := s.closeReservation(ctx, b, stored, after, version, &state); err != nil {
 			return err
-		}
-		if !change.Actual.IsZero() {
-			state.RecordLedgerDay(*change.SettledAt)
 		}
 	}
 	b.put(governorKey(), &state, state.Version)
@@ -426,7 +457,7 @@ func (s *Store) ListExpired(ctx context.Context, now time.Time) ([]rg.Reservatio
 	cursor := ""
 	var out []rg.Reservation
 	for {
-		p, err := list[rg.Reservation](ctx, s, query{pk: "RSV#OPEN"}, 1000, cursor)
+		p, err := list[rg.Reservation](ctx, s, query{pk: openReservationPK}, 1000, cursor)
 		if err != nil {
 			return nil, err
 		}

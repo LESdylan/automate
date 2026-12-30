@@ -57,14 +57,20 @@ variable "telegram_token_param" {
 }
 
 variable "config" {
-  description = "Non-secret runtime settings encoded as JOBRADAR_CONFIG_JSON. Production requires governor.require_snapshot true so the function never runs without provider usage data."
+  description = "Non-secret runtime settings encoded as JOBRADAR_CONFIG_JSON. Production requires governor.require_snapshot true so the function never runs without provider usage data, unless free_plan is true."
   type        = any
   default     = {}
 
   validation {
-    condition     = try(jsondecode(jsonencode(var.config)).governor.require_snapshot == true, false)
-    error_message = "config must encode JSON whose governor.require_snapshot is true."
+    condition     = var.free_plan || try(jsondecode(jsonencode(var.config)).governor.require_snapshot == true, false)
+    error_message = "config must encode JSON whose governor.require_snapshot is true, unless free_plan is true."
   }
+}
+
+variable "free_plan" {
+  description = "True only while the AWS account is on the Free plan, which is not charged. It lets config leave governor.require_snapshot false, so the governor runs on its own ledger."
+  type        = bool
+  default     = false
 }
 
 variable "reserve_concurrency" {

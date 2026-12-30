@@ -35,6 +35,8 @@ func main() {
 
 const resetClockAction = "reset-clock"
 
+var errReported = errors.New("failure already reported")
+
 type cliOptions struct {
 	configPath string
 	command    string
@@ -74,14 +76,7 @@ func run(ctx context.Context, args []string, out, logs io.Writer) int {
 		return 1
 	}
 	defer func() { _ = r.Close() }()
-	err = dispatchRuntimeCommand(ctx, c, r, cli, out, logger)
-	if err != nil {
-		if cli.command != "tick" {
-			logger.ErrorContext(ctx, "command failed", "command", cli.command)
-		}
-		return 1
-	}
-	return 0
+	return dispatchRuntimeCommand(ctx, c, r, cli, out, logger)
 }
 
 func parseCLI(ctx context.Context, args []string, out io.Writer, logger *slog.Logger) (cliOptions, int, bool) {
@@ -207,19 +202,26 @@ func runStandaloneCommand(ctx context.Context, c config.Config, cli cliOptions, 
 	return true, 0
 }
 
-func dispatchRuntimeCommand(ctx context.Context, c config.Config, r *runtime.Runtime, cli cliOptions, out io.Writer, logger *slog.Logger) error {
+func dispatchRuntimeCommand(ctx context.Context, c config.Config, r *runtime.Runtime, cli cliOptions, out io.Writer, logger *slog.Logger) int {
+	var err error
 	switch cli.command {
 	case "tick":
-		_, err := r.Run(ctx)
-		return err
+		_, err = r.Run(ctx)
 	case "admin":
-		return admin(ctx, r, cli.action, cli.reason, cli.actor, out)
+		err = admin(ctx, r, cli.action, cli.reason, cli.actor, out)
 	case "serve", "mock":
-		return runServerCommand(ctx, c, r, cli.command, logger)
+		err = runServerCommand(ctx, c, r, cli.command, logger)
 	default:
 		logger.ErrorContext(ctx, "unknown command")
-		return errors.New("unknown command")
+		return 2
 	}
+	if err == nil {
+		return 0
+	}
+	if cli.command != "tick" && !errors.Is(err, errReported) {
+		logger.ErrorContext(ctx, "command failed", "command", cli.command)
+	}
+	return 1
 }
 
 func runServerCommand(ctx context.Context, c config.Config, r *runtime.Runtime, command string, logger *slog.Logger) error {
@@ -237,7 +239,7 @@ func runServerCommand(ctx context.Context, c config.Config, r *runtime.Runtime, 
 		api, apiErr := buildAPI(r, c)
 		if apiErr != nil {
 			logger.ErrorContext(ctx, "automation API initialization failed", "error", apiErr)
-			return apiErr
+			return errReported
 		}
 		h.Handle("/", api.Handler())
 		opts = append(opts, api.Apply)
@@ -245,7 +247,7 @@ func runServerCommand(ctx context.Context, c config.Config, r *runtime.Runtime, 
 	stopMetrics, metricsErr := startMetrics(ctx, c, r, logger)
 	if metricsErr != nil {
 		logger.ErrorContext(ctx, "metrics listener failed", "error", metricsErr)
-		return metricsErr
+		return errReported
 	}
 	schedule, listenErr := scheduler(ctx, r, c, logger)
 	if listenErr != nil {
@@ -254,7 +256,7 @@ func runServerCommand(ctx context.Context, c config.Config, r *runtime.Runtime, 
 		}
 		_ = l.Close()
 		logger.ErrorContext(ctx, "telegram webhook initialization failed", "error", listenErr)
-		return listenErr
+		return errReported
 	}
 	err = serve(ctx, l, h, schedule, logger, opts...)
 	if stopMetrics != nil {

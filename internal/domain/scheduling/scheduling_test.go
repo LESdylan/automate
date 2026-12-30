@@ -209,17 +209,19 @@ func TestSpecJitterAndBackoff(t *testing.T) {
 	}
 }
 
+type onSuccessCase struct {
+	name            string
+	source          sources.Source
+	jobs            int
+	wantState       sources.State
+	wantRate        *float64
+	wantReliability float64
+}
+
 func TestOnSuccess(t *testing.T) {
 	p := DefaultPolicy()
 	now := epoch()
-	for _, c := range []struct {
-		name            string
-		source          sources.Source
-		jobs            int
-		wantState       sources.State
-		wantRate        *float64
-		wantReliability float64
-	}{
+	for _, c := range []onSuccessCase{
 		{
 			name:            "initial inventory is not a sample",
 			source:          sources.Source{BaselineComplete: false, FailureCount: 2, State: sources.Backoff},
@@ -269,52 +271,59 @@ func TestOnSuccess(t *testing.T) {
 			wantReliability: 1,
 		},
 	} {
-		s := c.source
-		s.SourceID, s.CompanyID, s.Provider, s.Token = "lever:a", "co-a", sources.Lever, "a"
-		s.Priority, s.Host = sources.High, "host-a"
-		s.PublicationFrequency = ptr(3.0)
-		s.LastSuccessfulAt = ptr(now.Add(-time.Hour))
-		got := OnSuccess(p, s, now, c.jobs)
-		if got.State != c.wantState || got.FailureCount != 0 {
-			t.Errorf("%s: state %s failures %d", c.name, got.State, got.FailureCount)
-		}
-		if got.LastAttemptedAt == nil || !got.LastAttemptedAt.Equal(now) || got.LastSuccessfulAt == nil || !got.LastSuccessfulAt.Equal(now) {
-			t.Errorf("%s: attempt %v success %v", c.name, got.LastAttemptedAt, got.LastSuccessfulAt)
-		}
-		if c.wantRate == nil {
-			if got.RelevantJobRate != nil {
-				t.Errorf("%s: rate %v want unknown", c.name, *got.RelevantJobRate)
-			}
-		} else if !near(got.RelevantJobRate, *c.wantRate) {
-			t.Errorf("%s: rate %v want %v", c.name, got.RelevantJobRate, *c.wantRate)
-		}
-		if !near(got.Reliability, c.wantReliability) {
-			t.Errorf("%s: reliability %v want %v", c.name, got.Reliability, c.wantReliability)
-		}
-		if !near(got.PublicationFrequency, 3.0) {
-			t.Errorf("%s: publication frequency changed: %v", c.name, got.PublicationFrequency)
-		}
-		if s.FailureCount != c.source.FailureCount || s.State != c.source.State || s.RelevantJobRate != c.source.RelevantJobRate {
-			t.Errorf("%s: input mutated: %+v", c.name, s)
-		}
-		if err := got.Validate(); err != nil {
-			t.Errorf("%s: invalid source: %v", c.name, err)
-		}
+		checkOnSuccessCase(t, p, now, c)
 	}
+}
+
+func checkOnSuccessCase(t *testing.T, p Policy, now time.Time, c onSuccessCase) {
+	t.Helper()
+	s := c.source
+	s.SourceID, s.CompanyID, s.Provider, s.Token = "lever:a", "co-a", sources.Lever, "a"
+	s.Priority, s.Host = sources.High, "host-a"
+	s.PublicationFrequency = ptr(3.0)
+	s.LastSuccessfulAt = ptr(now.Add(-time.Hour))
+	got := OnSuccess(p, s, now, c.jobs)
+	if got.State != c.wantState || got.FailureCount != 0 {
+		t.Errorf("%s: state %s failures %d", c.name, got.State, got.FailureCount)
+	}
+	if got.LastAttemptedAt == nil || !got.LastAttemptedAt.Equal(now) || got.LastSuccessfulAt == nil || !got.LastSuccessfulAt.Equal(now) {
+		t.Errorf("%s: attempt %v success %v", c.name, got.LastAttemptedAt, got.LastSuccessfulAt)
+	}
+	if c.wantRate == nil {
+		if got.RelevantJobRate != nil {
+			t.Errorf("%s: rate %v want unknown", c.name, *got.RelevantJobRate)
+		}
+	} else if !near(got.RelevantJobRate, *c.wantRate) {
+		t.Errorf("%s: rate %v want %v", c.name, got.RelevantJobRate, *c.wantRate)
+	}
+	if !near(got.Reliability, c.wantReliability) {
+		t.Errorf("%s: reliability %v want %v", c.name, got.Reliability, c.wantReliability)
+	}
+	if !near(got.PublicationFrequency, 3.0) {
+		t.Errorf("%s: publication frequency changed: %v", c.name, got.PublicationFrequency)
+	}
+	if s.FailureCount != c.source.FailureCount || s.State != c.source.State || s.RelevantJobRate != c.source.RelevantJobRate {
+		t.Errorf("%s: input mutated: %+v", c.name, s)
+	}
+	if err := got.Validate(); err != nil {
+		t.Errorf("%s: invalid source: %v", c.name, err)
+	}
+}
+
+type onFailureCase struct {
+	name            string
+	source          sources.Source
+	retryAfter      time.Duration
+	wantState       sources.State
+	wantFailures    int64
+	wantReliability float64
+	wantCooldown    *time.Time
 }
 
 func TestOnFailure(t *testing.T) {
 	p := DefaultPolicy()
 	now := epoch()
-	for _, c := range []struct {
-		name            string
-		source          sources.Source
-		retryAfter      time.Duration
-		wantState       sources.State
-		wantFailures    int64
-		wantReliability float64
-		wantCooldown    *time.Time
-	}{
+	for _, c := range []onFailureCase{
 		{
 			name:            "first failure enters backoff",
 			source:          sources.Source{State: sources.Active},
@@ -367,41 +376,51 @@ func TestOnFailure(t *testing.T) {
 			wantReliability: 0,
 		},
 	} {
-		s := c.source
-		s.SourceID, s.CompanyID, s.Provider, s.Token = "lever:a", "co-a", sources.Lever, "a"
-		s.Priority, s.Host = sources.High, "host-a"
-		s.LastSuccessfulAt = ptr(now.Add(-time.Hour))
-		s.RelevantJobRate = ptr(3.0)
-		got := OnFailure(p, s, now, c.retryAfter)
-		if got.State != c.wantState || got.FailureCount != c.wantFailures {
-			t.Errorf("%s: state %s failures %d", c.name, got.State, got.FailureCount)
+		checkOnFailureCase(t, p, now, c)
+	}
+}
+
+func checkOnFailureCase(t *testing.T, p Policy, now time.Time, c onFailureCase) {
+	t.Helper()
+	s := c.source
+	s.SourceID, s.CompanyID, s.Provider, s.Token = "lever:a", "co-a", sources.Lever, "a"
+	s.Priority, s.Host = sources.High, "host-a"
+	s.LastSuccessfulAt = ptr(now.Add(-time.Hour))
+	s.RelevantJobRate = ptr(3.0)
+	got := OnFailure(p, s, now, c.retryAfter)
+	if got.State != c.wantState || got.FailureCount != c.wantFailures {
+		t.Errorf("%s: state %s failures %d", c.name, got.State, got.FailureCount)
+	}
+	if got.LastAttemptedAt == nil || !got.LastAttemptedAt.Equal(now) {
+		t.Errorf("%s: attempt %v", c.name, got.LastAttemptedAt)
+	}
+	if got.LastSuccessfulAt == nil || !got.LastSuccessfulAt.Equal(now.Add(-time.Hour)) {
+		t.Errorf("%s: success advanced to %v", c.name, got.LastSuccessfulAt)
+	}
+	if !near(got.Reliability, c.wantReliability) {
+		t.Errorf("%s: reliability %v want %v", c.name, got.Reliability, c.wantReliability)
+	}
+	if !near(got.RelevantJobRate, 3.0) {
+		t.Errorf("%s: relevant job rate changed: %v", c.name, got.RelevantJobRate)
+	}
+	checkCooldown(t, c.name, got.CooldownUntil, c.wantCooldown)
+	if s.FailureCount != c.source.FailureCount || s.State != c.source.State {
+		t.Errorf("%s: input mutated: %+v", c.name, s)
+	}
+	if err := got.Validate(); err != nil {
+		t.Errorf("%s: invalid source: %v", c.name, err)
+	}
+}
+
+func checkCooldown(t *testing.T, name string, got, want *time.Time) {
+	t.Helper()
+	switch {
+	case want == nil:
+		if got != nil {
+			t.Errorf("%s: unexpected cooldown %v", name, got)
 		}
-		if got.LastAttemptedAt == nil || !got.LastAttemptedAt.Equal(now) {
-			t.Errorf("%s: attempt %v", c.name, got.LastAttemptedAt)
-		}
-		if got.LastSuccessfulAt == nil || !got.LastSuccessfulAt.Equal(now.Add(-time.Hour)) {
-			t.Errorf("%s: success advanced to %v", c.name, got.LastSuccessfulAt)
-		}
-		if !near(got.Reliability, c.wantReliability) {
-			t.Errorf("%s: reliability %v want %v", c.name, got.Reliability, c.wantReliability)
-		}
-		if !near(got.RelevantJobRate, 3.0) {
-			t.Errorf("%s: relevant job rate changed: %v", c.name, got.RelevantJobRate)
-		}
-		switch {
-		case c.wantCooldown == nil:
-			if got.CooldownUntil != nil {
-				t.Errorf("%s: unexpected cooldown %v", c.name, got.CooldownUntil)
-			}
-		case got.CooldownUntil == nil || !got.CooldownUntil.Equal(*c.wantCooldown):
-			t.Errorf("%s: cooldown %v want %v", c.name, got.CooldownUntil, *c.wantCooldown)
-		}
-		if s.FailureCount != c.source.FailureCount || s.State != c.source.State {
-			t.Errorf("%s: input mutated: %+v", c.name, s)
-		}
-		if err := got.Validate(); err != nil {
-			t.Errorf("%s: invalid source: %v", c.name, err)
-		}
+	case got == nil || !got.Equal(*want):
+		t.Errorf("%s: cooldown %v want %v", name, got, *want)
 	}
 }
 

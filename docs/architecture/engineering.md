@@ -106,7 +106,9 @@ jobradar42/
 | `internal/infrastructure/httpfetch/` | Shared client, SSRF guards, redirect and body caps, retries, breaker, token bucket |
 | `internal/infrastructure/providers/` | Greenhouse, Lever, Ashby and RSS adapters and normalization |
 | `internal/infrastructure/dynamodb/` | Single-table adapter and the governor `Store` implementation |
-| `internal/infrastructure/sqlite/` | Mirrored schema, adapter and governor `Store` implementation |
+| `internal/infrastructure/sqlstore/` | The SQL adapter and governor `Store` implementation, written once; each database supplies a `Dialect` |
+| `internal/infrastructure/sqlite/` | Opens SQLite, its schema and migrations, and its `Dialect` |
+| `internal/infrastructure/postgres/` | Opens PostgreSQL, its schema and migrations, its retry rule and its `Dialect` |
 | `internal/infrastructure/telegram/` | `getUpdates`, `sendMessage`, offset handling, mocked endpoint for tests |
 | `internal/infrastructure/awsusage/` | `GetFreeTierUsage` adapter for the `UsageProvider` port |
 | `internal/infrastructure/adminapi/` | Private authenticated API for n8n and administration |

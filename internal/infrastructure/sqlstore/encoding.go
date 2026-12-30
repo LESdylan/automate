@@ -1,4 +1,4 @@
-package sqlite
+package sqlstore
 
 import (
 	"database/sql"
@@ -15,34 +15,50 @@ import (
 
 const timeLayout = "20060102150405.000000000"
 
-func stamp(t time.Time) string { return t.UTC().Format(timeLayout) }
+func Stamp(t time.Time) string { return t.UTC().Format(timeLayout) }
 
-func milliseconds(t time.Time) any {
-	if t.IsZero() {
-		return nil
-	}
-	return t.UnixMilli()
-}
-
-func millisecondsPtr(t *time.Time) any {
+func (d Dialect) timePtrArg(t *time.Time) any {
 	if t == nil {
 		return nil
 	}
-	return milliseconds(*t)
+	return d.TimeArg(*t)
 }
 
-func instant(v sql.NullInt64) time.Time {
-	if !v.Valid {
-		return time.Time{}
-	}
-	return time.UnixMilli(v.Int64).UTC()
+type nullTime struct {
+	scan  func(any) (time.Time, error)
+	value time.Time
+	valid bool
 }
 
-func instantPtr(v sql.NullInt64) *time.Time {
-	if !v.Valid {
+func (d Dialect) timeTarget() nullTime { return nullTime{scan: d.ScanTime} }
+
+func (n *nullTime) Scan(src any) error {
+	if src == nil {
+		n.valid = false
+		n.value = time.Time{}
 		return nil
 	}
-	t := time.UnixMilli(v.Int64).UTC()
+	t, err := n.scan(src)
+	if err != nil {
+		return err
+	}
+	n.value = t
+	n.valid = true
+	return nil
+}
+
+func (n nullTime) instant() time.Time {
+	if !n.valid {
+		return time.Time{}
+	}
+	return n.value
+}
+
+func (n nullTime) instantPtr() *time.Time {
+	if !n.valid {
+		return nil
+	}
+	t := n.value
 	return &t
 }
 
@@ -81,6 +97,28 @@ func optionalNumber(v *float64) any {
 	return *v
 }
 
+func optionalInteger(v *int64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+func optionalEnum[T ~string](v *T) any {
+	if v == nil {
+		return nil
+	}
+	return string(*v)
+}
+
+func enumPtr[T ~string](v sql.NullString) *T {
+	if !v.Valid {
+		return nil
+	}
+	t := T(v.String)
+	return &t
+}
+
 type encoder struct{ err error }
 
 func (e *encoder) json(v any) any {
@@ -107,7 +145,7 @@ func (d *decoder) json(v sql.NullString, dst any) {
 	}
 }
 
-func scope(name string, values ...string) string {
+func Scope(name string, values ...string) string {
 	for _, v := range values {
 		name += fmt.Sprintf("/%d:%s", len(v), v)
 	}
@@ -197,15 +235,15 @@ func splitMemberPointer(key string) (string, string, bool) {
 	return sourceID, externalID, true
 }
 
-func outboxKey(at time.Time, id string) string { return stamp(at) + "#" + id }
+func outboxKey(at time.Time, id string) string { return Stamp(at) + "#" + id }
 
-func splitOutboxKey(key string) (int64, string, bool) {
+func splitOutboxKey(key string) (time.Time, string, bool) {
 	if len(key) <= len(timeLayout) || key[len(timeLayout)] != '#' {
-		return 0, "", false
+		return time.Time{}, "", false
 	}
 	at, err := time.Parse(timeLayout, key[:len(timeLayout)])
 	if err != nil {
-		return 0, "", false
+		return time.Time{}, "", false
 	}
-	return at.UnixMilli(), key[len(timeLayout)+1:], true
+	return at.UTC(), key[len(timeLayout)+1:], true
 }

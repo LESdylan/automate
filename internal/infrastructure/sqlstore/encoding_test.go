@@ -1,4 +1,4 @@
-package postgres
+package sqlstore
 
 import (
 	"encoding/base64"
@@ -15,7 +15,7 @@ import (
 func encoded(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
 
 func TestBounds(t *testing.T) {
-	query := scope("sources")
+	query := Scope("sources")
 	for _, tc := range []struct {
 		name    string
 		after   string
@@ -27,7 +27,7 @@ func TestBounds(t *testing.T) {
 	}{
 		{"first page", "", "", 2, "", "", false},
 		{"resume", "", "", 2, encoded(query + "lever:b"), "lever:b", false},
-		{"foreign scope", "", "", 2, encoded(scope("members", "board") + "x"), "", true},
+		{"foreign scope", "", "", 2, encoded(Scope("members", "board") + "x"), "", true},
 		{"malformed", "", "", 2, "!", "", true},
 		{"zero limit", "", "", 0, "", "", true},
 		{"negative limit", "", "", -1, "", "", true},
@@ -52,7 +52,7 @@ func TestBounds(t *testing.T) {
 }
 
 func TestPageOf(t *testing.T) {
-	query := scope("sources")
+	query := Scope("sources")
 	rows := []entry[string]{{key: "a", value: "a"}, {key: "b", value: "b"}, {key: "c", value: "c"}}
 	for _, tc := range []struct {
 		name    string
@@ -90,7 +90,7 @@ func TestMatchKeyRoundTrip(t *testing.T) {
 		if err != nil || !got.Equal(at) {
 			t.Fatalf("got %v, %v, want %v", got, err, at)
 		}
-		if inverted != invert(stamp(at)) {
+		if inverted != invert(Stamp(at)) {
 			t.Fatalf("inverted %q", inverted)
 		}
 	}

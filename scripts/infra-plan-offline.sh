@@ -53,6 +53,7 @@ export CHECKPOINT_DISABLE=1
 terraform -chdir="$dir" init -backend=false -input=false -lockfile=readonly
 
 terraform -chdir="$dir" plan -input=false -refresh=false -lock=false \
+  -state="$tmp/terraform.tfstate" \
   -var offline=true \
   -var account_id=000000000000 \
   -var region=us-east-1 \

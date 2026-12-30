@@ -1,4 +1,4 @@
-package sqlite
+package sqlstore
 
 import (
 	"bytes"
@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	app "github.com/LESdylan/automate/internal/application"
@@ -17,29 +16,27 @@ import (
 
 const outboxColumns = "due_at, id, user_id, job_id, match_key, attempts, dispatch_state, payload, expires_at, version"
 
-const insertOutboxSQL = "INSERT INTO notification_outbox (" + outboxColumns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-
-func scanOutbox(row scanner) (candidates.NotificationOutbox, error) {
+func (d Dialect) scanOutbox(row scanner) (candidates.NotificationOutbox, error) {
 	var v candidates.NotificationOutbox
-	var due, expires sql.NullInt64
+	due, expires := d.timeTarget(), d.timeTarget()
 	if err := row.Scan(&due, &v.ID, &v.UserID, &v.JobID, &v.MatchKey, &v.Attempts, &v.DispatchState, &v.Payload, &expires, &v.Version); err != nil {
 		return candidates.NotificationOutbox{}, err
 	}
-	v.DueAt, v.ExpiresAt = instant(due), instant(expires)
+	v.DueAt, v.ExpiresAt = due.instant(), expires.instant()
 	return v, nil
 }
 
-func outboxRow(ctx context.Context, s session, due int64, id string) (candidates.NotificationOutbox, bool, error) {
-	v, err := scanOutbox(s.QueryRowContext(ctx, "SELECT "+outboxColumns+" FROM notification_outbox WHERE due_at = ? AND id = ?", due, id))
+func (db *DB) outboxRow(ctx context.Context, s session, due time.Time, id string) (candidates.NotificationOutbox, bool, error) {
+	v, err := db.dialect.scanOutbox(s.QueryRowContext(ctx, db.stmts.selectOutbox, db.dialect.TimeArg(due), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return candidates.NotificationOutbox{}, false, nil
 	}
 	return v, err == nil, err
 }
 
-func insertOutbox(ctx context.Context, s session, v candidates.NotificationOutbox) error {
-	return written(exec(ctx, s, insertOutboxSQL, milliseconds(v.DueAt), v.ID, v.UserID, v.JobID, v.MatchKey,
-		v.Attempts, v.DispatchState, v.Payload, milliseconds(v.ExpiresAt), v.Version))
+func (db *DB) insertOutbox(ctx context.Context, s session, v candidates.NotificationOutbox) error {
+	return written(db.exec(ctx, s, db.stmts.insertOutbox, db.dialect.TimeArg(v.DueAt), v.ID, v.UserID, v.JobID, v.MatchKey,
+		v.Attempts, v.DispatchState, v.Payload, db.dialect.TimeArg(v.ExpiresAt), v.Version))
 }
 
 func prepareOutboxIntent(row *candidates.NotificationOutbox, n *candidates.Notification) ([]byte, error) {
@@ -69,9 +66,9 @@ func prepareOutboxIntent(row *candidates.NotificationOutbox, n *candidates.Notif
 	return digest[:], nil
 }
 
-func checkOutboxIntent(ctx context.Context, tx *sql.Tx, id string, digest []byte) (bool, error) {
+func (db *DB) checkOutboxIntent(ctx context.Context, tx *sql.Tx, id string, digest []byte) (bool, error) {
 	var stored []byte
-	err := tx.QueryRowContext(ctx, "SELECT digest FROM notification_intents WHERE id = ?", id).Scan(&stored)
+	err := tx.QueryRowContext(ctx, db.stmts.selectOutboxIntent, id).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -84,19 +81,19 @@ func checkOutboxIntent(ctx context.Context, tx *sql.Tx, id string, digest []byte
 	return true, nil
 }
 
-func enqueueOutboxTx(ctx context.Context, tx *sql.Tx, row candidates.NotificationOutbox, n candidates.Notification, expectedMatch int64) error {
+func (db *DB) enqueueOutboxTx(ctx context.Context, tx *sql.Tx, row candidates.NotificationOutbox, n candidates.Notification, expectedMatch int64) error {
 	digest, err := prepareOutboxIntent(&row, &n)
 	if err != nil {
 		return err
 	}
-	if replay, err := checkOutboxIntent(ctx, tx, row.ID, digest); err != nil || replay {
+	if replay, err := db.checkOutboxIntent(ctx, tx, row.ID, digest); err != nil || replay {
 		return err
 	}
 	inverted, jobID, ok := splitMatchKey(row.MatchKey)
 	if !ok {
 		return app.ErrNotFound
 	}
-	m, err := matchRow(ctx, tx, row.UserID, inverted, jobID)
+	m, err := db.matchRow(ctx, tx, row.UserID, inverted, jobID)
 	if err != nil {
 		return err
 	}
@@ -107,13 +104,13 @@ func enqueueOutboxTx(ctx context.Context, tx *sql.Tx, row candidates.Notificatio
 		return app.ErrConflict
 	}
 	m.IntentID, m.Notification, m.Version = &row.ID, &n, m.Version+1
-	if err := saveMatch(ctx, tx, m, expectedMatch); err != nil {
+	if err := db.saveMatch(ctx, tx, m, expectedMatch); err != nil {
 		return err
 	}
-	if err := insertOutbox(ctx, tx, row); err != nil {
+	if err := db.insertOutbox(ctx, tx, row); err != nil {
 		return err
 	}
-	return written(exec(ctx, tx, "INSERT INTO notification_intents (id, digest, expires_at) VALUES (?, ?, ?)", row.ID, digest, milliseconds(row.ExpiresAt)))
+	return written(db.exec(ctx, tx, db.stmts.insertOutboxIntent, row.ID, digest, db.dialect.TimeArg(row.ExpiresAt)))
 }
 
 func (s store) Enqueue(ctx context.Context, row candidates.NotificationOutbox, n candidates.Notification, expectedMatch int64) error {
@@ -121,28 +118,32 @@ func (s store) Enqueue(ctx context.Context, row candidates.NotificationOutbox, n
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		return enqueueOutboxTx(ctx, tx, row, n, expectedMatch)
+		return s.db.enqueueOutboxTx(ctx, tx, row, n, expectedMatch)
 	})
 }
 
 func (s store) ListDue(ctx context.Context, through time.Time, limit int, cursor string) (app.Page[candidates.NotificationOutbox], error) {
-	query := scope("due", stamp(through))
-	after, err := bounds(query, "", stamp(through)+"$", limit, cursor)
+	query := Scope("due", Stamp(through))
+	after, err := bounds(query, "", Stamp(through)+"$", limit, cursor)
 	if err != nil {
 		return app.Page[candidates.NotificationOutbox]{}, err
 	}
-	due, id := int64(math.MinInt64), ""
+	due, id := s.db.dialect.MinTime, ""
 	if after != "" {
-		var ok bool
-		if due, id, ok = splitOutboxKey(after); !ok {
+		at, cursorID, ok := splitOutboxKey(after)
+		if !ok {
 			return app.Page[candidates.NotificationOutbox]{}, app.ErrInvalidCursor
 		}
+		id = cursorID
+		if !at.IsZero() {
+			due = s.db.dialect.TimeArg(at)
+		}
 	}
-	rows, err := s.db.handle.QueryContext(ctx, "SELECT "+outboxColumns+" FROM notification_outbox WHERE (due_at, id) > (?, ?) AND due_at <= ? ORDER BY due_at, id LIMIT ?", due, id, milliseconds(through), limit+1)
+	rows, err := s.db.handle.QueryContext(ctx, s.db.stmts.listDueOutbox, due, id, s.db.dialect.TimeArg(through), limit+1)
 	if err != nil {
 		return app.Page[candidates.NotificationOutbox]{}, fmt.Errorf("list due notifications: %w", err)
 	}
-	entries, err := collect(rows, scanOutbox, func(v candidates.NotificationOutbox) string { return outboxKey(v.DueAt, v.ID) })
+	entries, err := collect(rows, s.db.dialect.scanOutbox, func(v candidates.NotificationOutbox) string { return outboxKey(v.DueAt, v.ID) })
 	if err != nil {
 		return app.Page[candidates.NotificationOutbox]{}, err
 	}
@@ -158,7 +159,7 @@ func (s store) Claim(ctx context.Context, due time.Time, id string, expected int
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		v, found, err := outboxRow(ctx, tx, due.UnixMilli(), id)
+		v, found, err := s.db.outboxRow(ctx, tx, due, id)
 		if err != nil {
 			return err
 		}
@@ -166,14 +167,14 @@ func (s store) Claim(ctx context.Context, due time.Time, id string, expected int
 		if !found || !now.Before(v.ExpiresAt) {
 			return app.ErrNotFound
 		}
-		state, err := readState(ctx, tx)
+		state, err := s.db.readState(ctx, tx)
 		if err != nil {
 			return err
 		}
 		if v.Version != expected || v.DispatchState != "pending" || due.After(now) || state.state.Paused {
 			return app.ErrConflict
 		}
-		if err := written(exec(ctx, tx, "UPDATE notification_outbox SET dispatch_state = 'in_flight', attempts = attempts + 1, version = version + 1 WHERE due_at = ? AND id = ? AND version = ? AND dispatch_state = 'pending'", due.UnixMilli(), id, expected)); err != nil {
+		if err := written(s.db.exec(ctx, tx, s.db.stmts.claimOutbox, s.db.dialect.TimeArg(due), id, expected)); err != nil {
 			return err
 		}
 		v.DispatchState, v.Attempts, v.Version = "in_flight", v.Attempts+1, v.Version+1
@@ -199,17 +200,17 @@ func (s store) Fail(ctx context.Context, due time.Time, id string, expected int6
 	return s.finish(ctx, due, id, expected, "failed", at)
 }
 
-func applyOutboxFinish(ctx context.Context, tx *sql.Tx, v candidates.NotificationOutbox, m candidates.JobMatch, status string, at time.Time) error {
+func (db *DB) applyOutboxFinish(ctx context.Context, tx *sql.Tx, v candidates.NotificationOutbox, m candidates.JobMatch, status string, at time.Time) error {
 	n := *m.Notification
 	n.Status, n.Version = status, n.Version+1
 	if status == "delivered" || status == "failed" {
 		n.NotifiedAt = &at
 	}
 	m.Notification, m.Version = &n, m.Version+1
-	if err := saveMatch(ctx, tx, m, m.Version-1); err != nil {
+	if err := db.saveMatch(ctx, tx, m, m.Version-1); err != nil {
 		return err
 	}
-	if err := written(exec(ctx, tx, "DELETE FROM notification_outbox WHERE due_at = ? AND id = ?", milliseconds(v.DueAt), v.ID)); err != nil {
+	if err := written(db.exec(ctx, tx, db.stmts.deleteOutbox, db.dialect.TimeArg(v.DueAt), v.ID)); err != nil {
 		return err
 	}
 	if status == "delivered" || status == "failed" {
@@ -219,7 +220,7 @@ func applyOutboxFinish(ctx context.Context, tx *sql.Tx, v candidates.Notificatio
 		v.DueAt = at
 	}
 	v.DispatchState, v.Version = status, v.Version+1
-	return insertOutbox(ctx, tx, v)
+	return db.insertOutbox(ctx, tx, v)
 }
 
 type outboxFinish struct {
@@ -230,12 +231,12 @@ type outboxFinish struct {
 	at       time.Time
 }
 
-func finishOutboxTx(ctx context.Context, tx *sql.Tx, now func() time.Time, fin outboxFinish) error {
-	v, found, err := outboxRow(ctx, tx, fin.due.UnixMilli(), fin.id)
+func (db *DB) finishOutboxTx(ctx context.Context, tx *sql.Tx, fin outboxFinish) error {
+	v, found, err := db.outboxRow(ctx, tx, fin.due, fin.id)
 	if err != nil {
 		return err
 	}
-	if !found || !now().Before(v.ExpiresAt) {
+	if !found || !db.now().Before(v.ExpiresAt) {
 		return app.ErrNotFound
 	}
 	if v.Version != fin.expected || v.DispatchState != "in_flight" {
@@ -245,14 +246,14 @@ func finishOutboxTx(ctx context.Context, tx *sql.Tx, now func() time.Time, fin o
 	if !ok {
 		return app.ErrConflict
 	}
-	m, err := matchRow(ctx, tx, v.UserID, inverted, jobID)
+	m, err := db.matchRow(ctx, tx, v.UserID, inverted, jobID)
 	if err != nil {
 		return err
 	}
 	if m.Notification == nil || m.Notification.ID != fin.id || fin.status != "uncertain" && fin.at.IsZero() {
 		return app.ErrConflict
 	}
-	return applyOutboxFinish(ctx, tx, v, m, fin.status, fin.at)
+	return db.applyOutboxFinish(ctx, tx, v, m, fin.status, fin.at)
 }
 
 func (s store) finish(ctx context.Context, due time.Time, id string, expected int64, status string, at time.Time) error {
@@ -260,6 +261,6 @@ func (s store) finish(ctx context.Context, due time.Time, id string, expected in
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		return finishOutboxTx(ctx, tx, s.db.now, outboxFinish{due: due, id: id, expected: expected, status: status, at: at})
+		return s.db.finishOutboxTx(ctx, tx, outboxFinish{due: due, id: id, expected: expected, status: status, at: at})
 	})
 }

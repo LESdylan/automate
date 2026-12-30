@@ -283,22 +283,43 @@ func (s unreadable) LoadCounters(context.Context, []string, time.Time, time.Time
 }
 
 func TestFailClosed(t *testing.T) {
-	for _, reason := range []string{"ledger failure", "missing baseline"} {
-		t.Run(reason, func(t *testing.T) {
+	f := setup(t)
+	f.store = unreadable{f.store}
+	f.restart()
+	m, err := f.GetOperatingMode(f.ctx())
+	if m != rg.Paused {
+		t.Fatal(m)
+	}
+	check(t, err, rg.ErrUnreliable)
+	_, err = f.Reserve(f.ctx(), "id", units(1))
+	check(t, err, rg.ErrUnreliable)
+}
+
+func TestMissingSnapshotPausesWorkAndKeepsControl(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before func(*fixture)
+	}{
+		{"never sampled", func(*fixture) {}},
+		{"sampled in an earlier month", func(f *fixture) {
+			check(f.T, f.Reconcile(f.ctx(), f.snapshot(0, 0, 0)), nil)
+			f.now = f.now.Add(13 * time.Hour)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
-			if reason == "ledger failure" {
-				f.store = unreadable{f.store}
-			} else {
-				f.policy.RequireSnapshot = true
-			}
+			f.policy.RequireSnapshot = true
 			f.restart()
-			m, err := f.GetOperatingMode(f.ctx())
-			if m != rg.Paused {
-				t.Fatal(m)
-			}
-			check(t, err, rg.ErrUnreliable)
-			_, err = f.Reserve(f.ctx(), "id", units(1))
-			check(t, err, rg.ErrUnreliable)
+			tc.before(f)
+			f.mode(rg.Paused)
+			_, err := f.Reserve(f.ctx(), "work", units(1))
+			check(t, err, rg.ErrPaused)
+			_, err = f.ReserveEmergency(f.ctx(), "control", units(1))
+			check(t, err, nil)
+			check(t, f.Reconcile(f.ctx(), f.snapshot(0, 0, 0)), nil)
+			f.mode(rg.Paused)
+			f.now = f.now.Add(30 * time.Minute)
+			f.mode(rg.Critical)
 		})
 	}
 }
@@ -467,7 +488,11 @@ func TestInterruptedRecovery(t *testing.T) {
 			}
 			f.restart()
 			mode, err := f.GetOperatingMode(f.ctx())
-			check(t, err, rg.ErrUnreliable)
+			if interruption == "ledger" {
+				check(t, err, rg.ErrUnreliable)
+			} else {
+				check(t, err, nil)
+			}
 			if mode != rg.Paused {
 				t.Fatal(mode)
 			}

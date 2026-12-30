@@ -1,4 +1,4 @@
-package postgres
+package sqlstore
 
 import (
 	"context"
@@ -16,45 +16,40 @@ import (
 
 const eventColumns = "id, type, schema_version, occurred_at, correlation_id, user_id, idempotency_key, payload, expires_at"
 
-const insertEventSQL = "INSERT INTO integration_events (" + eventColumns + ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
-
-func scanEvent(row scanner) (events.Envelope, error) {
+func (d Dialect) scanEvent(row scanner) (events.Envelope, error) {
 	var v events.Envelope
 	var kind string
 	var userID sql.NullString
-	var occurred, expires sql.NullTime
+	occurred, expires := d.timeTarget(), d.timeTarget()
 	var payload []byte
 	if err := row.Scan(&v.ID, &kind, &v.SchemaVersion, &occurred, &v.CorrelationID, &userID, &v.IdempotencyKey, &payload, &expires); err != nil {
 		return events.Envelope{}, err
 	}
 	v.Type, v.UserID, v.Payload = events.Type(kind), text(userID), payload
-	v.OccurredAt, v.ExpiresAt = utc(occurred), utcPtr(expires)
+	v.OccurredAt, v.ExpiresAt = occurred.instant(), expires.instantPtr()
 	return v, nil
 }
 
-func eventRow(ctx context.Context, s session, id string) (events.Envelope, bool, error) {
-	v, err := scanEvent(s.QueryRowContext(ctx, "SELECT "+eventColumns+" FROM integration_events WHERE id = $1 FOR UPDATE", id))
+func (db *DB) eventRow(ctx context.Context, s session, id string) (events.Envelope, bool, error) {
+	v, err := db.dialect.scanEvent(s.QueryRowContext(ctx, db.stmts.selectEvent, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return events.Envelope{}, false, nil
 	}
 	return v, err == nil, err
 }
 
-func pruneEvents(ctx context.Context, s session, now time.Time, limit int64) (int64, string, error) {
+func (db *DB) pruneEvents(ctx context.Context, s session, now time.Time, limit int64) (int64, string, error) {
 	var lost string
-	if err := s.QueryRowContext(ctx,
-		"SELECT COALESCE(MAX(id), '') FROM (SELECT id FROM integration_events WHERE expires_at <= $1 ORDER BY expires_at, id LIMIT $2) AS expired",
-		instant(now), limit).Scan(&lost); err != nil {
+	at := db.dialect.TimeArg(now)
+	if err := s.QueryRowContext(ctx, db.stmts.selectExpiredMaxEvent, at, limit).Scan(&lost); err != nil {
 		return 0, "", fmt.Errorf("scan expired events: %w", err)
 	}
-	deleted, err := exec(ctx, s,
-		"DELETE FROM integration_events WHERE id IN (SELECT id FROM integration_events WHERE expires_at <= $1 ORDER BY expires_at, id LIMIT $2)",
-		instant(now), limit)
+	deleted, err := db.exec(ctx, s, db.stmts.deleteExpiredEvents, at, limit)
 	if err != nil {
 		return 0, "", err
 	}
 	if deleted > 0 && lost != "" {
-		if _, err := exec(ctx, s, "UPDATE system_state SET events_lost_through = greatest(events_lost_through, $1) WHERE state_key = 'STATE'", lost); err != nil {
+		if _, err := db.exec(ctx, s, db.stmts.updateEventsLost, lost); err != nil {
 			return 0, "", err
 		}
 	}
@@ -62,7 +57,7 @@ func pruneEvents(ctx context.Context, s session, now time.Time, limit int64) (in
 }
 
 func (s store) reconcileEvents(ctx context.Context, tx *sql.Tx, row stateRow) (stateRow, error) {
-	_, lost, err := pruneEvents(ctx, tx, s.db.now(), math.MaxInt64)
+	_, lost, err := s.db.pruneEvents(ctx, tx, s.db.now(), math.MaxInt64)
 	if err != nil {
 		return row, err
 	}
@@ -73,15 +68,15 @@ func (s store) reconcileEvents(ctx context.Context, tx *sql.Tx, row stateRow) (s
 	row.lostThrough = max(row.lostThrough, lost)
 	if row.state.EventCount != count {
 		row.state.EventCount, row.state.Version = count, row.state.Version+1
-		if err := saveState(ctx, tx, row); err != nil {
+		if err := s.db.saveState(ctx, tx, row); err != nil {
 			return row, err
 		}
 	}
 	return row, nil
 }
 
-func checkEventUnique(ctx context.Context, tx *sql.Tx, e events.Envelope, transition bool) (bool, error) {
-	old, found, err := eventRow(ctx, tx, e.ID)
+func (db *DB) checkEventUnique(ctx context.Context, tx *sql.Tx, e events.Envelope, transition bool) (bool, error) {
+	old, found, err := db.eventRow(ctx, tx, e.ID)
 	if err != nil {
 		return false, err
 	}
@@ -92,7 +87,7 @@ func checkEventUnique(ctx context.Context, tx *sql.Tx, e events.Envelope, transi
 		return false, app.ErrConflict
 	}
 	var key string
-	err = tx.QueryRowContext(ctx, "SELECT id FROM integration_events WHERE idempotency_key = $1", e.IdempotencyKey).Scan(&key)
+	err = tx.QueryRowContext(ctx, db.stmts.selectEventIdempotency, e.IdempotencyKey).Scan(&key)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("read idempotency key: %w", err)
 	}
@@ -102,9 +97,9 @@ func checkEventUnique(ctx context.Context, tx *sql.Tx, e events.Envelope, transi
 	return false, nil
 }
 
-func insertAndTrimEvent(ctx context.Context, tx *sql.Tx, e events.Envelope, count int64) (int64, string, error) {
-	if _, err := exec(ctx, tx, insertEventSQL, e.ID, string(e.Type), e.SchemaVersion, instant(e.OccurredAt),
-		e.CorrelationID, optionalText(e.UserID), e.IdempotencyKey, []byte(e.Payload), instantPtr(e.ExpiresAt)); err != nil {
+func (db *DB) insertAndTrimEvent(ctx context.Context, tx *sql.Tx, e events.Envelope, count int64) (int64, string, error) {
+	if _, err := db.exec(ctx, tx, db.stmts.insertEvent, e.ID, string(e.Type), e.SchemaVersion, db.dialect.TimeArg(e.OccurredAt),
+		e.CorrelationID, optionalText(e.UserID), e.IdempotencyKey, []byte(e.Payload), db.dialect.timePtrArg(e.ExpiresAt)); err != nil {
 		return 0, "", err
 	}
 	count++
@@ -115,7 +110,7 @@ func insertAndTrimEvent(ctx context.Context, tx *sql.Tx, e events.Envelope, coun
 	if err := tx.QueryRowContext(ctx, "SELECT id FROM integration_events WHERE id > '' ORDER BY id LIMIT 1").Scan(&oldest); err != nil {
 		return 0, "", fmt.Errorf("read oldest event: %w", err)
 	}
-	if err := written(exec(ctx, tx, "DELETE FROM integration_events WHERE id = $1", oldest)); err != nil {
+	if err := written(db.exec(ctx, tx, db.stmts.deleteEvent, oldest)); err != nil {
 		return 0, "", err
 	}
 	return count - 1, oldest, nil
@@ -130,18 +125,18 @@ func (s store) appendEvent(ctx context.Context, tx *sql.Tx, row stateRow, e even
 	if e.ExpiresAt == nil || e.ExpiresAt.After(expiry) {
 		e.ExpiresAt = &expiry
 	}
-	if replay, err := checkEventUnique(ctx, tx, e, transition); err != nil || replay {
+	if replay, err := s.db.checkEventUnique(ctx, tx, e, transition); err != nil || replay {
 		return err
 	}
 	now := s.db.now()
-	deleted, lost, err := pruneEvents(ctx, tx, now, math.MaxInt64)
+	deleted, lost, err := s.db.pruneEvents(ctx, tx, now, math.MaxInt64)
 	if err != nil {
 		return err
 	}
 	row.lostThrough = max(row.lostThrough, lost)
 	count := row.state.EventCount - deleted
 	if now.Before(*e.ExpiresAt) {
-		nextCount, trimmed, err := insertAndTrimEvent(ctx, tx, e, count)
+		nextCount, trimmed, err := s.db.insertAndTrimEvent(ctx, tx, e, count)
 		if err != nil {
 			return err
 		}
@@ -151,7 +146,7 @@ func (s store) appendEvent(ctx context.Context, tx *sql.Tx, row stateRow, e even
 		row.lostThrough = max(row.lostThrough, e.ID)
 	}
 	row.state.EventCount, row.state.Version = count, row.state.Version+1
-	return saveState(ctx, tx, row)
+	return s.db.saveState(ctx, tx, row)
 }
 
 func (s store) AppendEvent(ctx context.Context, e events.Envelope) error {
@@ -159,7 +154,7 @@ func (s store) AppendEvent(ctx context.Context, e events.Envelope) error {
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		row, err := readState(ctx, tx)
+		row, err := s.db.readState(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -175,7 +170,7 @@ func (s store) AppendTransition(ctx context.Context, state domain.SystemState, e
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		row, err := readState(ctx, tx)
+		row, err := s.db.readState(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -200,13 +195,13 @@ func (s store) ListEvents(ctx context.Context, after string, limit int, cursor s
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
-	query := scope("events", after)
+	query := Scope("events", after)
 	key, err := resume(query, after, cursor)
 	if err != nil {
 		return out, err
 	}
 	err = s.db.write(ctx, func(tx *sql.Tx) error {
-		row, err := readState(ctx, tx)
+		row, err := s.db.readState(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -220,11 +215,11 @@ func (s store) ListEvents(ctx context.Context, after string, limit int, cursor s
 		if limit <= 0 {
 			return app.ErrInvalidCursor
 		}
-		rows, err := tx.QueryContext(ctx, "SELECT "+eventColumns+" FROM integration_events WHERE id > $1 ORDER BY id LIMIT $2", key, limit+1)
+		rows, err := tx.QueryContext(ctx, s.db.stmts.listEvents, key, limit+1)
 		if err != nil {
 			return fmt.Errorf("list events: %w", err)
 		}
-		entries, err := collect(rows, scanEvent, func(e events.Envelope) string { return e.ID })
+		entries, err := collect(rows, s.db.dialect.scanEvent, func(e events.Envelope) string { return e.ID })
 		if err != nil {
 			return err
 		}

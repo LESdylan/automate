@@ -106,7 +106,9 @@ jobradar42/
 | `internal/infrastructure/httpfetch/` | Shared client, SSRF guards, redirect and body caps, retries, breaker, token bucket |
 | `internal/infrastructure/providers/` | Greenhouse, Lever, Ashby and RSS adapters and normalization |
 | `internal/infrastructure/dynamodb/` | Single-table adapter and the governor `Store` implementation |
-| `internal/infrastructure/sqlite/` | Mirrored schema, adapter and governor `Store` implementation |
+| `internal/infrastructure/sqlstore/` | The SQL adapter and governor `Store` implementation, written once; each database supplies a `Dialect` |
+| `internal/infrastructure/sqlite/` | Opens SQLite, its schema and migrations, and its `Dialect` |
+| `internal/infrastructure/postgres/` | Opens PostgreSQL, its schema and migrations, its retry rule and its `Dialect` |
 | `internal/infrastructure/telegram/` | `getUpdates`, `sendMessage`, offset handling, mocked endpoint for tests |
 | `internal/infrastructure/awsusage/` | `GetFreeTierUsage` adapter for the `UsageProvider` port |
 | `internal/infrastructure/adminapi/` | Private authenticated API for n8n and administration |
@@ -321,7 +323,7 @@ Local Prometheus-compatible [metrics](metrics.md) exist for `serve`, off by defa
 | Lambda JSON logging with system log level WARN suppresses platform START/END/REPORT lines | Unverified assumption (facts.md item 6); duration is measured by the application, so the measure does not depend on it |
 | Whether the Lambda allowance is shared between x86 and Arm, and current per-GB-second prices | Unverified assumption (facts.md item 2); the budget is computed as if shared and no paid price is quoted |
 | Whether secondary-index capacity counts against the DynamoDB allowance | Unverified assumption (facts.md item 3), assumed yes; no secondary index is created |
-| Whether calling `GetFreeTierUsage` is free and how fresh its data is (assumed up to 24 h late) | Unverified assumption (facts.md item 4) |
+| How fresh `GetFreeTierUsage` data is (assumed up to 24 h late); calls are free of charge ([AWS announcement, 2023-11-26](https://aws.amazon.com/about-aws/whats-new/2023/11/aws-free-tier-usage-getfreetierusage-api)) | Unverified assumption (facts.md item 4) |
 | The 100 GB monthly data-transfer-out allowance | Unverified assumption (facts.md item 5) |
 | Average job-board response size (assumed 150 KB) and fetch latency (assumed 400 ms) | Unverified assumption (facts.md item 10); request and byte counters replace it with measurement |
 | Real rate limits, ETag and Last-Modified support of Greenhouse, Lever and Ashby | Unverified assumption (facts.md item 7) |

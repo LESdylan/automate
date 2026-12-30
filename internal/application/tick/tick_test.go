@@ -295,3 +295,23 @@ func assertControlIntegration(t *testing.T, name, outcome string, mode rg.Operat
 		t.Fatal(report, err)
 	}
 }
+
+func TestMissingSnapshotStillRunsControlSteps(t *testing.T) {
+	f := setup(t)
+	clock := memory.FixedClock{Time: f.now}
+	store := memstore.New()
+	g, err := rg.New(store, clock.Now, rg.Policy{RequireSnapshot: true, Limits: []rg.Limit{{Resource: "requests", Period: "month", Class: "billing", Limit: 100}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.deps.Governor, f.deps.Reservations = g, store
+	var calls []string
+	record := func(name string) func(context.Context, *tick.Run) error {
+		return func(context.Context, *tick.Run) error { calls = append(calls, name); return nil }
+	}
+	worker := tick.New(f.cfg, f.deps, step{name: "poll", control: true, run: record("poll")}, step{name: "work", run: record("work")})
+	report, err := worker.Execute(t.Context(), "slot", f.now)
+	if err != nil || report.Outcome != "skipped_paused" || !slices.Equal(calls, []string{"poll"}) {
+		t.Fatalf("outcome %q, calls %v, err %v", report.Outcome, calls, err)
+	}
+}

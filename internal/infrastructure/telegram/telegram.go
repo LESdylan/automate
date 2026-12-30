@@ -231,6 +231,29 @@ func (c *Client) decodeEnvelope(method string, status int, raw []byte) (json.Raw
 	return envelope.Result, nil
 }
 
+func CheckHTML(text string) error {
+	for {
+		_, after, found := strings.Cut(text, "<")
+		if !found {
+			return nil
+		}
+		name := strings.TrimPrefix(after, "/")
+		end := strings.IndexAny(name, " >")
+		if end < 0 || !supportedTag(name[:end]) {
+			return invalid("sendMessage", "text has a < that does not open a supported tag")
+		}
+		text = after
+	}
+}
+
+func supportedTag(name string) bool {
+	switch name {
+	case "a", "b", "blockquote", "code", "del", "em", "i", "ins", "pre", "s", "span", "strike", "strong", "tg-emoji", "tg-spoiler", "tg-time", "u":
+		return true
+	}
+	return false
+}
+
 func validateMessage(m app.Message) error {
 	switch {
 	case m.Text == "":
@@ -239,6 +262,9 @@ func validateMessage(m app.Message) error {
 		return invalid("sendMessage", "text is longer than 4096 characters")
 	case len(m.Buttons) > maxButtonRows:
 		return invalid("sendMessage", "more than 8 button rows")
+	}
+	if err := CheckHTML(m.Text); err != nil {
+		return err
 	}
 	for _, row := range m.Buttons {
 		if err := validateButtonRow(row); err != nil {

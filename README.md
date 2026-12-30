@@ -1,4 +1,11 @@
-# JobRadar42
+# automate
+
+Personal automation that runs on free servers. A watcher on AWS checks job boards and notifies on
+Telegram, GitHub holds the code and ships it, and AI agents run only on the owner's own computer.
+The design is the [Relay architecture](docs/architecture/relay.md); the watcher is built, the AI
+side is not yet.
+
+## The watcher: JobRadar
 
 A personal job discovery and notification engine. It polls employer job boards, scores new
 openings against a configurable candidate profile, and sends the relevant ones to Telegram.
@@ -35,6 +42,8 @@ The [Helm chart](docs/runbooks/kubernetes.md#optional-features) configures these
 
 ## Where to start
 
+- [Relay architecture](docs/architecture/relay.md): which server does what, how they connect and
+  what is built.
 - [Feasibility study](docs/architecture/feasibility-study.md): verdict, requirements, roadmap and
   the map of every design document.
 - [Cost model](docs/architecture/cost-model.md): what fits the free allowances and what does not.

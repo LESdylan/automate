@@ -24,7 +24,7 @@ locals {
   function_arn        = "arn:${var.partition}:lambda:${var.region}:${var.account_id}:function:${local.function_name}"
   schedule_arn        = "arn:${var.partition}:scheduler:${var.region}:${var.account_id}:schedule:${local.schedule_group}/${local.schedule_name}"
   log_group_arn       = "arn:${var.partition}:logs:${var.region}:${var.account_id}:log-group:${local.log_group_name}"
-  parameter_arns      = [for n in var.parameter_names : "arn:${var.partition}:ssm:${var.region}:${var.account_id}:parameter/${n}"]
+  parameter_arns      = [for n in var.parameter_names : "arn:${var.partition}:ssm:${var.region}:${var.account_id}:parameter/${trimprefix(n, "/")}"]
   runtime_role_arn    = "arn:${var.partition}:iam::${var.account_id}:role/${local.runtime_role_name}"
   scheduler_role_arn  = "arn:${var.partition}:iam::${var.account_id}:role/${local.scheduler_role_name}"
   deployment_role_arn = "arn:${var.partition}:iam::${var.account_id}:role/${local.deployment_role_name}"

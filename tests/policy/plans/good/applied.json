@@ -1,0 +1,608 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.budgets.aws_budgets_budget.cost",
+      "type": "aws_budgets_budget",
+      "name": "cost",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "auto_adjust_data": [],
+          "budget_type": "COST",
+          "limit_amount": "1",
+          "limit_unit": "USD",
+          "name": "jobradar-production-cost",
+          "notification": [
+            {
+              "comparison_operator": "GREATER_THAN",
+              "notification_type": "ACTUAL",
+              "subscriber_email_addresses": [
+                "alerts@example.com"
+              ],
+              "subscriber_sns_topic_arns": [],
+              "threshold": 1,
+              "threshold_type": "PERCENTAGE"
+            },
+            {
+              "comparison_operator": "GREATER_THAN",
+              "notification_type": "FORECASTED",
+              "subscriber_email_addresses": [
+                "alerts@example.com"
+              ],
+              "subscriber_sns_topic_arns": [],
+              "threshold": 100,
+              "threshold_type": "PERCENTAGE"
+            }
+          ],
+          "planned_limit": [],
+          "tags": null,
+          "time_period_end": "2087-06-15_00:00",
+          "time_unit": "MONTHLY"
+        },
+        "after_unknown": {
+          "account_id": true,
+          "arn": true,
+          "auto_adjust_data": [],
+          "cost_filter": true,
+          "cost_types": true,
+          "id": true,
+          "name_prefix": true,
+          "notification": [
+            {
+              "subscriber_email_addresses": [
+                false
+              ],
+              "subscriber_sns_topic_arns": []
+            },
+            {
+              "subscriber_email_addresses": [
+                false
+              ],
+              "subscriber_sns_topic_arns": []
+            }
+          ],
+          "planned_limit": [],
+          "tags_all": true,
+          "time_period_start": true
+        }
+      }
+    },
+    {
+      "address": "module.dynamodb.aws_dynamodb_table.protected[0]",
+      "type": "aws_dynamodb_table",
+      "name": "protected",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "attribute": [
+            {
+              "name": "PK",
+              "type": "S"
+            },
+            {
+              "name": "SK",
+              "type": "S"
+            }
+          ],
+          "billing_mode": "PROVISIONED",
+          "deletion_protection_enabled": null,
+          "global_secondary_index": [],
+          "hash_key": "PK",
+          "import_table": [],
+          "local_secondary_index": [],
+          "name": "jobradar-production",
+          "on_demand_throughput": [],
+          "point_in_time_recovery": [
+            {
+              "enabled": false
+            }
+          ],
+          "range_key": "SK",
+          "read_capacity": 10,
+          "replica": [],
+          "restore_date_time": null,
+          "restore_source_name": null,
+          "restore_source_table_arn": null,
+          "restore_to_latest_time": null,
+          "stream_enabled": false,
+          "table_class": null,
+          "tags": null,
+          "timeouts": null,
+          "ttl": [
+            {
+              "attribute_name": "ttl",
+              "enabled": true
+            }
+          ],
+          "write_capacity": 15
+        },
+        "after_unknown": {
+          "arn": true,
+          "attribute": [
+            {},
+            {}
+          ],
+          "global_secondary_index": [],
+          "id": true,
+          "import_table": [],
+          "local_secondary_index": [],
+          "on_demand_throughput": [],
+          "point_in_time_recovery": [
+            {
+              "recovery_period_in_days": true
+            }
+          ],
+          "replica": [],
+          "server_side_encryption": true,
+          "stream_arn": true,
+          "stream_label": true,
+          "stream_view_type": true,
+          "tags_all": true,
+          "ttl": [
+            {}
+          ]
+        }
+      }
+    },
+    {
+      "address": "module.github_oidc.aws_iam_openid_connect_provider.github[0]",
+      "type": "aws_iam_openid_connect_provider",
+      "name": "github",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "client_id_list": [
+            "sts.amazonaws.com"
+          ],
+          "tags": null,
+          "url": "https://token.actions.githubusercontent.com"
+        },
+        "after_unknown": {
+          "arn": true,
+          "client_id_list": [
+            false
+          ],
+          "id": true,
+          "tags_all": true,
+          "thumbprint_list": true
+        }
+      }
+    },
+    {
+      "address": "module.github_oidc.aws_iam_role.deployment",
+      "type": "aws_iam_role",
+      "name": "deployment",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\"token.actions.githubusercontent.com:aud\":\"sts.amazonaws.com\",\"token.actions.githubusercontent.com:sub\":\"repo:LESdylan/automate:environment:production\"}},\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com\"}}],\"Version\":\"2012-10-17\"}",
+          "description": null,
+          "force_detach_policies": false,
+          "max_session_duration": 3600,
+          "name": "jobradar-production-deploy",
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "inline_policy": [
+            {
+              "name": "jobradar-production-deploy-policy",
+              "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":[\"dynamodb:CreateTable\",\"dynamodb:DescribeTable\",\"dynamodb:UpdateTable\",\"dynamodb:DeleteTable\",\"dynamodb:DescribeTimeToLive\",\"dynamodb:UpdateTimeToLive\",\"dynamodb:DescribeContinuousBackups\",\"dynamodb:UpdateContinuousBackups\",\"dynamodb:ListTagsOfResource\",\"dynamodb:TagResource\",\"dynamodb:UntagResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:dynamodb:us-east-1:000000000000:table/jobradar-production\"},{\"Action\":[\"lambda:CreateFunction\",\"lambda:GetFunction\",\"lambda:GetFunctionConfiguration\",\"lambda:UpdateFunctionCode\",\"lambda:UpdateFunctionConfiguration\",\"lambda:DeleteFunction\",\"lambda:PutFunctionConcurrency\",\"lambda:DeleteFunctionConcurrency\",\"lambda:GetFunctionEventInvokeConfig\",\"lambda:PutFunctionEventInvokeConfig\",\"lambda:DeleteFunctionEventInvokeConfig\",\"lambda:TagResource\",\"lambda:UntagResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:lambda:us-east-1:000000000000:function:jobradar-production-discovery\"},{\"Action\":[\"logs:CreateLogGroup\",\"logs:DescribeLogGroups\",\"logs:PutRetentionPolicy\",\"logs:DeleteLogGroup\",\"logs:TagResource\",\"logs:UntagResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:logs:us-east-1:000000000000:log-group:/aws/lambda/jobradar-production-discovery\"},{\"Action\":[\"scheduler:CreateSchedule\",\"scheduler:GetSchedule\",\"scheduler:UpdateSchedule\",\"scheduler:DeleteSchedule\",\"scheduler:TagResource\",\"scheduler:UntagResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:scheduler:us-east-1:000000000000:schedule:default/jobradar-production-tick\"},{\"Action\":[\"iam:GetRole\",\"iam:GetRolePolicy\",\"iam:ListRolePolicies\",\"iam:ListAttachedRolePolicies\"],\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:iam::000000000000:role/jobradar-production-runtime\",\"arn:aws:iam::000000000000:role/jobradar-production-scheduler\"]},{\"Action\":\"iam:PassRole\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":[\"lambda.amazonaws.com\",\"scheduler.amazonaws.com\"]}},\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:iam::000000000000:role/jobradar-production-runtime\",\"arn:aws:iam::000000000000:role/jobradar-production-scheduler\"]}]}"
+            }
+          ]
+        },
+        "after_unknown": {
+          "arn": true,
+          "create_date": true,
+          "id": true,
+          "managed_policy_arns": true,
+          "name_prefix": true,
+          "tags_all": true,
+          "unique_id": true
+        }
+      }
+    },
+    {
+      "address": "module.github_oidc.aws_iam_role.plan",
+      "type": "aws_iam_role",
+      "name": "plan",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\"token.actions.githubusercontent.com:aud\":\"sts.amazonaws.com\",\"token.actions.githubusercontent.com:sub\":[\"repo:LESdylan/automate:ref:refs/heads/main\",\"repo:LESdylan/automate:pull_request\"]}},\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com\"}}],\"Version\":\"2012-10-17\"}",
+          "description": null,
+          "force_detach_policies": false,
+          "max_session_duration": 3600,
+          "name": "jobradar-production-plan",
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "inline_policy": [
+            {
+              "name": "jobradar-production-plan-policy",
+              "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":[\"dynamodb:DescribeTable\",\"dynamodb:DescribeTimeToLive\",\"dynamodb:DescribeContinuousBackups\",\"dynamodb:ListTagsOfResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:dynamodb:us-east-1:000000000000:table/jobradar-production\"},{\"Action\":[\"lambda:GetFunction\",\"lambda:GetFunctionConfiguration\",\"lambda:GetFunctionEventInvokeConfig\",\"lambda:GetFunctionConcurrency\",\"lambda:ListTags\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:lambda:us-east-1:000000000000:function:jobradar-production-discovery\"},{\"Action\":[\"logs:DescribeLogGroups\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:logs:us-east-1:000000000000:log-group:/aws/lambda/jobradar-production-discovery\"},{\"Action\":[\"scheduler:GetSchedule\",\"scheduler:ListTagsForResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:scheduler:us-east-1:000000000000:schedule:default/jobradar-production-tick\"},{\"Action\":[\"iam:GetRole\",\"iam:GetRolePolicy\",\"iam:ListRolePolicies\",\"iam:ListAttachedRolePolicies\"],\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:iam::000000000000:role/jobradar-production-runtime\",\"arn:aws:iam::000000000000:role/jobradar-production-scheduler\",\"arn:aws:iam::000000000000:role/jobradar-production-deploy\",\"arn:aws:iam::000000000000:role/jobradar-production-plan\"]}]}"
+            }
+          ]
+        },
+        "after_unknown": {
+          "arn": true,
+          "create_date": true,
+          "id": true,
+          "managed_policy_arns": true,
+          "name_prefix": true,
+          "tags_all": true,
+          "unique_id": true
+        }
+      }
+    },
+    {
+      "address": "module.github_oidc.aws_iam_role_policy.deployment",
+      "type": "aws_iam_role_policy",
+      "name": "deployment",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "name": "jobradar-production-deploy-policy",
+          "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":[\"dynamodb:CreateTable\",\"dynamodb:DescribeTable\",\"dynamodb:UpdateTable\",\"dynamodb:DeleteTable\",\"dynamodb:DescribeTimeToLive\",\"dynamodb:UpdateTimeToLive\",\"dynamodb:DescribeContinuousBackups\",\"dynamodb:UpdateContinuousBackups\",\"dynamodb:ListTagsOfResource\",\"dynamodb:TagResource\",\"dynamodb:UntagResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:dynamodb:us-east-1:000000000000:table/jobradar-production\"},{\"Action\":[\"lambda:CreateFunction\",\"lambda:GetFunction\",\"lambda:GetFunctionConfiguration\",\"lambda:UpdateFunctionCode\",\"lambda:UpdateFunctionConfiguration\",\"lambda:DeleteFunction\",\"lambda:PutFunctionConcurrency\",\"lambda:DeleteFunctionConcurrency\",\"lambda:GetFunctionEventInvokeConfig\",\"lambda:PutFunctionEventInvokeConfig\",\"lambda:DeleteFunctionEventInvokeConfig\",\"lambda:TagResource\",\"lambda:UntagResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:lambda:us-east-1:000000000000:function:jobradar-production-discovery\"},{\"Action\":[\"logs:CreateLogGroup\",\"logs:DescribeLogGroups\",\"logs:PutRetentionPolicy\",\"logs:DeleteLogGroup\",\"logs:TagResource\",\"logs:UntagResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:logs:us-east-1:000000000000:log-group:/aws/lambda/jobradar-production-discovery\"},{\"Action\":[\"scheduler:CreateSchedule\",\"scheduler:GetSchedule\",\"scheduler:UpdateSchedule\",\"scheduler:DeleteSchedule\",\"scheduler:TagResource\",\"scheduler:UntagResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:scheduler:us-east-1:000000000000:schedule:default/jobradar-production-tick\"},{\"Action\":[\"iam:GetRole\",\"iam:GetRolePolicy\",\"iam:ListRolePolicies\",\"iam:ListAttachedRolePolicies\"],\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:iam::000000000000:role/jobradar-production-runtime\",\"arn:aws:iam::000000000000:role/jobradar-production-scheduler\"]},{\"Action\":\"iam:PassRole\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":[\"lambda.amazonaws.com\",\"scheduler.amazonaws.com\"]}},\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:iam::000000000000:role/jobradar-production-runtime\",\"arn:aws:iam::000000000000:role/jobradar-production-scheduler\"]}]}",
+          "role": "jobradar-production-deploy"
+        },
+        "after_unknown": {
+          "id": true,
+          "name_prefix": true
+        }
+      }
+    },
+    {
+      "address": "module.github_oidc.aws_iam_role_policy.plan",
+      "type": "aws_iam_role_policy",
+      "name": "plan",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "name": "jobradar-production-plan-policy",
+          "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":[\"dynamodb:DescribeTable\",\"dynamodb:DescribeTimeToLive\",\"dynamodb:DescribeContinuousBackups\",\"dynamodb:ListTagsOfResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:dynamodb:us-east-1:000000000000:table/jobradar-production\"},{\"Action\":[\"lambda:GetFunction\",\"lambda:GetFunctionConfiguration\",\"lambda:GetFunctionEventInvokeConfig\",\"lambda:GetFunctionConcurrency\",\"lambda:ListTags\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:lambda:us-east-1:000000000000:function:jobradar-production-discovery\"},{\"Action\":[\"logs:DescribeLogGroups\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:logs:us-east-1:000000000000:log-group:/aws/lambda/jobradar-production-discovery\"},{\"Action\":[\"scheduler:GetSchedule\",\"scheduler:ListTagsForResource\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:scheduler:us-east-1:000000000000:schedule:default/jobradar-production-tick\"},{\"Action\":[\"iam:GetRole\",\"iam:GetRolePolicy\",\"iam:ListRolePolicies\",\"iam:ListAttachedRolePolicies\"],\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:iam::000000000000:role/jobradar-production-runtime\",\"arn:aws:iam::000000000000:role/jobradar-production-scheduler\",\"arn:aws:iam::000000000000:role/jobradar-production-deploy\",\"arn:aws:iam::000000000000:role/jobradar-production-plan\"]}]}",
+          "role": "jobradar-production-plan"
+        },
+        "after_unknown": {
+          "id": true,
+          "name_prefix": true
+        }
+      }
+    },
+    {
+      "address": "module.iam.aws_iam_role.runtime",
+      "type": "aws_iam_role",
+      "name": "runtime",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+          "description": null,
+          "force_detach_policies": false,
+          "max_session_duration": 3600,
+          "name": "jobradar-production-runtime",
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "inline_policy": [
+            {
+              "name": "jobradar-production-runtime-policy",
+              "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":[\"dynamodb:GetItem\",\"dynamodb:BatchGetItem\",\"dynamodb:Query\",\"dynamodb:PutItem\",\"dynamodb:UpdateItem\",\"dynamodb:DeleteItem\",\"dynamodb:TransactWriteItems\",\"dynamodb:ConditionCheckItem\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:dynamodb:us-east-1:000000000000:table/jobradar-production\"},{\"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:logs:us-east-1:000000000000:log-group:/aws/lambda/jobradar-production-discovery:*\"},{\"Action\":[\"ssm:GetParameter\",\"ssm:GetParameters\"],\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:ssm:us-east-1:000000000000:parameter/jobradar/production/telegram-token\"]},{\"Action\":\"freetier:GetFreeTierUsage\",\"Effect\":\"Allow\",\"Resource\":\"*\"},{\"Action\":[\"scheduler:GetSchedule\",\"scheduler:UpdateSchedule\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:scheduler:us-east-1:000000000000:schedule:default/jobradar-production-tick\"},{\"Action\":\"iam:PassRole\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":\"scheduler.amazonaws.com\"}},\"Effect\":\"Allow\",\"Resource\":\"arn:aws:iam::000000000000:role/jobradar-production-scheduler\"}]}"
+            }
+          ]
+        },
+        "after_unknown": {
+          "arn": true,
+          "create_date": true,
+          "id": true,
+          "managed_policy_arns": true,
+          "name_prefix": true,
+          "tags_all": true,
+          "unique_id": true
+        }
+      }
+    },
+    {
+      "address": "module.iam.aws_iam_role.scheduler",
+      "type": "aws_iam_role",
+      "name": "scheduler",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"000000000000\",\"aws:SourceArn\":\"arn:aws:scheduler:us-east-1:000000000000:schedule-group/default\"}},\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"scheduler.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+          "description": null,
+          "force_detach_policies": false,
+          "max_session_duration": 3600,
+          "name": "jobradar-production-scheduler",
+          "path": "/",
+          "permissions_boundary": null,
+          "tags": null,
+          "inline_policy": [
+            {
+              "name": "jobradar-production-scheduler-policy",
+              "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":\"lambda:InvokeFunction\",\"Effect\":\"Allow\",\"Resource\":\"arn:aws:lambda:us-east-1:000000000000:function:jobradar-production-discovery\"}]}"
+            }
+          ]
+        },
+        "after_unknown": {
+          "arn": true,
+          "create_date": true,
+          "id": true,
+          "managed_policy_arns": true,
+          "name_prefix": true,
+          "tags_all": true,
+          "unique_id": true
+        }
+      }
+    },
+    {
+      "address": "module.iam.aws_iam_role_policy.runtime",
+      "type": "aws_iam_role_policy",
+      "name": "runtime",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "name": "jobradar-production-runtime-policy",
+          "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":[\"dynamodb:GetItem\",\"dynamodb:BatchGetItem\",\"dynamodb:Query\",\"dynamodb:PutItem\",\"dynamodb:UpdateItem\",\"dynamodb:DeleteItem\",\"dynamodb:TransactWriteItems\",\"dynamodb:ConditionCheckItem\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:dynamodb:us-east-1:000000000000:table/jobradar-production\"},{\"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:logs:us-east-1:000000000000:log-group:/aws/lambda/jobradar-production-discovery:*\"},{\"Action\":[\"ssm:GetParameter\",\"ssm:GetParameters\"],\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:ssm:us-east-1:000000000000:parameter/jobradar/production/telegram-token\"]},{\"Action\":\"freetier:GetFreeTierUsage\",\"Effect\":\"Allow\",\"Resource\":\"*\"},{\"Action\":[\"scheduler:GetSchedule\",\"scheduler:UpdateSchedule\"],\"Effect\":\"Allow\",\"Resource\":\"arn:aws:scheduler:us-east-1:000000000000:schedule:default/jobradar-production-tick\"},{\"Action\":\"iam:PassRole\",\"Condition\":{\"StringEquals\":{\"iam:PassedToService\":\"scheduler.amazonaws.com\"}},\"Effect\":\"Allow\",\"Resource\":\"arn:aws:iam::000000000000:role/jobradar-production-scheduler\"}]}",
+          "role": "jobradar-production-runtime"
+        },
+        "after_unknown": {
+          "id": true,
+          "name_prefix": true
+        }
+      }
+    },
+    {
+      "address": "module.iam.aws_iam_role_policy.scheduler",
+      "type": "aws_iam_role_policy",
+      "name": "scheduler",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "name": "jobradar-production-scheduler-policy",
+          "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":\"lambda:InvokeFunction\",\"Effect\":\"Allow\",\"Resource\":\"arn:aws:lambda:us-east-1:000000000000:function:jobradar-production-discovery\"}]}",
+          "role": "jobradar-production-scheduler"
+        },
+        "after_unknown": {
+          "id": true,
+          "name_prefix": true
+        }
+      }
+    },
+    {
+      "address": "module.lambda.aws_lambda_function.this",
+      "type": "aws_lambda_function",
+      "name": "this",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "architectures": [
+            "arm64"
+          ],
+          "code_signing_config_arn": null,
+          "dead_letter_config": [],
+          "description": null,
+          "environment": [
+            {
+              "variables": {
+                "JOBRADAR_CONFIG_JSON": "{\"governor\":{\"require_snapshot\":true}}",
+                "JOBRADAR_SCHEDULE_NAME": "jobradar-production-tick",
+                "JOBRADAR_TABLE": "jobradar-production",
+                "JOBRADAR_TELEGRAM_TOKEN_PARAM": "/jobradar/production/telegram-token"
+              }
+            }
+          ],
+          "ephemeral_storage": [
+            {
+              "size": 512
+            }
+          ],
+          "file_system_config": [],
+          "filename": "/tmp/tmp.RFUFHdsBvO/bootstrap.zip",
+          "function_name": "jobradar-production-discovery",
+          "handler": "bootstrap",
+          "image_config": [],
+          "image_uri": null,
+          "kms_key_arn": null,
+          "layers": null,
+          "logging_config": [
+            {
+              "application_log_level": null,
+              "log_format": "JSON",
+              "log_group": "/aws/lambda/jobradar-production-discovery",
+              "system_log_level": null
+            }
+          ],
+          "memory_size": 256,
+          "package_type": "Zip",
+          "publish": false,
+          "replace_security_groups_on_destroy": null,
+          "replacement_security_group_ids": null,
+          "reserved_concurrent_executions": -1,
+          "role": "arn:aws:iam::000000000000:role/jobradar-production-runtime",
+          "runtime": "provided.al2023",
+          "s3_bucket": null,
+          "s3_key": null,
+          "s3_object_version": null,
+          "skip_destroy": false,
+          "snap_start": [],
+          "source_code_hash": "0n7wD8dY5XnWsdQQPYqk/eECRx4V4Cba6d5ABfw4v08=",
+          "tags": null,
+          "timeout": 15,
+          "timeouts": null,
+          "vpc_config": []
+        },
+        "after_unknown": {
+          "architectures": [
+            false
+          ],
+          "arn": true,
+          "code_sha256": true,
+          "dead_letter_config": [],
+          "environment": [
+            {
+              "variables": {}
+            }
+          ],
+          "ephemeral_storage": [
+            {}
+          ],
+          "file_system_config": [],
+          "id": true,
+          "image_config": [],
+          "invoke_arn": true,
+          "last_modified": true,
+          "logging_config": [
+            {}
+          ],
+          "qualified_arn": true,
+          "qualified_invoke_arn": true,
+          "signing_job_arn": true,
+          "signing_profile_version_arn": true,
+          "snap_start": [],
+          "source_code_size": true,
+          "tags_all": true,
+          "tracing_config": true,
+          "version": true,
+          "vpc_config": []
+        }
+      }
+    },
+    {
+      "address": "module.lambda.aws_lambda_function_event_invoke_config.this",
+      "type": "aws_lambda_function_event_invoke_config",
+      "name": "this",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "destination_config": [],
+          "function_name": "jobradar-production-discovery",
+          "maximum_event_age_in_seconds": 60,
+          "maximum_retry_attempts": 0,
+          "qualifier": null
+        },
+        "after_unknown": {
+          "destination_config": [],
+          "id": true
+        }
+      }
+    },
+    {
+      "address": "module.observability.aws_cloudwatch_log_group.this",
+      "type": "aws_cloudwatch_log_group",
+      "name": "this",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "kms_key_id": null,
+          "name": "/aws/lambda/jobradar-production-discovery",
+          "retention_in_days": 7,
+          "skip_destroy": false,
+          "tags": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "id": true,
+          "log_group_class": true,
+          "name_prefix": true,
+          "tags_all": true
+        }
+      }
+    },
+    {
+      "address": "module.scheduler.aws_scheduler_schedule.this",
+      "type": "aws_scheduler_schedule",
+      "name": "this",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "description": null,
+          "end_date": null,
+          "flexible_time_window": [
+            {
+              "maximum_window_in_minutes": null,
+              "mode": "OFF"
+            }
+          ],
+          "group_name": "default",
+          "kms_key_arn": null,
+          "name": "jobradar-production-tick",
+          "schedule_expression": "rate(1 minute)",
+          "schedule_expression_timezone": "UTC",
+          "start_date": null,
+          "state": "DISABLED",
+          "target": [
+            {
+              "arn": "arn:aws:lambda:us-east-1:000000000000:function:jobradar-production-discovery",
+              "dead_letter_config": [],
+              "ecs_parameters": [],
+              "eventbridge_parameters": [],
+              "input": null,
+              "kinesis_parameters": [],
+              "retry_policy": [
+                {
+                  "maximum_event_age_in_seconds": 60,
+                  "maximum_retry_attempts": 0
+                }
+              ],
+              "role_arn": "arn:aws:iam::000000000000:role/jobradar-production-scheduler",
+              "sagemaker_pipeline_parameters": [],
+              "sqs_parameters": []
+            }
+          ]
+        },
+        "after_unknown": {
+          "arn": true,
+          "flexible_time_window": [
+            {}
+          ],
+          "id": true,
+          "name_prefix": true,
+          "target": [
+            {
+              "dead_letter_config": [],
+              "ecs_parameters": [],
+              "eventbridge_parameters": [],
+              "kinesis_parameters": [],
+              "retry_policy": [
+                {}
+              ],
+              "sagemaker_pipeline_parameters": [],
+              "sqs_parameters": []
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

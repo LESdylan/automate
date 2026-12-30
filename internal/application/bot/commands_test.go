@@ -12,6 +12,7 @@ import (
 	"github.com/LESdylan/automate/internal/domain/applications"
 	"github.com/LESdylan/automate/internal/domain/sources"
 	"github.com/LESdylan/automate/internal/infrastructure/memory"
+	"github.com/LESdylan/automate/internal/infrastructure/telegram"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
@@ -23,7 +24,7 @@ func TestCommands(t *testing.T) {
 		absent []string
 	}{
 		{name: "start", text: "/start", want: []string{"/help", "/latest", "/top", "/saved", "/applied", "/preferences", "/companies", "/addcompany", "/removecompany", "/sources", "/stats", "/health", "/budget", "/pause", "/resume"}},
-		{name: "help", text: "/help", want: []string{"/latest", "/addcompany <provider> <token>", "/pause [reason]"}},
+		{name: "help", text: "/help", want: []string{"/latest", "/addcompany &lt;provider&gt; &lt;token&gt;", "/pause [reason]"}},
 		{name: "latest", text: "/latest", want: []string{"Latest matches", "Backend Engineer", "50/100"}},
 		{name: "top", text: "/top", want: []string{"Top matches", "Platform Engineer", "90/100"}},
 		{name: "saved", text: "/saved", want: []string{"Saved jobs", "Backend Engineer"}, absent: []string{"Platform Engineer"}},
@@ -303,5 +304,21 @@ func TestCommandSendFailureSurfaces(t *testing.T) {
 	}
 	if got := f.state.recorded(); len(got) != 0 {
 		t.Errorf("the offset advanced past an unanswered command: %v", got)
+	}
+}
+
+func TestRefusedReplyDoesNotBlockLaterCommands(t *testing.T) {
+	f := newBotFixture(t)
+	f.messenger.sendErr = &telegram.Error{Method: "sendMessage", Code: 400, Description: "Bad Request: chat not found"}
+	f.messenger.updates = []app.Update{
+		{ID: 1, UserID: allowedUser, ChatID: allowedUser, Text: "/help"},
+		{ID: 2, UserID: allowedUser, ChatID: allowedUser, Text: "/help"},
+	}
+	step := bot.New(f.deps, f.cfg)
+	if err := step.Run(t.Context(), &tick.Run{Mode: rg.Normal}); err != nil {
+		t.Fatalf("a reply Telegram refuses for good must not fail the step: %v", err)
+	}
+	if got := f.state.recorded(); len(got) != 2 || got[1] != 3 {
+		t.Errorf("the offset must pass both updates: %v", got)
 	}
 }

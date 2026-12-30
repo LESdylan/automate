@@ -1,4 +1,4 @@
-package sqlite
+package sqlstore
 
 import (
 	"context"
@@ -13,34 +13,19 @@ import (
 	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
-func optionalEnum[T ~string](v *T) any {
-	if v == nil {
-		return nil
-	}
-	return string(*v)
-}
-
-func enumPtr[T ~string](v sql.NullString) *T {
-	if !v.Valid {
-		return nil
-	}
-	t := T(v.String)
-	return &t
-}
-
 func live(v jobs.Job, now time.Time) bool {
 	return v.Version != 0 && (v.ExpiresAt == nil || now.Before(*v.ExpiresAt)) &&
 		(v.ExpiredAt == nil || now.Before(v.ExpiredAt.Add(90*24*time.Hour)))
 }
 
-func jobLive(version, expires, expired sql.NullInt64, now time.Time) bool {
+func jobLive(version sql.NullInt64, expires, expired nullTime, now time.Time) bool {
 	if !version.Valid || version.Int64 == 0 {
 		return false
 	}
-	if expires.Valid && !now.Before(time.UnixMilli(expires.Int64).UTC()) {
+	if expires.valid && !now.Before(expires.value) {
 		return false
 	}
-	if expired.Valid && !now.Before(time.UnixMilli(expired.Int64).UTC().Add(90*24*time.Hour)) {
+	if expired.valid && !now.Before(expired.value.Add(90*24*time.Hour)) {
 		return false
 	}
 	return true
@@ -48,19 +33,15 @@ func jobLive(version, expires, expired sql.NullInt64, now time.Time) bool {
 
 const jobColumns = "job_id, external_id, source_id, company_id, company_name, original_application_url, canonical_url, title, excerpt, required_skills, preferred_skills, experience_min_years, experience_max_years, seniority, employment_type, category, languages, location, country, remote_policy, remote_eligibility_restrictions, salary_min, salary_max, currency, salary_period, published_at, provider_updated_at, first_observed_at, last_observed_at, last_updated_at, content_hash, status, expired_at, expires_at, repost_of, possible_duplicate_of, relocation_support, version"
 
-const insertJob = "INSERT INTO jobs (" + jobColumns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(job_id) DO UPDATE SET external_id = excluded.external_id, source_id = excluded.source_id, company_id = excluded.company_id, company_name = excluded.company_name, original_application_url = excluded.original_application_url, canonical_url = excluded.canonical_url, title = excluded.title, excerpt = excluded.excerpt, required_skills = excluded.required_skills, preferred_skills = excluded.preferred_skills, experience_min_years = excluded.experience_min_years, experience_max_years = excluded.experience_max_years, seniority = excluded.seniority, employment_type = excluded.employment_type, category = excluded.category, languages = excluded.languages, location = excluded.location, country = excluded.country, remote_policy = excluded.remote_policy, remote_eligibility_restrictions = excluded.remote_eligibility_restrictions, salary_min = excluded.salary_min, salary_max = excluded.salary_max, currency = excluded.currency, salary_period = excluded.salary_period, published_at = excluded.published_at, provider_updated_at = excluded.provider_updated_at, first_observed_at = excluded.first_observed_at, last_observed_at = excluded.last_observed_at, last_updated_at = excluded.last_updated_at, content_hash = excluded.content_hash, status = excluded.status, expired_at = excluded.expired_at, expires_at = excluded.expires_at, repost_of = excluded.repost_of, possible_duplicate_of = excluded.possible_duplicate_of, relocation_support = excluded.relocation_support, version = 1 WHERE jobs.version = 0"
-
-const updateJob = "UPDATE jobs SET external_id = ?, source_id = ?, company_id = ?, company_name = ?, original_application_url = ?, canonical_url = ?, title = ?, excerpt = ?, required_skills = ?, preferred_skills = ?, experience_min_years = ?, experience_max_years = ?, seniority = ?, employment_type = ?, category = ?, languages = ?, location = ?, country = ?, remote_policy = ?, remote_eligibility_restrictions = ?, salary_min = ?, salary_max = ?, currency = ?, salary_period = ?, published_at = ?, provider_updated_at = ?, first_observed_at = ?, last_observed_at = ?, last_updated_at = ?, content_hash = ?, status = ?, expired_at = ?, expires_at = ?, repost_of = ?, possible_duplicate_of = ?, relocation_support = ?, version = version + 1 WHERE job_id = ? AND version = ?"
-
-func scanJob(row scanner) (jobs.Job, error) {
+func (d Dialect) scanJob(row scanner) (jobs.Job, error) {
 	var v jobs.Job
 	var original, canonical, title, excerpt, required, preferred sql.NullString
 	var minYears, maxYears sql.NullFloat64
 	var seniority, employment, category, languages, location sql.NullString
 	var country, remote, restrictions sql.NullString
 	var salaryMin, salaryMax, currency, period sql.NullString
-	var published, providerUpdated, expiredAt, expiresAt sql.NullInt64
-	var firstObserved, lastObserved, lastUpdated sql.NullInt64
+	published, providerUpdated, expiredAt, expiresAt := d.timeTarget(), d.timeTarget(), d.timeTarget(), d.timeTarget()
+	firstObserved, lastObserved, lastUpdated := d.timeTarget(), d.timeTarget(), d.timeTarget()
 	var repost, possible sql.NullString
 	var status string
 	err := row.Scan(&v.JobID, &v.ExternalID, &v.SourceID, &v.CompanyID, &v.CompanyName,
@@ -72,29 +53,29 @@ func scanJob(row scanner) (jobs.Job, error) {
 	if err != nil {
 		return jobs.Job{}, err
 	}
-	var d decoder
-	d.json(required, &v.RequiredSkills)
-	d.json(preferred, &v.PreferredSkills)
-	d.json(languages, &v.Languages)
-	d.json(location, &v.Location)
-	d.json(restrictions, &v.RemoteEligibilityRestrictions)
-	if d.err != nil {
-		return jobs.Job{}, d.err
+	var dec decoder
+	dec.json(required, &v.RequiredSkills)
+	dec.json(preferred, &v.PreferredSkills)
+	dec.json(languages, &v.Languages)
+	dec.json(location, &v.Location)
+	dec.json(restrictions, &v.RemoteEligibilityRestrictions)
+	if dec.err != nil {
+		return jobs.Job{}, dec.err
 	}
 	v.OriginalApplicationURL, v.CanonicalURL, v.Title, v.Excerpt = text(original), text(canonical), text(title), text(excerpt)
 	v.ExperienceMinYears, v.ExperienceMaxYears = number(minYears), number(maxYears)
 	v.Seniority, v.EmploymentType, v.Category = enumPtr[jobs.Seniority](seniority), enumPtr[jobs.EmploymentType](employment), text(category)
 	v.Country, v.RemotePolicy = text(country), enumPtr[jobs.RemotePolicy](remote)
 	v.SalaryMin, v.SalaryMax, v.Currency, v.SalaryPeriod = text(salaryMin), text(salaryMax), text(currency), enumPtr[jobs.SalaryPeriod](period)
-	v.PublishedAt, v.ProviderUpdatedAt = instantPtr(published), instantPtr(providerUpdated)
-	v.FirstObservedAt, v.LastObservedAt, v.LastUpdatedAt = instant(firstObserved), instant(lastObserved), instant(lastUpdated)
+	v.PublishedAt, v.ProviderUpdatedAt = published.instantPtr(), providerUpdated.instantPtr()
+	v.FirstObservedAt, v.LastObservedAt, v.LastUpdatedAt = firstObserved.instant(), lastObserved.instant(), lastUpdated.instant()
 	v.Status = jobs.Status(status)
-	v.ExpiredAt, v.ExpiresAt = instantPtr(expiredAt), instantPtr(expiresAt)
+	v.ExpiredAt, v.ExpiresAt = expiredAt.instantPtr(), expiresAt.instantPtr()
 	v.RepostOf, v.PossibleDuplicateOf = text(repost), text(possible)
 	return v, nil
 }
 
-func jobValues(e *encoder, v jobs.Job) []any {
+func (d Dialect) jobValues(e *encoder, v jobs.Job) []any {
 	return []any{
 		v.ExternalID, v.SourceID, v.CompanyID, v.CompanyName,
 		optionalText(v.OriginalApplicationURL), optionalText(v.CanonicalURL), optionalText(v.Title), optionalText(v.Excerpt),
@@ -104,28 +85,28 @@ func jobValues(e *encoder, v jobs.Job) []any {
 		e.json(v.Languages), e.json(v.Location),
 		optionalText(v.Country), optionalEnum(v.RemotePolicy), e.json(v.RemoteEligibilityRestrictions),
 		optionalText(v.SalaryMin), optionalText(v.SalaryMax), optionalText(v.Currency), optionalEnum(v.SalaryPeriod),
-		millisecondsPtr(v.PublishedAt), millisecondsPtr(v.ProviderUpdatedAt),
-		milliseconds(v.FirstObservedAt), milliseconds(v.LastObservedAt), milliseconds(v.LastUpdatedAt),
-		v.ContentHash, string(v.Status), millisecondsPtr(v.ExpiredAt), millisecondsPtr(v.ExpiresAt),
+		d.timePtrArg(v.PublishedAt), d.timePtrArg(v.ProviderUpdatedAt),
+		d.TimeArg(v.FirstObservedAt), d.TimeArg(v.LastObservedAt), d.TimeArg(v.LastUpdatedAt),
+		v.ContentHash, string(v.Status), d.timePtrArg(v.ExpiredAt), d.timePtrArg(v.ExpiresAt),
 		optionalText(v.RepostOf), optionalText(v.PossibleDuplicateOf), v.RelocationSupport,
 	}
 }
 
-func jobRow(ctx context.Context, s session, id string) (jobs.Job, error) {
-	v, err := scanJob(s.QueryRowContext(ctx, sqlSelect+jobColumns+" FROM jobs WHERE job_id = ?", id))
+func (db *DB) jobRow(ctx context.Context, s session, query, id string) (jobs.Job, error) {
+	v, err := db.dialect.scanJob(s.QueryRowContext(ctx, query, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return jobs.Job{}, nil
 	}
 	return v, err
 }
 
-func writeJob(ctx context.Context, s session, v jobs.Job, expected int64) error {
+func (db *DB) writeJob(ctx context.Context, s session, v jobs.Job, expected int64) error {
 	var e encoder
-	vals := jobValues(&e, v)
+	vals := db.dialect.jobValues(&e, v)
 	if e.err != nil {
 		return e.err
 	}
-	return put(ctx, s, expected, insertJob, updateJob, vals, v.JobID)
+	return db.put(ctx, s, expected, db.stmts.job, vals, v.JobID)
 }
 
 func prepareJob(old, v jobs.Job, expected int64) (jobs.Job, bool, error) {
@@ -147,7 +128,7 @@ func prepareJob(old, v jobs.Job, expected int64) (jobs.Job, bool, error) {
 }
 
 func (s store) GetJob(ctx context.Context, id string) (jobs.Job, error) {
-	v, err := jobRow(ctx, s.db.handle, id)
+	v, err := s.db.jobRow(ctx, s.db.handle, s.db.stmts.getJob, id)
 	if err != nil {
 		return jobs.Job{}, err
 	}
@@ -162,7 +143,7 @@ func (s store) PutJob(ctx context.Context, v jobs.Job, expected int64) error {
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		old, err := jobRow(ctx, tx, v.JobID)
+		old, err := s.db.jobRow(ctx, tx, s.db.stmts.getJobLock, v.JobID)
 		if err != nil {
 			return err
 		}
@@ -170,33 +151,29 @@ func (s store) PutJob(ctx context.Context, v jobs.Job, expected int64) error {
 		if err != nil || !changed {
 			return err
 		}
-		return writeJob(ctx, tx, next, expected)
+		return s.db.writeJob(ctx, tx, next, expected)
 	})
 }
 
 const memberColumns = "source_id, external_id, job_id, content_hash, state, alias_of, ended_at, pending_match, silent, version"
 
-const insertMember = "INSERT INTO source_memberships (" + memberColumns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(source_id, external_id) DO UPDATE SET job_id = excluded.job_id, content_hash = excluded.content_hash, state = excluded.state, alias_of = excluded.alias_of, ended_at = excluded.ended_at, pending_match = excluded.pending_match, silent = excluded.silent, version = 1 WHERE source_memberships.version = 0"
-
-const updateMember = "UPDATE source_memberships SET job_id = ?, content_hash = ?, state = ?, alias_of = ?, ended_at = ?, pending_match = ?, silent = ?, version = version + 1 WHERE source_id = ? AND external_id = ? AND version = ?"
-
-func scanMember(row scanner) (sources.Membership, error) {
+func (d Dialect) scanMember(row scanner) (sources.Membership, error) {
 	var v sources.Membership
 	var alias sql.NullString
-	var ended sql.NullInt64
+	ended := d.timeTarget()
 	if err := row.Scan(&v.SourceID, &v.ExternalID, &v.JobID, &v.ContentHash, &v.State, &alias, &ended, &v.PendingMatch, &v.Silent, &v.Version); err != nil {
 		return sources.Membership{}, err
 	}
-	v.AliasOf, v.EndedAt = text(alias), instantPtr(ended)
+	v.AliasOf, v.EndedAt = text(alias), ended.instantPtr()
 	return v, nil
 }
 
-func memberValues(v sources.Membership) []any {
-	return []any{v.JobID, v.ContentHash, v.State, optionalText(v.AliasOf), millisecondsPtr(v.EndedAt), v.PendingMatch, v.Silent}
+func (d Dialect) memberValues(v sources.Membership) []any {
+	return []any{v.JobID, v.ContentHash, v.State, optionalText(v.AliasOf), d.timePtrArg(v.EndedAt), v.PendingMatch, v.Silent}
 }
 
-func memberRow(ctx context.Context, s session, sourceID, externalID string) (sources.Membership, error) {
-	v, err := scanMember(s.QueryRowContext(ctx, sqlSelect+memberColumns+" FROM source_memberships WHERE source_id = ? AND external_id = ?", sourceID, externalID))
+func (db *DB) memberRow(ctx context.Context, s session, sourceID, externalID string) (sources.Membership, error) {
+	v, err := db.dialect.scanMember(s.QueryRowContext(ctx, db.stmts.selectMember, sourceID, externalID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return sources.Membership{}, nil
 	}
@@ -223,7 +200,7 @@ func (s store) PutMembership(ctx context.Context, v sources.Membership, expected
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		old, err := memberRow(ctx, tx, v.SourceID, v.ExternalID)
+		old, err := s.db.memberRow(ctx, tx, v.SourceID, v.ExternalID)
 		if err != nil {
 			return err
 		}
@@ -231,21 +208,21 @@ func (s store) PutMembership(ctx context.Context, v sources.Membership, expected
 		if err != nil || !changed {
 			return err
 		}
-		return put(ctx, tx, expected, insertMember, updateMember, memberValues(next), next.SourceID, next.ExternalID)
+		return s.db.put(ctx, tx, expected, s.db.stmts.member, s.db.dialect.memberValues(next), next.SourceID, next.ExternalID)
 	})
 }
 
 func (s store) ListMemberships(ctx context.Context, id string, limit int, cursor string) (app.Page[sources.Membership], error) {
-	query := scope("members", id)
+	query := Scope("members", id)
 	after, err := bounds(query, "", "", limit, cursor)
 	if err != nil {
 		return app.Page[sources.Membership]{}, err
 	}
-	rows, err := s.db.handle.QueryContext(ctx, sqlSelect+memberColumns+" FROM source_memberships WHERE source_id = ? AND external_id > ? ORDER BY external_id LIMIT ?", id, after, limit+1)
+	rows, err := s.db.handle.QueryContext(ctx, s.db.stmts.listMembers, id, after, limit+1)
 	if err != nil {
 		return app.Page[sources.Membership]{}, fmt.Errorf("list memberships: %w", err)
 	}
-	entries, err := collect(rows, scanMember, func(v sources.Membership) string { return v.ExternalID })
+	entries, err := collect(rows, s.db.dialect.scanMember, func(v sources.Membership) string { return v.ExternalID })
 	if err != nil {
 		return app.Page[sources.Membership]{}, err
 	}
@@ -256,7 +233,7 @@ func (s store) ListMemberships(ctx context.Context, id string, limit int, cursor
 }
 
 func (s store) ListJobMemberships(ctx context.Context, jobID string, limit int, cursor string) (app.Page[sources.Membership], error) {
-	query := scope("jobmembers", jobID)
+	query := Scope("jobmembers", jobID)
 	after, err := bounds(query, "", "", limit, cursor)
 	if err != nil {
 		return app.Page[sources.Membership]{}, err
@@ -268,11 +245,11 @@ func (s store) ListJobMemberships(ctx context.Context, jobID string, limit int, 
 			return app.Page[sources.Membership]{}, app.ErrInvalidCursor
 		}
 	}
-	rows, err := s.db.handle.QueryContext(ctx, sqlSelect+memberColumns+" FROM source_memberships WHERE job_id = ? AND (source_id, external_id) > (?, ?) ORDER BY source_id, external_id LIMIT ?", jobID, sourceID, externalID, limit+1)
+	rows, err := s.db.handle.QueryContext(ctx, s.db.stmts.listJobMembers, jobID, sourceID, externalID, limit+1)
 	if err != nil {
 		return app.Page[sources.Membership]{}, fmt.Errorf("list job memberships: %w", err)
 	}
-	entries, err := collect(rows, scanMember, func(v sources.Membership) string { return memberPointer(v) })
+	entries, err := collect(rows, s.db.dialect.scanMember, func(v sources.Membership) string { return memberPointer(v) })
 	if err != nil {
 		return app.Page[sources.Membership]{}, err
 	}
@@ -286,10 +263,9 @@ type dedupBucket struct{ kind, hash string }
 
 func bucket(k jobs.DedupKey) dedupBucket { return dedupBucket{k.Kind, k.Hash} }
 
-func dedupRow(ctx context.Context, s session, k jobs.DedupKey) (jobs.DedupKey, error) {
+func (db *DB) dedupRow(ctx context.Context, s session, k jobs.DedupKey) (jobs.DedupKey, error) {
 	var v jobs.DedupKey
-	err := s.QueryRowContext(ctx, "SELECT kind, hash, job_id, version FROM dedup_keys WHERE kind = ? AND hash = ? AND job_id = ?", k.Kind, k.Hash, k.JobID).
-		Scan(&v.Kind, &v.Hash, &v.JobID, &v.Version)
+	err := s.QueryRowContext(ctx, db.stmts.selectDedup, k.Kind, k.Hash, k.JobID).Scan(&v.Kind, &v.Hash, &v.JobID, &v.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return jobs.DedupKey{}, nil
 	}
@@ -309,23 +285,21 @@ func checkKey(old, k jobs.DedupKey, expected int64, remove bool) error {
 	return checkVersion(old.Version, expected)
 }
 
-func addDedup(ctx context.Context, s session, k jobs.DedupKey) error {
-	return written(exec(ctx, s, "INSERT INTO dedup_keys (kind, hash, job_id, version) VALUES (?, ?, ?, 1) ON CONFLICT(kind, hash, job_id) DO UPDATE SET version = 1", k.Kind, k.Hash, k.JobID))
+func (db *DB) addDedup(ctx context.Context, s session, k jobs.DedupKey) error {
+	return written(db.exec(ctx, s, db.stmts.upsertDedup, k.Kind, k.Hash, k.JobID))
 }
 
-func removeDedup(ctx context.Context, s session, k jobs.DedupKey) error {
-	return written(exec(ctx, s, "DELETE FROM dedup_keys WHERE kind = ? AND hash = ? AND job_id = ?", k.Kind, k.Hash, k.JobID))
+func (db *DB) removeDedup(ctx context.Context, s session, k jobs.DedupKey) error {
+	return written(db.exec(ctx, s, db.stmts.deleteDedup, k.Kind, k.Hash, k.JobID))
 }
 
 func (s store) ListDedup(ctx context.Context, kind, hash string, limit int, cursor string) (app.Page[jobs.DedupKey], error) {
-	query := scope("dedup", kind, hash)
+	query := Scope("dedup", kind, hash)
 	after, err := bounds(query, "", "", limit, cursor)
 	if err != nil {
 		return app.Page[jobs.DedupKey]{}, err
 	}
-	rows, err := s.db.handle.QueryContext(ctx,
-		"SELECT d.kind, d.hash, d.job_id, d.version, j.version, j.expires_at, j.expired_at FROM dedup_keys d LEFT JOIN jobs j ON j.job_id = d.job_id WHERE d.kind = ? AND d.hash = ? AND d.job_id > ? ORDER BY d.job_id LIMIT ?",
-		kind, hash, after, limit+1)
+	rows, err := s.db.handle.QueryContext(ctx, s.db.stmts.listDedup, kind, hash, after, limit+1)
 	if err != nil {
 		return app.Page[jobs.DedupKey]{}, fmt.Errorf("list dedup keys: %w", err)
 	}
@@ -333,7 +307,8 @@ func (s store) ListDedup(ctx context.Context, kind, hash string, limit int, curs
 	visible := map[string]bool{}
 	entries, err := collect(rows, func(row scanner) (jobs.DedupKey, error) {
 		var k jobs.DedupKey
-		var version, expires, expired sql.NullInt64
+		var version sql.NullInt64
+		expires, expired := s.db.dialect.timeTarget(), s.db.dialect.timeTarget()
 		if err := row.Scan(&k.Kind, &k.Hash, &k.JobID, &k.Version, &version, &expires, &expired); err != nil {
 			return jobs.DedupKey{}, err
 		}
@@ -351,21 +326,21 @@ func (s store) PutDedup(ctx context.Context, k jobs.DedupKey, expected int64) er
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		old, err := dedupRow(ctx, tx, k)
+		old, err := s.db.dedupRow(ctx, tx, k)
 		if err != nil {
 			return err
 		}
 		if err := checkKey(old, k, expected, false); err != nil {
 			return err
 		}
-		job, err := jobRow(ctx, tx, k.JobID)
+		job, err := s.db.jobRow(ctx, tx, s.db.stmts.getJobLock, k.JobID)
 		if err != nil {
 			return err
 		}
 		if !live(job, s.db.now()) {
 			return app.ErrNotFound
 		}
-		return addDedup(ctx, tx, k)
+		return s.db.addDedup(ctx, tx, k)
 	})
 }
 
@@ -374,25 +349,25 @@ func (s store) DeleteDedup(ctx context.Context, k jobs.DedupKey, expected int64)
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		old, err := dedupRow(ctx, tx, k)
+		old, err := s.db.dedupRow(ctx, tx, k)
 		if err != nil {
 			return err
 		}
 		if err := checkKey(old, k, expected, true); err != nil {
 			return err
 		}
-		return removeDedup(ctx, tx, k)
+		return s.db.removeDedup(ctx, tx, k)
 	})
 }
 
-func validateDeltaKeyGroup(ctx context.Context, tx *sql.Tx, jobID string, keys []jobs.DedupKey, remove bool, seen map[dedupBucket]bool) (bool, error) {
+func (db *DB) validateDeltaKeyGroup(ctx context.Context, tx *sql.Tx, jobID string, keys []jobs.DedupKey, remove bool, seen map[dedupBucket]bool) (bool, error) {
 	added := false
 	for _, k := range keys {
 		if k.JobID != jobID || seen[bucket(k)] {
 			return false, app.ErrConflict
 		}
 		seen[bucket(k)] = true
-		old, err := dedupRow(ctx, tx, k)
+		old, err := db.dedupRow(ctx, tx, k)
 		if err != nil {
 			return false, err
 		}
@@ -406,14 +381,14 @@ func validateDeltaKeyGroup(ctx context.Context, tx *sql.Tx, jobID string, keys [
 	return added, nil
 }
 
-func validateDeltaKeys(ctx context.Context, tx *sql.Tx, jobID string, d app.JobDelta) (bool, error) {
+func (db *DB) validateDeltaKeys(ctx context.Context, tx *sql.Tx, jobID string, d app.JobDelta) (bool, error) {
 	changed := len(d.Remove) > 0
 	seen := make(map[dedupBucket]bool)
 	for _, group := range []struct {
 		keys   []jobs.DedupKey
 		remove bool
 	}{{d.Remove, true}, {d.Add, false}} {
-		added, err := validateDeltaKeyGroup(ctx, tx, jobID, group.keys, group.remove, seen)
+		added, err := db.validateDeltaKeyGroup(ctx, tx, jobID, group.keys, group.remove, seen)
 		if err != nil {
 			return false, err
 		}
@@ -433,40 +408,40 @@ type deltaState struct {
 	memberChanged bool
 }
 
-func writeDelta(ctx context.Context, tx *sql.Tx, state deltaState, d app.JobDelta) error {
+func (db *DB) writeDelta(ctx context.Context, tx *sql.Tx, state deltaState, d app.JobDelta) error {
 	if state.jobChanged {
-		if err := writeJob(ctx, tx, state.job, state.oldJob.Version); err != nil {
+		if err := db.writeJob(ctx, tx, state.job, state.oldJob.Version); err != nil {
 			return err
 		}
 	}
 	if state.memberChanged {
-		if err := put(ctx, tx, state.oldMember.Version, insertMember, updateMember, memberValues(state.member), state.member.SourceID, state.member.ExternalID); err != nil {
+		if err := db.put(ctx, tx, state.oldMember.Version, db.stmts.member, db.dialect.memberValues(state.member), state.member.SourceID, state.member.ExternalID); err != nil {
 			return err
 		}
 	}
 	for _, k := range d.Remove {
-		if err := removeDedup(ctx, tx, k); err != nil {
+		if err := db.removeDedup(ctx, tx, k); err != nil {
 			return err
 		}
 	}
 	for _, k := range d.Add {
-		if err := addDedup(ctx, tx, k); err != nil {
+		if err := db.addDedup(ctx, tx, k); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func applyDeltaTx(ctx context.Context, tx *sql.Tx, d app.JobDelta) error {
+func (db *DB) applyDeltaTx(ctx context.Context, tx *sql.Tx, d app.JobDelta) error {
 	j, m := d.Job, d.Member
 	if j.JobID != m.JobID || j.SourceID != m.SourceID || j.ExternalID != m.ExternalID {
 		return app.ErrConflict
 	}
-	oldJob, err := jobRow(ctx, tx, j.JobID)
+	oldJob, err := db.jobRow(ctx, tx, db.stmts.getJobLock, j.JobID)
 	if err != nil {
 		return err
 	}
-	oldMember, err := memberRow(ctx, tx, m.SourceID, m.ExternalID)
+	oldMember, err := db.memberRow(ctx, tx, m.SourceID, m.ExternalID)
 	if err != nil {
 		return err
 	}
@@ -478,7 +453,7 @@ func applyDeltaTx(ctx context.Context, tx *sql.Tx, d app.JobDelta) error {
 	if err != nil {
 		return err
 	}
-	keysChanged, err := validateDeltaKeys(ctx, tx, j.JobID, d)
+	keysChanged, err := db.validateDeltaKeys(ctx, tx, j.JobID, d)
 	if err != nil {
 		return err
 	}
@@ -488,7 +463,7 @@ func applyDeltaTx(ctx context.Context, tx *sql.Tx, d app.JobDelta) error {
 	if oldMember.Version != m.Version || oldJob.Version != j.Version {
 		return app.ErrConflict
 	}
-	return writeDelta(ctx, tx, deltaState{oldJob: oldJob, job: job, jobChanged: jobChanged, oldMember: oldMember, member: member, memberChanged: memberChanged}, d)
+	return db.writeDelta(ctx, tx, deltaState{oldJob: oldJob, job: job, jobChanged: jobChanged, oldMember: oldMember, member: member, memberChanged: memberChanged}, d)
 }
 
 func (s store) ApplyDelta(ctx context.Context, d app.JobDelta) error {
@@ -496,6 +471,6 @@ func (s store) ApplyDelta(ctx context.Context, d app.JobDelta) error {
 		if err := s.db.writable(ctx, tx); err != nil {
 			return err
 		}
-		return applyDeltaTx(ctx, tx, d)
+		return s.db.applyDeltaTx(ctx, tx, d)
 	})
 }

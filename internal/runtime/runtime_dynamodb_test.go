@@ -126,3 +126,32 @@ func TestDynamoDBPauseSurvivesRestart(t *testing.T) {
 		t.Fatalf("report = %+v, err = %v", report, err)
 	}
 }
+
+func TestDynamoDBPausedRunsAreNotChargedToTheNextRun(t *testing.T) {
+	c := dynamoConfig(t)
+	ctx := t.Context()
+	r, err := New(ctx, c, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	if err := r.Control.Pause(ctx, "maintenance", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		if report, err := r.Run(ctx); err != nil || report.Outcome != "skipped_paused" {
+			t.Fatalf("report = %+v, err = %v", report, err)
+		}
+	}
+	if err := r.Control.Resume(ctx, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	report, measured, err := r.RunMeasured(ctx, time.Now())
+	if err != nil || report.Outcome != "completed" {
+		t.Fatalf("report = %+v, err = %v", report, err)
+	}
+	pause, err := r.Governor.PauseState(ctx)
+	if err != nil || pause.Paused {
+		t.Fatalf("the run after a paused stretch tripped the governor: %+v, measured %v, err %v", pause, measured, err)
+	}
+}

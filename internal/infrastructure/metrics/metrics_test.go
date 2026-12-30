@@ -21,6 +21,33 @@ func exposition(t *testing.T, r *Registry) string {
 	return b.String()
 }
 
+func mustCounter(t *testing.T, r *Registry, name, help string, labels ...string) Counter {
+	t.Helper()
+	h, err := r.Counter(name, help, labels...)
+	if err != nil {
+		t.Fatalf("register counter: %v", err)
+	}
+	return h
+}
+
+func mustGauge(t *testing.T, r *Registry, name, help string, labels ...string) Gauge {
+	t.Helper()
+	h, err := r.Gauge(name, help, labels...)
+	if err != nil {
+		t.Fatalf("register gauge: %v", err)
+	}
+	return h
+}
+
+func mustHistogram(t *testing.T, r *Registry, name, help string, buckets []float64, labels ...string) Histogram {
+	t.Helper()
+	h, err := r.Histogram(name, help, buckets, labels...)
+	if err != nil {
+		t.Fatalf("register histogram: %v", err)
+	}
+	return h
+}
+
 func TestExpositionGolden(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -36,11 +63,7 @@ func TestExpositionGolden(t *testing.T) {
 		{
 			name: "counter without labels",
 			build: func(t *testing.T, r *Registry) {
-				h, err := r.Counter("jobradar_outbox_drained_total", "Outbox messages drained.")
-				if err != nil {
-					t.Fatalf("register counter: %v", err)
-				}
-				h.With().Add(3)
+				mustCounter(t, r, "jobradar_outbox_drained_total", "Outbox messages drained.").With().Add(3)
 			},
 			want: overflowBlock +
 				"# HELP jobradar_outbox_drained_total Outbox messages drained.\n" +
@@ -50,10 +73,7 @@ func TestExpositionGolden(t *testing.T) {
 		{
 			name: "counter with labels sorted by value",
 			build: func(t *testing.T, r *Registry) {
-				h, err := r.Counter("jobradar_ticks_total", "Ticks by outcome.", "outcome")
-				if err != nil {
-					t.Fatalf("register counter: %v", err)
-				}
+				h := mustCounter(t, r, "jobradar_ticks_total", "Ticks by outcome.", "outcome")
 				h.With("ok").Add(2)
 				h.With("error").Inc()
 				h.With("ok").Inc()
@@ -67,10 +87,7 @@ func TestExpositionGolden(t *testing.T) {
 		{
 			name: "counter with two labels",
 			build: func(t *testing.T, r *Registry) {
-				h, err := r.Counter("jobradar_fetches_total", "Fetches by provider and outcome.", "provider", "outcome")
-				if err != nil {
-					t.Fatalf("register counter: %v", err)
-				}
+				h := mustCounter(t, r, "jobradar_fetches_total", "Fetches by provider and outcome.", "provider", "outcome")
 				h.With("lever", "ok").Add(4)
 				h.With("ashby", "error").Inc()
 				h.With("ashby", "ok").Add(2)
@@ -85,10 +102,7 @@ func TestExpositionGolden(t *testing.T) {
 		{
 			name: "gauge with fractional and negative values",
 			build: func(t *testing.T, r *Registry) {
-				h, err := r.Gauge("jobradar_governor_used", "Governor used units.", "resource", "period")
-				if err != nil {
-					t.Fatalf("register gauge: %v", err)
-				}
+				h := mustGauge(t, r, "jobradar_governor_used", "Governor used units.", "resource", "period")
 				h.With("gb_seconds", "month").Set(1234.5)
 				h.With("requests", "day").Set(-2)
 				h.With("requests", "month").Set(0)
@@ -103,10 +117,7 @@ func TestExpositionGolden(t *testing.T) {
 		{
 			name: "histogram buckets sum and count",
 			build: func(t *testing.T, r *Registry) {
-				h, err := r.Histogram("jobradar_tick_duration_seconds", "Tick duration in seconds.", []float64{0.5, 1, 2}, "outcome")
-				if err != nil {
-					t.Fatalf("register histogram: %v", err)
-				}
+				h := mustHistogram(t, r, "jobradar_tick_duration_seconds", "Tick duration in seconds.", []float64{0.5, 1, 2}, "outcome")
 				h.With("ok").Observe(0.25)
 				h.With("ok").Observe(1)
 				h.With("ok").Observe(5)
@@ -124,9 +135,7 @@ func TestExpositionGolden(t *testing.T) {
 		{
 			name: "family without samples",
 			build: func(t *testing.T, r *Registry) {
-				if _, err := r.Histogram("jobradar_step_duration_seconds", "Step duration in seconds.", []float64{1}, "step"); err != nil {
-					t.Fatalf("register histogram: %v", err)
-				}
+				mustHistogram(t, r, "jobradar_step_duration_seconds", "Step duration in seconds.", []float64{1}, "step")
 			},
 			want: overflowBlock +
 				"# HELP jobradar_step_duration_seconds Step duration in seconds.\n" +
@@ -135,11 +144,7 @@ func TestExpositionGolden(t *testing.T) {
 		{
 			name: "label value escaping",
 			build: func(t *testing.T, r *Registry) {
-				h, err := r.Counter("jobradar_ticks_total", "Ticks by outcome.", "outcome")
-				if err != nil {
-					t.Fatalf("register counter: %v", err)
-				}
-				h.With("a\\b\"c\nd").Inc()
+				mustCounter(t, r, "jobradar_ticks_total", "Ticks by outcome.", "outcome").With("a\\b\"c\nd").Inc()
 			},
 			want: overflowBlock +
 				"# HELP jobradar_ticks_total Ticks by outcome.\n" +
@@ -149,11 +154,7 @@ func TestExpositionGolden(t *testing.T) {
 		{
 			name: "help escaping",
 			build: func(t *testing.T, r *Registry) {
-				h, err := r.Counter("jobradar_ticks_total", "Ticks by \\ outcome.\nSecond line.", "outcome")
-				if err != nil {
-					t.Fatalf("register counter: %v", err)
-				}
-				h.With("ok").Inc()
+				mustCounter(t, r, "jobradar_ticks_total", "Ticks by \\ outcome.\nSecond line.", "outcome").With("ok").Inc()
 			},
 			want: overflowBlock +
 				`# HELP jobradar_ticks_total Ticks by \\ outcome.\nSecond line.` + "\n" +
@@ -163,16 +164,8 @@ func TestExpositionGolden(t *testing.T) {
 		{
 			name: "families sorted by name",
 			build: func(t *testing.T, r *Registry) {
-				z, err := r.Gauge("jobradar_zulu", "Last family registered first.")
-				if err != nil {
-					t.Fatalf("register gauge: %v", err)
-				}
-				z.With().Set(7)
-				a, err := r.Counter("jobradar_alpha_total", "First family registered last.")
-				if err != nil {
-					t.Fatalf("register counter: %v", err)
-				}
-				a.With().Inc()
+				mustGauge(t, r, "jobradar_zulu", "Last family registered first.").With().Set(7)
+				mustCounter(t, r, "jobradar_alpha_total", "First family registered last.").With().Inc()
 			},
 			want: "# HELP jobradar_alpha_total First family registered last.\n" +
 				"# TYPE jobradar_alpha_total counter\n" +
@@ -430,54 +423,59 @@ func TestRepeatedRegistrationSharesSeries(t *testing.T) {
 	}
 }
 
+func assertOverflowExposition(t *testing.T, out, firstLabel string) {
+	t.Helper()
+	if strings.Contains(out, firstLabel+`="c"`) {
+		t.Fatalf("third combination kept its own series:\n%s", out)
+	}
+	if !strings.Contains(out, `"other"`) {
+		t.Fatalf("overflow series missing:\n%s", out)
+	}
+	if !strings.Contains(out, "jobradar_metrics_overflow_total 2\n") {
+		t.Fatalf("overflow counter does not count the two redirected samples:\n%s", out)
+	}
+}
+
 func TestCardinalityOverflow(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		kind string
+		name       string
+		firstLabel string
+		observe    func(t *testing.T, r *Registry) func(values ...string)
 	}{
-		{name: "counter", kind: "counter"},
-		{name: "gauge", kind: "gauge"},
-		{name: "histogram", kind: "histogram"},
+		{
+			name:       "counter",
+			firstLabel: "provider",
+			observe: func(t *testing.T, r *Registry) func(values ...string) {
+				h := mustCounter(t, r, "jobradar_fetches_total", "Fetches.", "provider", "outcome")
+				return func(values ...string) { h.With(values...).Inc() }
+			},
+		},
+		{
+			name:       "gauge",
+			firstLabel: "resource",
+			observe: func(t *testing.T, r *Registry) func(values ...string) {
+				h := mustGauge(t, r, "jobradar_governor_used", "Used.", "resource", "period")
+				return func(values ...string) { h.With(values...).Set(1) }
+			},
+		},
+		{
+			name:       "histogram",
+			firstLabel: "step",
+			observe: func(t *testing.T, r *Registry) func(values ...string) {
+				h := mustHistogram(t, r, "jobradar_step_duration_seconds", "Duration.", []float64{1}, "step", "outcome")
+				return func(values ...string) { h.With(values...).Observe(0.5) }
+			},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := NewRegistry(MaxSeries(2))
-			var observe func(values ...string)
-			switch c.kind {
-			case "counter":
-				h, err := r.Counter("jobradar_fetches_total", "Fetches.", "provider", "outcome")
-				if err != nil {
-					t.Fatalf("register counter: %v", err)
-				}
-				observe = func(values ...string) { h.With(values...).Inc() }
-			case "gauge":
-				h, err := r.Gauge("jobradar_governor_used", "Used.", "resource", "period")
-				if err != nil {
-					t.Fatalf("register gauge: %v", err)
-				}
-				observe = func(values ...string) { h.With(values...).Set(1) }
-			case "histogram":
-				h, err := r.Histogram("jobradar_step_duration_seconds", "Duration.", []float64{1}, "step", "outcome")
-				if err != nil {
-					t.Fatalf("register histogram: %v", err)
-				}
-				observe = func(values ...string) { h.With(values...).Observe(0.5) }
-			}
+			observe := c.observe(t, r)
 			observe("a", "ok")
 			observe("b", "ok")
 			observe("c", "ok")
 			observe("d", "error")
 			observe("a", "ok")
-
-			out := exposition(t, r)
-			if strings.Contains(out, `provider="c"`) || strings.Contains(out, `resource="c"`) || strings.Contains(out, `step="c"`) {
-				t.Fatalf("third combination kept its own series:\n%s", out)
-			}
-			if !strings.Contains(out, `"other"`) {
-				t.Fatalf("overflow series missing:\n%s", out)
-			}
-			if !strings.Contains(out, "jobradar_metrics_overflow_total 2\n") {
-				t.Fatalf("overflow counter does not count the two redirected samples:\n%s", out)
-			}
+			assertOverflowExposition(t, exposition(t, r), c.firstLabel)
 		})
 	}
 }
@@ -609,34 +607,44 @@ func TestConcurrentIncrements(t *testing.T) {
 	}
 }
 
+func registerAndIncWorker(t *testing.T, r *Registry, id, rounds int) {
+	t.Helper()
+	h, err := r.Counter("jobradar_fetches_total", "Fetches.", "provider")
+	if err != nil {
+		t.Errorf("register counter: %v", err)
+		return
+	}
+	for range rounds {
+		h.With("p" + strconv.Itoa(id)).Inc()
+	}
+}
+
+func scrapeWorker(t *testing.T, r *Registry, rounds int) {
+	t.Helper()
+	for range rounds {
+		var b strings.Builder
+		if _, err := r.WriteTo(&b); err != nil {
+			t.Errorf("write exposition: %v", err)
+			return
+		}
+	}
+}
+
 func TestConcurrentRegistrationAndScrape(t *testing.T) {
 	r := NewRegistry(MaxSeries(4))
 	var wg sync.WaitGroup
 	for i := range 8 {
 		wg.Add(1)
-		go func(i int) {
+		go func(id int) {
 			defer wg.Done()
-			h, err := r.Counter("jobradar_fetches_total", "Fetches.", "provider")
-			if err != nil {
-				t.Errorf("register counter: %v", err)
-				return
-			}
-			for range 50 {
-				h.With("p" + strconv.Itoa(i)).Inc()
-			}
+			registerAndIncWorker(t, r, id, 50)
 		}(i)
 	}
 	for range 4 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for range 20 {
-				var b strings.Builder
-				if _, err := r.WriteTo(&b); err != nil {
-					t.Errorf("write exposition: %v", err)
-					return
-				}
-			}
+			scrapeWorker(t, r, 20)
 		}()
 	}
 	wg.Wait()

@@ -117,6 +117,8 @@ func (db *DB) Governor() rg.Store                 { return store{db: db} }
 
 type store struct{ db *DB }
 
+const sqlSelect = "SELECT "
+
 var (
 	_ app.SourceStore      = store{}
 	_ app.JobStore         = store{}

@@ -48,40 +48,58 @@ func TestStorage(t *testing.T) {
 	})
 }
 
+func runGovernorUpgradeCase(t *testing.T, period string) {
+	t.Helper()
+	ctx := t.Context()
+	db := fresh(t)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	g, err := rg.New(db.Governor(), func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 1000}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Reserve(ctx, "hold", rg.ResourceCost{"requests": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.handle.ExecContext(ctx, "DELETE FROM resource_quotas WHERE period_key = $1", period); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		"ALTER TABLE resource_reservations DROP COLUMN start_blocked",
+		"ALTER TABLE governor_state DROP COLUMN latest_ledger_day",
+		"ALTER TABLE governor_state DROP COLUMN last_recovery",
+		"DELETE FROM schema_version WHERE version > 4",
+		"UPDATE governor_state SET opened_periods = NULL",
+	} {
+		if _, err := db.handle.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.GetUsage(ctx); !errors.Is(err, rg.ErrUnreliable) {
+		t.Fatalf("usage after counter loss: %v", err)
+	}
+}
+
 func TestGovernorUpgrade(t *testing.T) {
 	for _, period := range []string{"M#2026-01", "D#2026-01-01"} {
 		t.Run(period, func(t *testing.T) {
-			ctx := t.Context()
-			db := fresh(t)
-			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			g, err := rg.New(db.Governor(), func() time.Time { return now }, rg.Policy{Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 1000}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := g.Reserve(ctx, "hold", rg.ResourceCost{"requests": 1}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.handle.ExecContext(ctx, "DELETE FROM resource_quotas WHERE period_key = $1", period); err != nil {
-				t.Fatal(err)
-			}
-			for _, q := range []string{
-				"ALTER TABLE resource_reservations DROP COLUMN start_blocked",
-				"ALTER TABLE governor_state DROP COLUMN latest_ledger_day",
-				"ALTER TABLE governor_state DROP COLUMN last_recovery",
-				"DELETE FROM schema_version WHERE version > 4",
-				"UPDATE governor_state SET opened_periods = NULL",
-			} {
-				if _, err := db.handle.ExecContext(ctx, q); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := db.migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := g.GetUsage(ctx); !errors.Is(err, rg.ErrUnreliable) {
-				t.Fatalf("usage after counter loss: %v", err)
-			}
+			runGovernorUpgradeCase(t, period)
 		})
+	}
+}
+
+func assertGovernorRowCounts(t *testing.T, ctx context.Context, db *DB, want [2]int) {
+	t.Helper()
+	for i, query := range []string{"SELECT count(*) FROM resource_reservations", "SELECT count(*) FROM resource_usage_ledger"} {
+		var n int
+		if err := db.handle.QueryRowContext(ctx, query).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != want[i] {
+			t.Fatalf("%s: got %d rows, want %d", query, n, want[i])
+		}
 	}
 }
 
@@ -102,18 +120,6 @@ func TestGovernorRetention(t *testing.T) {
 	if err := g.Commit(ctx, r.ID, r.Reserved); err != nil {
 		t.Fatal(err)
 	}
-	counts := func(want [2]int) {
-		t.Helper()
-		for i, query := range []string{"SELECT count(*) FROM resource_reservations", "SELECT count(*) FROM resource_usage_ledger"} {
-			var n int
-			if err := db.handle.QueryRowContext(ctx, query).Scan(&n); err != nil {
-				t.Fatal(err)
-			}
-			if n != want[i] {
-				t.Fatalf("%s: got %d rows, want %d", query, n, want[i])
-			}
-		}
-	}
 	for _, tc := range []struct {
 		at            time.Time
 		before, after [2]int
@@ -125,11 +131,33 @@ func TestGovernorRetention(t *testing.T) {
 		if err := g.Pause(ctx, "maintenance", "operator"); err != nil {
 			t.Fatal(err)
 		}
-		counts(tc.before)
+		assertGovernorRowCounts(t, ctx, db, tc.before)
 		if err := g.Resume(ctx, "operator"); err != nil {
 			t.Fatal(err)
 		}
-		counts(tc.after)
+		assertGovernorRowCounts(t, ctx, db, tc.after)
+	}
+}
+
+func verifyLedgerAgePhase(t *testing.T, ctx context.Context, db *DB, s rg.Store, g *rg.Governor, day time.Time, periods []string, now *time.Time, age time.Duration, wantBuckets bool) {
+	t.Helper()
+	*now = day.Add(age)
+	if _, err := s.ListExpired(ctx, *now); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Pause(ctx, "maintenance", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Resume(ctx, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	var buckets sql.NullString
+	if err := db.handle.QueryRowContext(ctx, "SELECT buckets FROM resource_usage_ledger").Scan(&buckets); err != nil || buckets.Valid != wantBuckets {
+		t.Fatalf("age %v: buckets %+v, error %v", age, buckets, err)
+	}
+	l, err := s.LoadCounters(ctx, periods, *now, day)
+	if err != nil || l.Overlap["requests"] != 1 {
+		t.Fatalf("age %v: %+v, %v", age, l, err)
 	}
 }
 
@@ -156,24 +184,7 @@ func TestGovernorLedgerRetention(t *testing.T) {
 	}{
 		{8*24*time.Hour - time.Second, true}, {8 * 24 * time.Hour, false},
 	} {
-		now = day.Add(tc.age)
-		if _, err := s.ListExpired(ctx, now); err != nil {
-			t.Fatal(err)
-		}
-		if err := g.Pause(ctx, "maintenance", "operator"); err != nil {
-			t.Fatal(err)
-		}
-		if err := g.Resume(ctx, "operator"); err != nil {
-			t.Fatal(err)
-		}
-		var buckets sql.NullString
-		if err := db.handle.QueryRowContext(ctx, "SELECT buckets FROM resource_usage_ledger").Scan(&buckets); err != nil || buckets.Valid != tc.buckets {
-			t.Fatalf("age %v: buckets %+v, error %v", tc.age, buckets, err)
-		}
-		l, err := s.LoadCounters(ctx, r.Periods, now, day)
-		if err != nil || l.Overlap["requests"] != 1 {
-			t.Fatalf("age %v: %+v, %v", tc.age, l, err)
-		}
+		verifyLedgerAgePhase(t, ctx, db, s, g, day, r.Periods, &now, tc.age, tc.buckets)
 	}
 	now = day.Add(time.Hour)
 	if err := g.ResetClock(ctx, now, "operator", "repair"); err != nil {

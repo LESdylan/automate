@@ -21,7 +21,7 @@ var userSQL = newRelation("users", userColumns, 1)
 func (s store) GetUser(ctx context.Context, id string) (candidates.User, error) {
 	var v candidates.User
 	var chat sql.NullString
-	err := s.db.handle.QueryRowContext(ctx, "SELECT "+userColumns+" FROM users WHERE user_id = $1", id).
+	err := s.db.handle.QueryRowContext(ctx, sqlSelect+userColumns+" FROM users WHERE user_id = $1", id).
 		Scan(&v.UserID, &v.TelegramUserID, &chat, &v.Enabled, &v.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return candidates.User{}, app.ErrNotFound
@@ -75,7 +75,7 @@ func scanProfile(row scanner) (candidates.CandidateProfile, error) {
 }
 
 func (s store) GetProfile(ctx context.Context, id string) (candidates.CandidateProfile, error) {
-	v, err := scanProfile(s.db.handle.QueryRowContext(ctx, "SELECT "+profileColumns+" FROM candidate_profiles WHERE user_id = $1", id))
+	v, err := scanProfile(s.db.handle.QueryRowContext(ctx, sqlSelect+profileColumns+" FROM candidate_profiles WHERE user_id = $1", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return candidates.CandidateProfile{}, app.ErrNotFound
 	}
@@ -130,7 +130,7 @@ func scanPreferences(row scanner) (candidates.UserPreferences, error) {
 }
 
 func (s store) GetPreferences(ctx context.Context, id string) (candidates.UserPreferences, error) {
-	v, err := scanPreferences(s.db.handle.QueryRowContext(ctx, "SELECT "+preferencesColumns+" FROM user_preferences WHERE user_id = $1", id))
+	v, err := scanPreferences(s.db.handle.QueryRowContext(ctx, sqlSelect+preferencesColumns+" FROM user_preferences WHERE user_id = $1", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return candidates.UserPreferences{}, app.ErrNotFound
 	}
@@ -245,7 +245,7 @@ func matchValues(e *encoder, v candidates.JobMatch) []any {
 
 func matchRow(ctx context.Context, s session, user, inverted, jobID string) (candidates.JobMatch, error) {
 	v, err := scanMatch(s.QueryRowContext(ctx,
-		"SELECT "+matchColumns+" FROM job_matches WHERE user_id = $1 AND inverted_time = $2 AND job_id = $3 FOR UPDATE", user, inverted, jobID))
+		sqlSelect+matchColumns+" FROM job_matches WHERE user_id = $1 AND inverted_time = $2 AND job_id = $3 FOR UPDATE", user, inverted, jobID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return candidates.JobMatch{}, nil
 	}
@@ -275,7 +275,7 @@ func (s store) GetMatch(ctx context.Context, user, key string) (candidates.JobMa
 		return candidates.JobMatch{}, app.ErrNotFound
 	}
 	v, err := scanMatch(s.db.handle.QueryRowContext(ctx,
-		"SELECT "+matchColumns+" FROM job_matches WHERE user_id = $1 AND inverted_time = $2 AND job_id = $3", user, inverted, jobID))
+		sqlSelect+matchColumns+" FROM job_matches WHERE user_id = $1 AND inverted_time = $2 AND job_id = $3", user, inverted, jobID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return candidates.JobMatch{}, app.ErrNotFound
 	}
@@ -287,7 +287,7 @@ func (s store) GetMatch(ctx context.Context, user, key string) (candidates.JobMa
 
 func (s store) GetMatchByJob(ctx context.Context, user, job string) (candidates.JobMatch, error) {
 	v, err := scanMatch(s.db.handle.QueryRowContext(ctx,
-		"SELECT "+matchColumns+" FROM job_matches WHERE user_id = $1 AND job_id = $2", user, job))
+		sqlSelect+matchColumns+" FROM job_matches WHERE user_id = $1 AND job_id = $2", user, job))
 	if errors.Is(err, sql.ErrNoRows) {
 		return candidates.JobMatch{}, app.ErrNotFound
 	}
@@ -295,6 +295,23 @@ func (s store) GetMatchByJob(ctx context.Context, user, job string) (candidates.
 		return candidates.JobMatch{}, err
 	}
 	return visibleMatch(v, s.db.now()), nil
+}
+
+func checkMatchKey(ctx context.Context, tx *sql.Tx, v candidates.JobMatch) (string, string, error) {
+	key := app.MatchKey(v)
+	inverted, jobID, ok := splitMatchKey(key)
+	if !ok {
+		return "", "", app.ErrConflict
+	}
+	var stored string
+	err := tx.QueryRowContext(ctx, "SELECT inverted_time FROM job_matches WHERE user_id = $1 AND job_id = $2 FOR UPDATE", v.UserID, v.JobID).Scan(&stored)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", "", fmt.Errorf("read match key: %w", err)
+	}
+	if err == nil && stored != inverted {
+		return "", "", app.ErrConflict
+	}
+	return inverted, jobID, nil
 }
 
 func (s store) PutMatch(ctx context.Context, v candidates.JobMatch, expected int64) error {
@@ -305,18 +322,9 @@ func (s store) PutMatch(ctx context.Context, v candidates.JobMatch, expected int
 		if err := v.Validate(); err != nil {
 			return fmt.Errorf("match: %w", err)
 		}
-		key := app.MatchKey(v)
-		inverted, jobID, ok := splitMatchKey(key)
-		if !ok {
-			return app.ErrConflict
-		}
-		var stored string
-		err := tx.QueryRowContext(ctx, "SELECT inverted_time FROM job_matches WHERE user_id = $1 AND job_id = $2 FOR UPDATE", v.UserID, v.JobID).Scan(&stored)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("read match key: %w", err)
-		}
-		if err == nil && stored != inverted {
-			return app.ErrConflict
+		inverted, jobID, err := checkMatchKey(ctx, tx, v)
+		if err != nil {
+			return err
 		}
 		now := s.db.now()
 		oldRaw, err := matchRow(ctx, tx, v.UserID, inverted, jobID)
@@ -353,7 +361,7 @@ func (s store) ListMatches(ctx context.Context, user string, limit int, cursor s
 		}
 	}
 	rows, err := s.db.handle.QueryContext(ctx,
-		"SELECT "+matchColumns+" FROM job_matches WHERE user_id = $1 AND (inverted_time, job_id) > ($2, $3) ORDER BY inverted_time, job_id LIMIT $4",
+		sqlSelect+matchColumns+" FROM job_matches WHERE user_id = $1 AND (inverted_time, job_id) > ($2, $3) ORDER BY inverted_time, job_id LIMIT $4",
 		user, inverted, jobID, limit+1)
 	if err != nil {
 		return app.Page[candidates.JobMatch]{}, fmt.Errorf("list matches: %w", err)
@@ -418,7 +426,7 @@ func applicationValues(e *encoder, v applications.Application) []any {
 
 func applicationRow(ctx context.Context, s session, user, jobID string) (applications.Application, error) {
 	v, err := scanApplication(s.QueryRowContext(ctx,
-		"SELECT "+applicationColumns+" FROM applications WHERE user_id = $1 AND job_id = $2 FOR UPDATE", user, jobID))
+		sqlSelect+applicationColumns+" FROM applications WHERE user_id = $1 AND job_id = $2 FOR UPDATE", user, jobID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return applications.Application{}, nil
 	}
@@ -427,11 +435,22 @@ func applicationRow(ctx context.Context, s session, user, jobID string) (applica
 
 func (s store) GetApplication(ctx context.Context, user, job string) (applications.Application, error) {
 	v, err := scanApplication(s.db.handle.QueryRowContext(ctx,
-		"SELECT "+applicationColumns+" FROM applications WHERE user_id = $1 AND job_id = $2", user, job))
+		sqlSelect+applicationColumns+" FROM applications WHERE user_id = $1 AND job_id = $2", user, job))
 	if errors.Is(err, sql.ErrNoRows) {
 		return applications.Application{}, app.ErrNotFound
 	}
 	return v, err
+}
+
+func validApplicationHistory(old, v applications.Application) bool {
+	n := len(old.History)
+	if len(v.History) != n+1 {
+		return false
+	}
+	if n == 0 {
+		return v.History[0].From == nil
+	}
+	return reflect.DeepEqual(old.History, v.History[:n])
 }
 
 func (s store) PutApplication(ctx context.Context, v applications.Application, expected int64) error {
@@ -453,8 +472,7 @@ func (s store) PutApplication(ctx context.Context, v applications.Application, e
 		if err := checkVersion(old.Version, expected); err != nil {
 			return err
 		}
-		n := len(old.History)
-		if len(v.History) != n+1 || n > 0 && !reflect.DeepEqual(old.History, v.History[:n]) || n == 0 && v.History[0].From != nil {
+		if !validApplicationHistory(old, v) {
 			return app.ErrConflict
 		}
 		var e encoder
@@ -473,7 +491,7 @@ func (s store) ListApplications(ctx context.Context, user string, limit int, cur
 		return app.Page[applications.Application]{}, err
 	}
 	rows, err := s.db.handle.QueryContext(ctx,
-		"SELECT "+applicationColumns+" FROM applications WHERE user_id = $1 AND job_id > $2 ORDER BY job_id LIMIT $3", user, after, limit+1)
+		sqlSelect+applicationColumns+" FROM applications WHERE user_id = $1 AND job_id > $2 ORDER BY job_id LIMIT $3", user, after, limit+1)
 	if err != nil {
 		return app.Page[applications.Application]{}, fmt.Errorf("list applications: %w", err)
 	}
@@ -501,7 +519,7 @@ func scanFeedback(row scanner) (candidates.UserFeedback, error) {
 
 func feedbackRow(ctx context.Context, s session, user, jobID string) (candidates.UserFeedback, error) {
 	v, err := scanFeedback(s.QueryRowContext(ctx,
-		"SELECT "+feedbackColumns+" FROM user_feedback WHERE user_id = $1 AND job_id = $2 FOR UPDATE", user, jobID))
+		sqlSelect+feedbackColumns+" FROM user_feedback WHERE user_id = $1 AND job_id = $2 FOR UPDATE", user, jobID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return candidates.UserFeedback{}, nil
 	}
@@ -510,7 +528,7 @@ func feedbackRow(ctx context.Context, s session, user, jobID string) (candidates
 
 func (s store) GetFeedback(ctx context.Context, user, job string) (candidates.UserFeedback, error) {
 	v, err := scanFeedback(s.db.handle.QueryRowContext(ctx,
-		"SELECT "+feedbackColumns+" FROM user_feedback WHERE user_id = $1 AND job_id = $2", user, job))
+		sqlSelect+feedbackColumns+" FROM user_feedback WHERE user_id = $1 AND job_id = $2", user, job))
 	if errors.Is(err, sql.ErrNoRows) {
 		return candidates.UserFeedback{}, app.ErrNotFound
 	}
@@ -551,7 +569,7 @@ func (s store) ListFeedback(ctx context.Context, user string, limit int, cursor 
 		return app.Page[candidates.UserFeedback]{}, err
 	}
 	rows, err := s.db.handle.QueryContext(ctx,
-		"SELECT "+feedbackColumns+" FROM user_feedback WHERE user_id = $1 AND job_id > $2 ORDER BY job_id LIMIT $3", user, after, limit+1)
+		sqlSelect+feedbackColumns+" FROM user_feedback WHERE user_id = $1 AND job_id > $2 ORDER BY job_id LIMIT $3", user, after, limit+1)
 	if err != nil {
 		return app.Page[candidates.UserFeedback]{}, fmt.Errorf("list feedback: %w", err)
 	}

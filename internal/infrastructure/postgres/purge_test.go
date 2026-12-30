@@ -83,12 +83,30 @@ func enqueueRetention(t *testing.T, db *DB, id, jobID string, at, expiry time.Ti
 	}
 }
 
-func TestPurgeRetention(t *testing.T) {
-	db, clock := freshClock(t)
+func seedPurgeGovernor(t *testing.T, db *DB, now func() time.Time) {
+	t.Helper()
 	ctx := t.Context()
-	start := clock.at
-	day := 24 * time.Hour
+	governor, err := rg.New(db.Governor(), now, rg.Policy{
+		Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 1000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := governor.Reserve(ctx, "settled", rg.ResourceCost{"requests": 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := governor.Commit(ctx, "settled", rg.ResourceCost{"requests": 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := governor.Reserve(ctx, "open", rg.ResourceCost{"requests": 3}); err != nil {
+		t.Fatal(err)
+	}
+}
 
+func seedPurgeRetention(t *testing.T, db *DB, now func() time.Time, start time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	day := 24 * time.Hour
 	live := retentionJob("live", start)
 	old := retentionJob("old", start.Add(-100*day))
 	recent := retentionJob("recent", start.Add(-100*day))
@@ -129,21 +147,15 @@ func TestPurgeRetention(t *testing.T) {
 	if err := db.Events().AppendEvent(ctx, retentionEvent("event-new", start.Add(8*day))); err != nil {
 		t.Fatal(err)
 	}
-	governor, err := rg.New(db.Governor(), clock.Now, rg.Policy{
-		Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 1000}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := governor.Reserve(ctx, "settled", rg.ResourceCost{"requests": 3}); err != nil {
-		t.Fatal(err)
-	}
-	if err := governor.Commit(ctx, "settled", rg.ResourceCost{"requests": 3}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := governor.Reserve(ctx, "open", rg.ResourceCost{"requests": 3}); err != nil {
-		t.Fatal(err)
-	}
+	seedPurgeGovernor(t, db, now)
+}
+
+func TestPurgeRetention(t *testing.T) {
+	db, clock := freshClock(t)
+	ctx := t.Context()
+	start := clock.at
+	day := 24 * time.Hour
+	seedPurgeRetention(t, db, clock.Now, start)
 
 	clock.at = start.Add(8 * day)
 	for _, phase := range []struct {

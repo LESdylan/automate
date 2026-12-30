@@ -18,19 +18,7 @@ import (
 	"github.com/LESdylan/automate/tests/contracts"
 )
 
-func TestConcurrentReservations(t *testing.T) {
-	db := fresh(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-	now := contracts.Now()
-	const ceiling, cost, contenders = 90, 10, 50
-	governor, err := rg.New(db.Governor(), func() time.Time { return now }, rg.Policy{
-		Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 100}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	periods := []string{"M#1970-01", "D#1970-01-01"}
+func runReservationContenders(ctx context.Context, gov rg.Store, governor *rg.Governor, periods []string, now time.Time, cost int64, contenders int) ([]error, []int64) {
 	outcomes := make([]error, contenders)
 	observed := make([]int64, contenders)
 	var wg sync.WaitGroup
@@ -43,7 +31,7 @@ func TestConcurrentReservations(t *testing.T) {
 				outcomes[i] = err
 				return
 			}
-			ledger, err := db.Governor().LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
+			ledger, err := gov.LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
 			if err != nil {
 				outcomes[i] = err
 				return
@@ -52,6 +40,11 @@ func TestConcurrentReservations(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	return outcomes, observed
+}
+
+func countGrantedReservations(t *testing.T, outcomes []error, observed []int64, ceiling int64) int {
+	t.Helper()
 	granted := 0
 	for i, err := range outcomes {
 		if err != nil {
@@ -68,13 +61,19 @@ func TestConcurrentReservations(t *testing.T) {
 	if granted == 0 {
 		t.Fatal("no reservation granted")
 	}
-	ledger, err := db.Governor().LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
+	return granted
+}
+
+func verifyReservationOutcomes(t *testing.T, ctx context.Context, gov rg.Store, periods []string, now time.Time, cost, ceiling int64, outcomes []error, observed []int64) {
+	t.Helper()
+	granted := countGrantedReservations(t, outcomes, observed, ceiling)
+	ledger, err := gov.LoadCounters(ctx, periods, now, now.Add(-24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range periods {
 		counters := ledger.Periods[key]
-		if counters.Claimed["requests"] != int64(granted*cost) || counters.Claimed["requests"] > ceiling {
+		if counters.Claimed["requests"] != int64(granted)*cost || counters.Claimed["requests"] > ceiling {
 			t.Fatalf("%s: %+v after %d grants", key, counters, granted)
 		}
 		if counters.Used["requests"] != 0 {
@@ -85,7 +84,7 @@ func TestConcurrentReservations(t *testing.T) {
 		if err != nil {
 			continue
 		}
-		r, err := db.Governor().Get(ctx, fmt.Sprintf("reservation-%d", i))
+		r, err := gov.Get(ctx, fmt.Sprintf("reservation-%d", i))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,6 +92,23 @@ func TestConcurrentReservations(t *testing.T) {
 			t.Fatalf("%+v", r)
 		}
 	}
+}
+
+func TestConcurrentReservations(t *testing.T) {
+	db := fresh(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	now := contracts.Now()
+	const ceiling, cost, contenders = 90, 10, 50
+	governor, err := rg.New(db.Governor(), func() time.Time { return now }, rg.Policy{
+		Limits: []rg.Limit{{Resource: "requests", Period: "month", Limit: 100}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	periods := []string{"M#1970-01", "D#1970-01-01"}
+	outcomes, observed := runReservationContenders(ctx, db.Governor(), governor, periods, now, cost, contenders)
+	verifyReservationOutcomes(t, ctx, db.Governor(), periods, now, cost, ceiling, outcomes, observed)
 }
 
 func TestConcurrentLease(t *testing.T) {

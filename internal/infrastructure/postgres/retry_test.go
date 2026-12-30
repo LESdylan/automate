@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 
 	app "github.com/LESdylan/automate/internal/application"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
@@ -71,5 +72,42 @@ func TestGovernorConflictIsRetryable(t *testing.T) {
 	})
 	if !errors.Is(err, rg.ErrConflict) {
 		t.Fatalf("got %v, want %v", err, rg.ErrConflict)
+	}
+}
+
+func TestGovernorWriteRetriesFromUnmodifiedState(t *testing.T) {
+	db := fresh(t)
+	ctx := t.Context()
+	for _, statement := range []string{
+		"CREATE SEQUENCE governor_write_attempts",
+		"CREATE FUNCTION deadlock_once() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF nextval('governor_write_attempts') = 1 THEN RAISE EXCEPTION 'deadlock' USING ERRCODE = '40P01'; END IF; RETURN NEW; END $$",
+		"CREATE TRIGGER deadlock_once BEFORE INSERT OR UPDATE ON governor_state FOR EACH ROW EXECUTE FUNCTION deadlock_once()",
+	} {
+		if _, err := db.handle.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := db.Governor()
+	state, err := s.LoadState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	period := "D#2026-01-01"
+	open := rg.Reservation{ID: "a", Periods: []string{period}, State: rg.Open, ValidUntil: time.Now().Add(time.Hour).UTC().Truncate(time.Second), Reserved: rg.ResourceCost{"requests": 1}}
+	created, err := s.Create(ctx, open, []rg.Claim{{Period: period}}, state)
+	if err != nil || created.ID != open.ID {
+		t.Fatalf("create after one deadlock: %q %v", created.ID, err)
+	}
+	if _, err := db.handle.ExecContext(ctx, "ALTER SEQUENCE governor_write_attempts RESTART"); err != nil {
+		t.Fatal(err)
+	}
+	if state, err = s.LoadState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	settled := time.Now().UTC().Truncate(time.Second)
+	released := open
+	released.State, released.SettledAt = rg.Released, &settled
+	if err := s.Transition(ctx, open, released, state); err != nil {
+		t.Fatalf("transition after one deadlock: %v", err)
 	}
 }

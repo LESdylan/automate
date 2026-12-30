@@ -53,7 +53,7 @@ Run these read-only checks in the target account before anything is applied. Rec
 | Creation date | Billing console, account settings | Assess legacy versus credit-based eligibility. The reported cutoff 2025-07-15 is an Unverified assumption (A); confirm eligibility directly |
 | Region | Confirm `var.region` | The DynamoDB allowance is per Region and per payer account. Two stacks in one Region share it |
 | Concurrency quota | `aws lambda get-account-settings --region <region>` | Read `AccountLimit.TotalConcurrency` and `AccountUsage.UnreservedConcurrentExecutions`. Reserve one only when unreserved − 100 ≥ 1. [Reservation is free and is both a floor and a cap](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html). [New accounts may have reduced quotas](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html) (Unverified assumption C) |
-| Shared usage | `GetFreeTierUsage` and the billing console | Other workloads consume the same payer-wide allowances. Page through [GetFreeTierUsage](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_freetier_GetFreeTierUsage.html) with `maxResults` 1 to 1,000 and `nextToken`. Freshness and price are Unverified assumption U |
+| Shared usage | `GetFreeTierUsage` and the billing console | Other workloads consume the same payer-wide allowances. Page through [GetFreeTierUsage](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_freetier_GetFreeTierUsage.html) with `maxResults` 1 to 1,000 and `nextToken`. Calls are free of charge ([AWS announcement, 2023-11-26](https://aws.amazon.com/about-aws/whats-new/2023/11/aws-free-tier-usage-getfreetierusage-api)); freshness and coverage are Unverified assumption U |
 | Free-tier headroom | Compute remaining units | Production alone leaves 25 − 10 = 15 RCU and 25 − 15 = 10 WCU for other tables. Development defaults to 5 RCU and 5 WCU, so both stacks need 10 + 5 = 15 RCU and 15 + 5 = 20 WCU, inside the 25 allowance. Two production-sized stacks would need 2 × 15 = 30 WCU, exceeding 25 by 5 WCU. The policy gate caps the sum across the plans it is given at 20 RCU and 20 WCU. Keep development offline by default |
 
 Fixed monthly consumption for one active production deployment over 31 days, with T = 31 × 24 × 60 = 44,640
@@ -87,7 +87,7 @@ The owner creates each parameter manually, for example:
 ```bash
 aws ssm put-parameter \
   --region <region> \
-  --name jobradar/production/telegram-token \
+  --name /jobradar/production/telegram-token \
   --type SecureString \
   --value '<the candidate bot token>'
 ```
@@ -96,6 +96,18 @@ aws ssm put-parameter \
 |---|---|
 | `parameter_names` | Every parameter the runtime role may read |
 | `telegram_token_param` | The parameter name passed to the function as `JOBRADAR_TELEGRAM_TOKEN_PARAM`; never a value |
+
+A name with a path starts with a forward slash. Read on 2026-12-30: `GetParameter` answers a name
+written `jobradar/production/telegram-token` with a `ValidationException`, and the same name with a
+leading slash with `ParameterNotFound`. Terraform refuses a `telegram_token_param` that has a path and
+no leading slash.
+
+A SecureString under the default `aws/ssm` key costs one AWS KMS request each time it is decrypted.
+The function reads the token once per execution environment, so one request per cold start. AWS KMS
+includes 20,000 requests a month, and a request to an AWS managed key beyond that is charged
+([AWS KMS pricing](https://aws.amazon.com/kms/pricing/)). A function that fails to start on every
+tick would make 44,640 requests in a 31-day month, so a failing deployment is disabled, not left
+running.
 
 The function receives `JOBRADAR_CONFIG_JSON` (non-secret JSON built with `jsonencode`),
 `JOBRADAR_TABLE`, `JOBRADAR_SCHEDULE_NAME` and `JOBRADAR_TELEGRAM_TOKEN_PARAM`. No secret value is
@@ -400,6 +412,11 @@ configuration ships an empty mapping table because the real service, usage type 
 unknown until read from the account (Unverified assumption U). Fill the table from a real
 `GetFreeTierUsage` response; every mapped resource needs a monthly governor limit.
 
+A read on 2026-12-30 from an account on the credit-based Free plan, with no usage that month,
+returned zero rows. Whether the API reports usage for an account on that plan is not yet known. With
+`governor.require_snapshot` set and no row for a billing-class monthly limit, the governor stays
+paused: a paused tick still answers Telegram and fetches no source.
+
 `internal/infrastructure/aws/schedule` exposes `Disable(ctx)` only. It reads the schedule and updates it
 to `DISABLED`, preserving every other field, and does nothing when it is already disabled. The runtime
 calls it once per persisted `system.paused` transition, keyed by the transition's idempotency key. There
@@ -444,7 +461,7 @@ and exits 1; with it, it prints the same tables and exits 0.
 |---|---|---|
 | Emulation | Unverified assumption | DynamoDB Local reports consumed capacity and conditional-write behaviour close enough to the service for offline proof. Confirm against the real table before relying on the measured units |
 | Zip | Unverified assumption | The 50 MB zip limit is read as 50,000,000 bytes. Confirm the accepted byte count before uploading an artifact near the bound |
-| U | Unverified assumption | The free-tier service, usage type and unit strings, call price and data freshness. Fill `aws.free_tier.mappings` from a real response |
+| U | Unverified assumption | The free-tier service, usage type and unit strings, coverage and data freshness; calls are free of charge ([AWS announcement, 2023-11-26](https://aws.amazon.com/about-aws/whats-new/2023/11/aws-free-tier-usage-getfreetierusage-api)). Fill `aws.free_tier.mappings` from a real response |
 | L | Unverified assumption | The 400-byte summary estimate and suppression of platform log lines. Measure the emitted line size |
 
 ## Open assumptions
@@ -456,7 +473,7 @@ Every row is an Unverified assumption.
 | A | The reported legacy account cutoff 2025-07-15 and the target account's offer eligibility | Inspect plan type, creation date, service access and unused shared allowances |
 | C | The reported initial concurrency of 10 and availability of a free quota increase | Check unreserved concurrency with `get-account-settings` |
 | P | Whether x86 and Arm share the Lambda allowance and the applicable GB-second rates | Aggregate both conservatively |
-| U | Whether `GetFreeTierUsage` calls are free, their coverage and freshness | Model a delay up to 24 h; omit Cost Explorer |
+| U | The coverage and freshness of `GetFreeTierUsage`; calls are free of charge ([AWS announcement, 2023-11-26](https://aws.amazon.com/about-aws/whats-new/2023/11/aws-free-tier-usage-getfreetierusage-api)) | Model a delay up to 24 h; omit Cost Explorer |
 | N | The reported 100 GB monthly transfer-out allowance and actual traffic classifications | Do not rely on that allowance |
 | L | JSON logging with system level WARN suppressing platform lines and the 400-byte summary estimate | Measure system logs and added log and API volume |
 | X | IAM, OIDC, encryption, local and remote state, artifact storage, runner eligibility and ancillary costs | The baseline assumes zero additional charges; only [standard GitHub-hosted runners in public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions) are assumed covered when eligible |

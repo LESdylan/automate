@@ -55,7 +55,7 @@ Explicitly set provisioned mode. [Capacity is billed by the hour for the capacit
 
 | Allowance | Our worst-case use | Share | Source URL |
 |---|---|---|---|
-| Call allowance and price unverified | Refreshes × pages per refresh × attempts per page, bounded by the monitoring reservation. Stop on exhaustion or throttling. | Unknown, Unverified assumption U | [GetFreeTierUsage API](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_freetier_GetFreeTierUsage.html) |
+| No charge per call ([AWS announcement, 2023-11-26](https://aws.amazon.com/about-aws/whats-new/2023/11/aws-free-tier-usage-getfreetierusage-api)); call allowance unverified | Refreshes × pages per refresh × attempts per page, bounded by the monitoring reservation. Stop on exhaustion or throttling. | Unknown, Unverified assumption U | [GetFreeTierUsage API](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_freetier_GetFreeTierUsage.html) |
 
 **IAM and deployment identity**
 
@@ -150,7 +150,7 @@ Run formatting and validation, then inspect plan JSON with `jq`. Reject unknown 
 | C | Unverified assumption | The reported initial concurrency of 10 and availability of a free quota increase are unconfirmed. Check unreserved concurrency directly. |
 | P | Unverified assumption | Whether x86 and Arm share the Lambda allowance and the applicable GB-second rates require verification. Aggregate both conservatively. |
 | I | Unverified assumption | Count secondary-index capacity against the regional allowance until confirmed. The design has none. |
-| U | Unverified assumption | Verify whether GetFreeTierUsage calls are free, coverage and freshness. Model a delay up to 24 h. Treat Cost Explorer requests as potentially billable and omit them. |
+| U | Unverified assumption | GetFreeTierUsage calls are free of charge ([AWS announcement, 2023-11-26](https://aws.amazon.com/about-aws/whats-new/2023/11/aws-free-tier-usage-getfreetierusage-api)). Verify coverage and freshness. Model a delay up to 24 h. Treat Cost Explorer requests as potentially billable and omit them. |
 | N | Unverified assumption | The reported 100 GB monthly transfer-out allowance, actual traffic classifications and byte volumes are unverified. Do not rely on that allowance. |
 | L | Unverified assumption | JSON logging with system level WARN may suppress START, END and REPORT. Verify the 400-byte summary estimate and all added log and API volume. |
 | X | Unverified assumption | Check IAM, OIDC, encryption, local and remote state, artifact storage, runner eligibility and ancillary service costs. The baseline assumes zero additional charges. |

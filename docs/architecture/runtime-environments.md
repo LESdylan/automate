@@ -133,7 +133,7 @@ Every row below is an Unverified assumption. The first ten come from the known l
 | Assumption | Consequence for the runtime environments |
 |---|---|
 | Whether the Lambda allowance is shared between x86 and Arm, and current per-GB-second prices | The arm64 choice assumes one shared allowance; no paid price is quoted anywhere |
-| Whether calling `GetFreeTierUsage` is free and how fresh its data is, assumed up to 24 h late | Drives the 36 h and 72 h staleness caps on the operating mode ([GetFreeTierUsage](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_freetier_GetFreeTierUsage.html)) |
+| How fresh `GetFreeTierUsage` data is, assumed up to 24 h late; calls are free of charge ([AWS announcement, 2023-11-26](https://aws.amazon.com/about-aws/whats-new/2023/11/aws-free-tier-usage-getfreetierusage-api)) | Drives the 36 h and 72 h staleness caps on the operating mode ([GetFreeTierUsage](https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_freetier_GetFreeTierUsage.html)) |
 | The concurrency limit of a brand-new AWS account | Reserved concurrency 1 may be refused, so the database lease must be sufficient on its own |
 | NetworkPolicy enforcement by kind's default CNI | The enforcement test needs a CNI that documents enforcement, otherwise the policy is unproven |
 | Real rate limits, ETag and Last-Modified support of Greenhouse, Lever and Ashby | The 2 requests/s per host bucket and the conditional-request path are self-imposed, not provider guarantees |

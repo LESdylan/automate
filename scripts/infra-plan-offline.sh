@@ -59,8 +59,8 @@ terraform -chdir="$dir" plan -input=false -refresh=false -lock=false \
   -var "name_prefix=jobradar-$environment" \
   -var "table_name=jobradar-$environment" \
   -var "package_path=$tmp/bootstrap.zip" \
-  -var "parameter_names=[\"jobradar/$environment/telegram-token\"]" \
-  -var "telegram_token_param=jobradar/$environment/telegram-token" \
+  -var "parameter_names=[\"/jobradar/$environment/telegram-token\"]" \
+  -var "telegram_token_param=/jobradar/$environment/telegram-token" \
   -var budget_email=alerts@example.com \
   -var usage_limit=400000 \
   -var usage_unit=GB-Seconds \

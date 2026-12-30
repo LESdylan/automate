@@ -49,6 +49,11 @@ variable "parameter_names" {
 variable "telegram_token_param" {
   description = "Name of the parameter holding the Telegram token. Only the name is passed to the function."
   type        = string
+
+  validation {
+    condition     = !strcontains(var.telegram_token_param, "/") || startswith(var.telegram_token_param, "/")
+    error_message = "telegram_token_param with a path must start with a forward slash, as Parameter Store requires."
+  }
 }
 
 variable "config" {

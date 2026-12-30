@@ -124,7 +124,7 @@ No automatic application is ever submitted and no recruiter is ever contacted by
 | The repository is public; if it is made private, runner billing and the leak blast radius both change | Unverified assumption |
 | NetworkPolicy enforcement by kind's default CNI | Unverified assumption (facts.md item 9) |
 | Real rate limits, ETag and Last-Modified support of Greenhouse, Lever and Ashby | Unverified assumption (facts.md item 7) |
-| Whether calling `GetFreeTierUsage` is free and how fresh its data is (assumed up to 24 h late) | Unverified assumption (facts.md item 4) |
+| How fresh `GetFreeTierUsage` data is (assumed up to 24 h late); calls are free of charge ([AWS announcement, 2023-11-26](https://aws.amazon.com/about-aws/whats-new/2023/11/aws-free-tier-usage-getfreetierusage-api)) | Unverified assumption (facts.md item 4) |
 | The concurrency limit of a brand-new AWS account (reported as 10 by third-party sources) | Unverified assumption (facts.md item 11) |
 | Lambda JSON logging with system log level WARN suppresses platform START/END/REPORT lines | Unverified assumption (facts.md item 6); the tick emits its own duration field and does not depend on platform lines |
 | The cutoff date between legacy and credit-based AWS accounts (reported as 2025-07-15 by third-party sources only) | Unverified assumption (facts.md item 1) |

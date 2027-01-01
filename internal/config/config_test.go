@@ -192,6 +192,35 @@ func TestMaxPostingAgeDays(t *testing.T) {
 	}
 }
 
+func TestProvidersUserAgent(t *testing.T) {
+	if got := Default().Providers.UserAgent; got == "" || strings.HasPrefix(got, "Go-http-client") {
+		t.Fatalf("default user agent = %q, want a descriptive one", got)
+	}
+	for _, tc := range []struct {
+		name string
+		data string
+		ok   bool
+		want string
+	}{
+		{"default", `{}`, true, Default().Providers.UserAgent},
+		{"configured", `{"providers":{"user_agent":"example-bot/1.0 (https://example.org/contact)"}}`, true, "example-bot/1.0 (https://example.org/contact)"},
+		{"empty rejected", `{"providers":{"user_agent":""}}`, false, ""},
+		{"line break rejected", `{"providers":{"user_agent":"a\r\nX-Injected: 1"}}`, false, ""},
+		{"non ASCII rejected", `{"providers":{"user_agent":"b\u00f6t"}}`, false, ""},
+		{"too long rejected", `{"providers":{"user_agent":"` + strings.Repeat("a", 201) + `"}}`, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Parse(t.Context(), []byte(tc.data))
+			if (err == nil) != tc.ok {
+				t.Fatalf("Parse(%s) err = %v, ok = %v", tc.data, err, tc.ok)
+			}
+			if tc.ok && c.Providers.UserAgent != tc.want {
+				t.Fatalf("UserAgent = %q, want %q", c.Providers.UserAgent, tc.want)
+			}
+		})
+	}
+}
+
 func TestTelegramPlacePhotos(t *testing.T) {
 	if !Default().Telegram.PlacePhotos {
 		t.Fatal("default Telegram.PlacePhotos = false, want true")

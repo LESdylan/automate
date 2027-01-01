@@ -547,3 +547,26 @@ func TestOutboxRendersFromTheJobNotThePayload(t *testing.T) {
 		t.Errorf("message text = %q", messages[0].Text)
 	}
 }
+
+func TestOutboxExpiredJobFailsWithoutSending(t *testing.T) {
+	f := newOutboxFixture(t)
+	f.enqueue(t, "u1", jobID)
+	job, err := f.store.GetJob(t.Context(), jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Status = jobs.Expired
+	if err := f.store.PutJob(t.Context(), job, job.Version); err != nil {
+		t.Fatal(err)
+	}
+	_, result := f.run(t, rg.Normal)
+	if len(f.notifier.messages()) != 0 {
+		t.Fatalf("sent %d messages for expired job, want 0", len(f.notifier.messages()))
+	}
+	if result.Failed != 1 || result.Sent != 0 || result.Retried != 0 {
+		t.Errorf("result = %+v, want Failed=1", result)
+	}
+	if left := dueItems(t, f.store, f.clock.Now().Add(24*time.Hour)); len(left) != 0 {
+		t.Errorf("due = %+v, want empty", left)
+	}
+}

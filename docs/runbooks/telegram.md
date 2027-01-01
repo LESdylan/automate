@@ -26,6 +26,7 @@ steps are not registered and the binary still runs.
 | `telegram.webhook.secret_env` | `JOBRADAR_TELEGRAM_WEBHOOK_SECRET` | Name of the environment variable holding the webhook secret |
 | `discovery.user_ids` | `[]` | Users that are matched; when empty, derived from the configured users |
 | `discovery.notify_threshold` | `60` | Minimum match score that enqueues a notification, for a user whose own `threshold` is `0` or absent |
+| `discovery.max_posting_age_days` | `30` | Maximum posting age in UTC days (`PublishedAt`, else `FirstObservedAt`) for queueing notifications and listing matches; `0` disables the limit |
 | `candidate.*` | empty | One user, with the admin role: identity, profile and preferences seeded at start-up |
 | `users` | `[]` | Several users with the same fields plus `role`; cannot be combined with `candidate`. See [Several users in one deployment](../architecture/multi-user.md) |
 
@@ -58,13 +59,13 @@ message or a command with a `@botname` suffix resolves to the help text.
 | Command | Role | Answer | Writes |
 |---|---|---|---|
 | `/start`, `/help` | member | Command list | None |
-| `/latest` | member | 5 most recent matches, newest first | None |
-| `/top` | member | 5 highest scores among the scanned matches | None |
+| `/latest` | member | Up to 5 open, non-rejected matches at or above the user's threshold and within `max_posting_age_days`, ordered by posting date newest first | None |
+| `/top` | member | Up to 5 highest-scoring open, non-rejected matches at or above the user's threshold and within `max_posting_age_days` | None |
 | `/saved` | member | Up to 5 applications in state `saved` | None |
 | `/applied` | member | Up to 5 applications in state `applied` | None |
 | `/preferences` | member | Read-only preference summary; unset lists read `not stated` | None |
 | `/companies` | member | Enabled sources with company name and source ID | None |
-| `/addcompany <provider> <token> [name]` | admin | Confirmation, or the validation rule that failed | Company if absent, source with a pending baseline |
+| `/addcompany <url or provider token> [name]` | admin | Confirmation, or the validation rule that failed | Company if absent, source with a pending baseline, or re-enables a disabled source |
 | `/removecompany <provider> <token>` | admin | Confirmation | Source disabled, history kept |
 | `/suggest <url or provider:token>` | member | Submitted, already known, or the reason of a refusal | Source candidate pending validation |
 | `/approve <source id>` | admin | Activated, or the reason it cannot be | Source activated with a pending baseline |
@@ -77,9 +78,28 @@ message or a command with a `@botname` suffix resolves to the help text.
 | `/resume` | admin | `Resumed.` or the failure | Manual release through the control port |
 
 `/addcompany` and `/removecompany` accept only `greenhouse`, `lever` and `ashby` and a token matching
-`^[A-Za-z0-9_-]{1,64}$`; the source ID is the lowercased `provider:token` pair. `/addcompany` never
-fetches: the first sync of the new source is a silent baseline. `/removecompany` sets `enabled` to
-false and the state to `disabled` and clears the next attempt; memberships, jobs and matches stay.
+`^[A-Za-z0-9_-]{1,64}$`; the source ID is the lowercased `provider:token` pair. `/addcompany` also
+accepts a supported board URL (`https://boards.greenhouse.io/...`, `https://jobs.lever.co/...`,
+`https://jobs.eu.lever.co/...`, `https://jobs.ashbyhq.com/...`) as its first argument, and an admin
+sending a supported board URL as a plain text message is handled like `/addcompany <url>`.
+Re-adding a disabled source re-enables it (`Tracking <id> again.`). `/addcompany` never fetches:
+the first sync of the new source is a silent baseline. `/removecompany` sets `enabled` to false and
+the state to `disabled` and clears the next attempt; memberships, jobs and matches stay.
+
+The posting date is the one the provider publishes:
+
+| Provider | Field | Source |
+|---|---|---|
+| Greenhouse | `first_published` | `internal/infrastructure/providers/greenhouse/greenhouse.go` |
+| Lever | `createdAt` | `internal/infrastructure/providers/lever/lever.go` |
+| Ashby | `publishedAt` | `internal/infrastructure/providers/ashby/decode.go` |
+| RSS and Atom | `pubDate`, or `published` then `updated` | `internal/infrastructure/providers/rss/decode.go` |
+
+A posting older than `discovery.max_posting_age_days` is stored and matched but queues no
+notification and is left out of `/latest` and `/top`. Lever's `createdAt` is the creation time of
+the posting, so a Lever posting that an employer created long before listing it is treated as old.
+A queued notification whose job is no longer active at delivery is not sent and is recorded as
+failed, so it is never retried.
 
 `/stats` counts distinct active job IDs across source memberships. A `+` suffix means the scan hit
 its bound and the true count is higher. `/budget` shows `percentage = 100 × used / limit` to one
@@ -127,8 +147,8 @@ and only when known; an unknown value is omitted, never invented.
 | 7 | `Skills` | `job.RequiredSkills` | Omitted |
 | 8 | `Experience` | `job.ExperienceMinYears`, `job.ExperienceMaxYears` | Omitted |
 | 9 | `Salary` | Disclosed salary components only | Omitted |
-| 10 | `Published` | `job.PublishedAt` | Omitted |
-| 11 | `Discovered` | `job.FirstObservedAt` and its age at `now` | Omitted when the observation time is zero |
+| 10 | `Posted` | `job.PublishedAt` as `N days ago (YYYY-MM-DD)`, in UTC calendar days; the date alone when it is after `now` | Replaced by row 11 |
+| 11 | `First seen` | `job.FirstObservedAt` in the same form, only when `job.PublishedAt` is absent | Omitted when the observation time is zero |
 | 12 | `Why` | `match.Explanation` | Omitted |
 | 13 | `Gaps` | `match.MissingSkills` | Omitted |
 

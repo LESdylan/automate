@@ -151,6 +151,25 @@ func (s Salary) Validate() error {
 	return nil
 }
 
+func (j Job) PostedAt() time.Time {
+	if j.PublishedAt != nil {
+		return *j.PublishedAt
+	}
+	return j.FirstObservedAt
+}
+
+func (j Job) PostedWithin(now time.Time, maxDays int) bool {
+	return maxDays <= 0 || DaysSince(j.PostedAt(), now) <= maxDays
+}
+
+func DaysSince(t, now time.Time) int {
+	day := func(v time.Time) time.Time {
+		y, m, d := v.UTC().Date()
+		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	}
+	return int(day(now).Sub(day(t)) / (24 * time.Hour))
+}
+
 func (j Job) Validate() error {
 	if err := validateJobIDs(j); err != nil {
 		return err

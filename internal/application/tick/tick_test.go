@@ -315,3 +315,29 @@ func TestMissingSnapshotStillRunsControlSteps(t *testing.T) {
 		t.Fatalf("outcome %q, calls %v, err %v", report.Outcome, calls, err)
 	}
 }
+
+func TestRunSpent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		spent func() bool
+		want  bool
+	}{
+		{"unset", nil, false},
+		{"capacity left", func() bool { return false }, false},
+		{"spent", func() bool { return true }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.cfg.Spent = tc.spent
+			var got []bool
+			observe := func(_ context.Context, r *tick.Run) error {
+				got = append(got, r.Spent())
+				return nil
+			}
+			report, err := tick.New(f.cfg, f.deps, step{"first", false, observe}, step{"last", false, observe}).Execute(t.Context(), "slot", f.now)
+			if err != nil || report.Outcome != "completed" || !slices.Equal(got, []bool{tc.want, tc.want}) {
+				t.Fatalf("report = %+v, err = %v, spent = %v", report, err, got)
+			}
+		})
+	}
+}

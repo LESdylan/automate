@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-func fixture(provider, board, id, title string) object {
+func fixture(provider, board, id, title, published string) object {
 	link := "https://orbit.example/jobs/" + url.PathEscape(board) + "/" + url.PathEscape(id)
 	description := "Build navigation tools for Orbit Workshop."
 	switch provider {
@@ -31,7 +31,7 @@ func fixture(provider, board, id, title string) object {
 			"content":         description,
 			"departments":     []object{{"name": "Engineering"}},
 			"offices":         []object{},
-			"first_published": "2026-01-05T08:00:00Z",
+			"first_published": published,
 		}
 	case "lever":
 		return object{
@@ -84,7 +84,7 @@ func fixture(provider, board, id, title string) object {
 
 func (s *server) change(w http.ResponseWriter, r *http.Request) {
 	provider, board, id := r.PathValue("provider"), r.PathValue("board"), r.PathValue("id")
-	job := fixture(provider, board, id, "Junior Engineer")
+	job := fixture(provider, board, id, "Junior Engineer", s.published)
 	if job == nil || provider == "greenhouse" && job["id"] == int64(0) {
 		w.WriteHeader(400)
 		return

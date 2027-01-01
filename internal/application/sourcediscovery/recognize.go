@@ -13,6 +13,7 @@ import (
 type boardHost struct {
 	provider sources.Provider
 	prefix   string
+	apiHost  string
 }
 
 var boardHosts = map[string]boardHost{
@@ -20,49 +21,54 @@ var boardHosts = map[string]boardHost{
 	"job-boards.greenhouse.io": {provider: sources.Greenhouse, prefix: "/"},
 	"boards-api.greenhouse.io": {provider: sources.Greenhouse, prefix: "/v1/boards/"},
 	"jobs.lever.co":            {provider: sources.Lever, prefix: "/"},
-	"jobs.eu.lever.co":         {provider: sources.Lever, prefix: "/"},
+	"jobs.eu.lever.co":         {provider: sources.Lever, prefix: "/", apiHost: "api.eu.lever.co"},
 	"jobs.ashbyhq.com":         {provider: sources.Ashby, prefix: "/"},
 }
 
 func Recognize(raw string) (sources.Provider, string, error) {
+	provider, token, _, err := RecognizeWithHost(raw)
+	return provider, token, err
+}
+
+func RecognizeWithHost(raw string) (sources.Provider, string, string, error) {
 	candidate := strings.TrimSpace(raw)
 	if candidate == "" {
-		return "", "", errors.New("empty candidate")
+		return "", "", "", errors.New("empty candidate")
 	}
 	if strings.Contains(candidate, "\\") {
-		return "", "", errors.New("candidate contains a backslash")
+		return "", "", "", errors.New("candidate contains a backslash")
 	}
 	if !strings.Contains(candidate, "://") {
 		if provider, token, ok := splitProviderToken(candidate); ok {
 			if _, err := sources.NewID(provider, token); err != nil {
-				return "", "", fmt.Errorf("candidate identity: %w", err)
+				return "", "", "", fmt.Errorf("candidate identity: %w", err)
 			}
-			return provider, strings.ToLower(token), nil
+			return provider, strings.ToLower(token), "", nil
 		}
 	}
 	return recognizeURL(candidate)
 }
 
-func recognizeURL(candidate string) (sources.Provider, string, error) {
+func recognizeURL(candidate string) (sources.Provider, string, string, error) {
 	u, err := url.Parse(candidate)
 	if err != nil {
-		return "", "", fmt.Errorf("parse candidate: %w", err)
+		return "", "", "", fmt.Errorf("parse candidate: %w", err)
 	}
 	board, host, err := validateBoardURL(u)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if !strings.HasPrefix(u.Path, board.prefix) {
-		return "", "", fmt.Errorf("candidate path does not match host %q", host)
+		return "", "", "", fmt.Errorf("candidate path does not match host %q", host)
 	}
 	token := strings.TrimSuffix(strings.TrimPrefix(u.Path, board.prefix), "/")
 	if token == "" || strings.Contains(token, "/") {
-		return "", "", errors.New("candidate must address exactly one board token")
+		return "", "", "", errors.New("candidate must address exactly one board token")
 	}
 	if _, err := sources.NewID(board.provider, token); err != nil {
-		return "", "", fmt.Errorf("candidate identity: %w", err)
+		return "", "", "", fmt.Errorf("candidate identity: %w", err)
 	}
-	return board.provider, strings.ToLower(token), nil
+	return board.provider, strings.ToLower(token), board.apiHost, nil
 }
 
 func validateBoardURL(u *url.URL) (boardHost, string, error) {

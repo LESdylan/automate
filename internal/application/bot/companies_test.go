@@ -3,6 +3,7 @@ package bot_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LESdylan/automate/internal/domain/sources"
 )
@@ -41,6 +42,21 @@ func TestAddCompany(t *testing.T) {
 			name: "already tracked", text: "/addcompany greenhouse orbit",
 			wantSource: sourceID, wantCompany: companyLabel, wantVersion: 1,
 			wantReply: []string{"already tracked"},
+		},
+		{
+			name: "url without a name", text: "/addcompany https://boards.greenhouse.io/orbiturl",
+			wantSource: "greenhouse:orbiturl", wantCompany: "orbiturl", wantVersion: 1, fresh: true,
+			wantReply: []string{"greenhouse:orbiturl", "orbiturl"},
+		},
+		{
+			name: "url with a name", text: "/addcompany https://jobs.lever.co/orbitboard Orbit Board",
+			wantSource: "lever:orbitboard", wantCompany: "Orbit Board", wantVersion: 1, fresh: true,
+			wantReply: []string{"lever:orbitboard", "Orbit Board"},
+		},
+		{
+			name: "eu lever url", text: "/addcompany https://jobs.eu.lever.co/euco",
+			wantSource: "lever:euco", wantCompany: "euco", wantVersion: 1, fresh: true,
+			wantReply: []string{"lever:euco"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,5 +249,81 @@ func TestAddCompanyNameIsEscapedAndLimited(t *testing.T) {
 	}
 	if len(source.CompanyName) > 12 {
 		t.Errorf("company name is %d characters, want at most 12", len(source.CompanyName))
+	}
+}
+
+func TestAddCompanySetsLeverEUHost(t *testing.T) {
+	f := newBotFixture(t)
+	f.command(t, "/addcompany https://jobs.eu.lever.co/euco")
+	src, err := f.store.GetSource(t.Context(), "lever:euco")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.Host != "api.eu.lever.co" {
+		t.Fatalf("Host = %q, want api.eu.lever.co", src.Host)
+	}
+}
+
+func TestAddCompanyByPlainURL(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		userID   int64
+		text     string
+		wantID   string
+		wantHelp bool
+	}{
+		{"admin board url", allowedUser, "https://boards.greenhouse.io/orbiturl", "greenhouse:orbiturl", false},
+		{"non-admin board url", 2002, "https://boards.greenhouse.io/otherurl", "greenhouse:otherurl", true},
+		{"admin url with trailing text", allowedUser, "https://boards.greenhouse.io/otherurl extra", "greenhouse:otherurl", true},
+		{"admin unsupported url", allowedUser, "https://example.com/otherurl", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBotFixture(t)
+			f.cfg.AllowedUserIDs = append(f.cfg.AllowedUserIDs, 2002)
+			got := f.send(t, 1, tc.userID, tc.text)
+			assertPlainURLOutcome(t, f, got, tc.wantID, tc.wantHelp)
+		})
+	}
+}
+
+func assertPlainURLOutcome(t *testing.T, f botFixture, got, wantID string, wantHelp bool) {
+	t.Helper()
+	if wantHelp {
+		if !strings.Contains(got, "/help") {
+			t.Errorf("reply = %q, want help text", got)
+		}
+		if wantID != "" {
+			if _, err := f.store.GetSource(t.Context(), wantID); err == nil {
+				t.Errorf("source %s should not have been added", wantID)
+			}
+		}
+		return
+	}
+	if !strings.Contains(got, "Tracking "+wantID) {
+		t.Errorf("reply = %q, want tracking confirmation", got)
+	}
+	if _, err := f.store.GetSource(t.Context(), wantID); err != nil {
+		t.Fatalf("source %s not stored: %v", wantID, err)
+	}
+}
+
+func TestAddCompanyReenablesDisabledSource(t *testing.T) {
+	f := newBotFixture(t)
+	f.command(t, "/addcompany lever orbit Orbit Labs")
+	f.command(t, "/removecompany lever orbit")
+	f.clock.advance(5 * time.Minute)
+	got := f.command(t, "/addcompany https://jobs.lever.co/orbit")
+	if got != "Tracking lever:orbit again." {
+		t.Fatalf("reply = %q, want Tracking lever:orbit again.", got)
+	}
+	src, err := f.store.GetSource(t.Context(), "lever:orbit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !src.Enabled || src.State != sources.Active || src.NextScheduledAt == nil || !src.NextScheduledAt.Equal(f.clock.Now()) {
+		t.Fatalf("re-enabled source = %+v", src)
+	}
+	if src.Version != 3 {
+		t.Fatalf("version = %d, want 3", src.Version)
 	}
 }

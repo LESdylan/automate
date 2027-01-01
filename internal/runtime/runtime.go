@@ -53,6 +53,7 @@ const purgeInterval = time.Hour
 const lambdaMargin = 3 * time.Second
 const fetchRequestsPerSecond = 2
 const fetchBurstPerHost = 4
+const spentFraction = 0.6
 
 func worstCaseFetchRequests(c config.Config) int64 {
 	perHost := fetchBurstPerHost + int64(math.Ceil(fetchRequestsPerSecond*c.Tick.Deadline.Seconds()))
@@ -220,7 +221,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 		return nil, fmt.Errorf("source budget: %w", err)
 	}
 	notices, notifier := selectNotifier(messenger)
-	ctl := control.New(control.Deps{Store: s.state, Governor: g, Notifier: notices, ChatID: noticeChat(c), NoticeCost: free, Usage: g, Events: s.events, Clock: clock{}})
+	ctl := control.New(control.Deps{Store: s.state, Governor: operatorGovernor{g}, Notifier: notices, ChatID: noticeChat(c), NoticeCost: free, Usage: g, Events: s.events, Clock: clock{}})
 	rec, err := buildRuntimeMetrics(ctx, c, g, s.outbox, logger, options.version)
 	if err != nil {
 		return nil, err
@@ -260,7 +261,8 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 		}()
 	}
 	steps := buildRuntimeSteps(r, c, s, runtimeStepsDeps{ctl: ctl, g: g, usage: usage, messenger: messenger, logger: logger, disc: disc, ai: ai, srcDisc: srcDisc, budget: budget})
-	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: r.measure},
+	tickConfig := tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: r.measure, Spent: r.spentCheck()}
+	r.execute = tick.New(tickConfig,
 		tick.Deps{Governor: g, State: s.state, Reservations: s.ledger, Control: ctl}, steps...).Execute
 	ok = true
 	return r, nil
@@ -284,6 +286,16 @@ func selectNotifier(messenger app.Messenger) (app.Notifier, *memory.Notifier) {
 		return messenger, notifier
 	}
 	return notifier, notifier
+}
+
+type operatorGovernor struct{ *rg.Governor }
+
+func (g operatorGovernor) Pause(ctx context.Context, reason, actor string) error {
+	return g.Governor.Pause(dynamodb.FreshReads(ctx), reason, actor)
+}
+
+func (g operatorGovernor) Resume(ctx context.Context, actor string) error {
+	return g.Governor.Resume(dynamodb.FreshReads(ctx), actor)
 }
 
 func worstCaseCost(c config.Config) (rg.ResourceCost, rg.ResourceCost) {
@@ -435,10 +447,12 @@ func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, 
 		Clock:        clock{},
 		Log:          logger,
 	}, bot.Config{
-		AllowedUserIDs: c.Telegram.AllowedUserIDs,
-		AdminUserIDs:   c.Telegram.AdminUserIDs,
-		UserIDs:        configuredUsers(c),
-		Hosts:          hosts,
+		AllowedUserIDs:    c.Telegram.AllowedUserIDs,
+		AdminUserIDs:      c.Telegram.AdminUserIDs,
+		UserIDs:           configuredUsers(c),
+		Hosts:             hosts,
+		NotifyThreshold:   c.Discovery.NotifyThreshold,
+		MaxPostingAgeDays: c.Discovery.MaxPostingAgeDays,
 	})
 }
 
@@ -463,13 +477,14 @@ func buildDiscovery(ctx context.Context, c config.Config, s storage, providers m
 		return nil, err
 	}
 	cfg := discovery.Config{
-		Policy:          scheduling.DefaultPolicy(),
-		Lexicon:         normalize.DefaultLexicon(),
-		Matching:        matching.DefaultConfig(),
-		NotifyThreshold: c.Discovery.NotifyThreshold,
-		UserIDs:         c.Discovery.UserIDs,
-		SourceBudget:    budget,
-		MaxSources:      c.Discovery.MaxSources,
+		Policy:            scheduling.DefaultPolicy(),
+		Lexicon:           normalize.DefaultLexicon(),
+		Matching:          matching.DefaultConfig(),
+		NotifyThreshold:   c.Discovery.NotifyThreshold,
+		MaxPostingAgeDays: c.Discovery.MaxPostingAgeDays,
+		UserIDs:           c.Discovery.UserIDs,
+		SourceBudget:      budget,
+		MaxSources:        c.Discovery.MaxSources,
 
 		MaxMatchesPerUser: c.Discovery.MaxMatchesPerUserPerTick,
 		Prefilter:         len(c.Users) > 0,
@@ -608,7 +623,7 @@ func providerHosts(c config.Config) []string {
 			hosts = append(hosts, host)
 		}
 	}
-	if c.Providers.Lever == "" && !seen["api.eu.lever.co"] {
+	if (c.Providers.Lever == "" || c.Providers.Lever == "https://api.lever.co") && !seen["api.eu.lever.co"] {
 		hosts = append(hosts, "api.eu.lever.co")
 	}
 	for _, feed := range c.Providers.Feeds {
@@ -728,6 +743,22 @@ func (r *Runtime) measure(elapsed time.Duration, counters tick.Counters) rg.Reso
 	return actual
 }
 
+func (r *Runtime) spentCheck() func() bool {
+	if r.meter == nil {
+		return nil
+	}
+	return r.capacitySpent
+}
+
+func (r *Runtime) capacitySpent() bool {
+	used := r.meter.Snapshot()
+	return reachesSpent(used.Read, r.cost["dynamodb_read_units"]) || reachesSpent(used.Write, r.cost["dynamodb_write_units"])
+}
+
+func reachesSpent(used float64, reserved int64) bool {
+	return reserved > 0 && used >= spentFraction*float64(reserved)
+}
+
 func (r *Runtime) Webhook() *telegram.Webhook { return r.webhook }
 
 func (r *Runtime) Close() error {
@@ -804,7 +835,7 @@ func (r *Runtime) RunMeasured(ctx context.Context, started time.Time) (tick.Repo
 	}
 	id := rand.Text()
 	begin := time.Now()
-	report, err := r.execute(ctx, id, time.Now().UTC())
+	report, err := r.execute(dynamodb.WithReadCache(ctx), id, time.Now().UTC())
 	elapsed := time.Since(begin)
 	r.lastTick.Store(new(time.Now()))
 	if r.metrics != nil {

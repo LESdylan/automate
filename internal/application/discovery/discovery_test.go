@@ -592,3 +592,37 @@ func TestContextDeadlineDoesNotRecordFailure(t *testing.T) {
 		t.Fatalf("cut-off source recorded as failure: %+v", stored)
 	}
 }
+
+func TestOldPostingIsStoredAndMatchedWithoutNotification(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		maxAgeDays int
+		ageDays    int
+		wantOutbox int
+	}{
+		{"older than max age", 30, 31, 0},
+		{"within max age", 30, 30, 1},
+		{"zero disables max age", 0, 90, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, nil, notifyProfile(), notifyPrefs())
+			f.cfg.MaxPostingAgeDays = tc.maxAgeDays
+			p := notifyPosting("1", "https://jobs.example/1")
+			pub := f.now.Add(-time.Duration(tc.ageDays) * 24 * time.Hour)
+			p.PublishedAt = &pub
+			f.deps.Providers = map[sources.Provider]app.Provider{sources.Greenhouse: &fakeProvider{postings: []jobs.Posting{p}}}
+			seedSource(t, f.store, sources.Greenhouse, "a", true)
+			f.run(t, rg.Normal)
+			if outboxCount(t, f.store, f.now) != tc.wantOutbox {
+				t.Fatalf("outbox = %d, want %d", outboxCount(t, f.store, f.now), tc.wantOutbox)
+			}
+			matches, err := f.store.ListMatches(t.Context(), "u1", 10, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(matches.Items) != 1 {
+				t.Fatalf("matches = %d, want 1", len(matches.Items))
+			}
+		})
+	}
+}

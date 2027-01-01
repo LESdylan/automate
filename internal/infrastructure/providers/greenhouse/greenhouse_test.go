@@ -891,7 +891,10 @@ func TestFetchAgainstMock(t *testing.T) {
 	if len(postings) != 2 {
 		t.Fatalf("postings = %d, want 2", len(postings))
 	}
-	published := time.Date(2026, 1, 5, 8, 0, 0, 0, time.UTC)
+	if postings[0].PublishedAt == nil || time.Since(*postings[0].PublishedAt) < 0 || time.Since(*postings[0].PublishedAt) > 2*time.Hour {
+		t.Fatalf("published = %v, want the hour the mock started in", postings[0].PublishedAt)
+	}
+	published := *postings[0].PublishedAt
 	want := []jobs.Posting{
 		{
 			ExternalID:  "1",

@@ -257,7 +257,7 @@ func TestSharedChatIDNeverSelectsAnotherAccount(t *testing.T) {
 	if err := f.store.PutUser(t.Context(), user, user.Version); err != nil {
 		t.Fatal(err)
 	}
-	if reply := f.send(t, 30, memberTelegram, "/latest"); reply != "No matches yet." {
+	if reply := f.send(t, 30, memberTelegram, "/latest"); reply != "No open matches above your threshold." {
 		t.Errorf("reply = %q", reply)
 	}
 }

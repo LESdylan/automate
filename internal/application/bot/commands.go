@@ -12,10 +12,12 @@ import (
 	"time"
 
 	app "github.com/LESdylan/automate/internal/application"
+	"github.com/LESdylan/automate/internal/application/notify"
 	"github.com/LESdylan/automate/internal/application/sourcediscovery"
 	"github.com/LESdylan/automate/internal/application/tick"
 	"github.com/LESdylan/automate/internal/domain/applications"
 	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
@@ -29,7 +31,7 @@ const helpText = `JobRadar42 commands
 /applied - applied jobs
 /preferences - current preferences, read-only
 /companies - tracked companies
-/addcompany &lt;provider&gt; &lt;token&gt; [name] - track a board (admin)
+/addcompany &lt;url or provider token&gt; [name] - track a board (admin)
 /removecompany &lt;provider&gt; &lt;token&gt; - stop tracking a board (admin)
 /suggest &lt;url or provider:token&gt; - submit a source candidate
 /approve &lt;source id&gt; - activate a validated candidate (admin)
@@ -42,7 +44,7 @@ const helpText = `JobRadar42 commands
 /resume - resume collection (admin)`
 
 const (
-	addUsage     = "Usage: /addcompany &lt;provider&gt; &lt;token&gt; [name]"
+	addUsage     = "Usage: /addcompany &lt;url or provider token&gt; [name]"
 	removeUsage  = "Usage: /removecompany &lt;provider&gt; &lt;token&gt;"
 	suggestUsage = "Usage: /suggest &lt;url or provider:token&gt;"
 	approveUsage = "Usage: /approve &lt;source id&gt;"
@@ -53,7 +55,17 @@ const (
 )
 
 func (s *Step) command(ctx context.Context, run *tick.Run, user string, update app.Update) error {
-	fields := strings.Fields(update.Text)
+	trimmed := strings.TrimSpace(update.Text)
+	fields := strings.Fields(trimmed)
+	if s.isAdmin(update) && !strings.HasPrefix(trimmed, "/") && len(fields) == 1 && strings.Contains(trimmed, "://") {
+		if _, _, err := sourcediscovery.Recognize(trimmed); err == nil {
+			text, err := s.dispatch(ctx, "addcompany", request{update: update, user: user, args: []string{trimmed}})
+			if err != nil {
+				return err
+			}
+			return s.reply(ctx, run, update.ChatID, text)
+		}
+	}
 	name := strings.ToLower(strings.TrimPrefix(fields[0], "/"))
 	if at := strings.IndexByte(name, '@'); at >= 0 {
 		name = name[:at]
@@ -83,36 +95,86 @@ func (s *Step) dispatch(ctx context.Context, name string, r request) (string, er
 
 func (s *Step) help(context.Context, request) (string, error) { return helpText, nil }
 
+type openMatch struct {
+	match    candidates.JobMatch
+	job      jobs.Job
+	postedAt time.Time
+}
+
 func (s *Step) matchList(ctx context.Context, user, title string, byScore bool) (string, error) {
-	limit := s.cfg.ListLimit
-	if byScore {
-		limit = s.cfg.ScanLimit
+	threshold, err := s.loadUserThreshold(ctx, user)
+	if err != nil {
+		return "", err
 	}
-	list, _, err := collect(ctx, limit, func(ctx context.Context, size int, cursor string) (app.Page[candidates.JobMatch], error) {
+	list, _, err := collect(ctx, s.cfg.ScanLimit, func(ctx context.Context, size int, cursor string) (app.Page[candidates.JobMatch], error) {
 		return s.deps.Matches.ListMatches(ctx, user, size, cursor)
 	})
 	if err != nil {
 		return "", fmt.Errorf("list matches: %w", err)
 	}
-	if len(list) == 0 {
-		return "No matches yet.", nil
-	}
 	if byScore {
 		slices.SortStableFunc(list, func(a, b candidates.JobMatch) int { return cmp.Compare(b.Score, a.Score) })
 	}
+	now := s.deps.Clock.Now()
+	kept, err := s.filterOpenMatches(ctx, list, threshold, now)
+	if err != nil {
+		return "", err
+	}
+	if len(kept) == 0 {
+		return "No open matches above your threshold.", nil
+	}
+	if !byScore {
+		slices.SortStableFunc(kept, func(a, b openMatch) int { return b.postedAt.Compare(a.postedAt) })
+	}
 	var b strings.Builder
 	b.WriteString(title)
-	for i, match := range list {
-		if i == s.cfg.ListLimit {
-			break
-		}
-		line, err := s.jobLine(ctx, match.JobID, strconv.FormatFloat(match.Score, 'f', -1, 64)+"/100 ")
-		if err != nil {
-			return "", err
+	for i, item := range kept {
+		prefix := strconv.FormatFloat(item.match.Score, 'f', -1, 64) + "/100 "
+		line := formatJobLine(item.job, prefix)
+		if age := notify.Age(item.postedAt, now); age != "" {
+			line += ", posted " + age
 		}
 		fmt.Fprintf(&b, "\n%d. %s", i+1, line)
 	}
 	return b.String(), nil
+}
+
+func (s *Step) loadUserThreshold(ctx context.Context, user string) (int, error) {
+	prefs, err := s.deps.Matches.GetPreferences(ctx, user)
+	if errors.Is(err, app.ErrNotFound) {
+		return s.cfg.NotifyThreshold, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("load preferences: %w", err)
+	}
+	return prefs.NotifyThreshold(s.cfg.NotifyThreshold), nil
+}
+
+func (s *Step) filterOpenMatches(ctx context.Context, list []candidates.JobMatch, threshold int, now time.Time) ([]openMatch, error) {
+	maxLoads := 3 * s.cfg.ListLimit
+	loads := 0
+	kept := make([]openMatch, 0, s.cfg.ListLimit)
+	for _, match := range list {
+		if match.Rejected || match.Score < float64(threshold) {
+			continue
+		}
+		if loads >= maxLoads || len(kept) == s.cfg.ListLimit {
+			break
+		}
+		loads++
+		job, err := s.deps.Jobs.GetJob(ctx, match.JobID)
+		if errors.Is(err, app.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("load job %s: %w", match.JobID, err)
+		}
+		if job.Status != jobs.Active || !job.PostedWithin(now, s.cfg.MaxPostingAgeDays) {
+			continue
+		}
+		kept = append(kept, openMatch{match: match, job: job, postedAt: job.PostedAt()})
+	}
+	return kept, nil
 }
 
 func (s *Step) applicationList(ctx context.Context, user, title string, state applications.State) (string, error) {
@@ -150,11 +212,15 @@ func (s *Step) jobLine(ctx context.Context, jobID, prefix string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("load job %s: %w", jobID, err)
 	}
+	return formatJobLine(job, prefix), nil
+}
+
+func formatJobLine(job jobs.Job, prefix string) string {
 	title := deref(job.Title)
 	if title == "" {
 		title = "untitled"
 	}
-	return prefix + escape(clip(title, 80)) + " - " + escape(clip(job.CompanyName, 60)) + " (" + escape(jobID) + ")", nil
+	return prefix + escape(clip(title, 80)) + " - " + escape(clip(job.CompanyName, 60)) + " (" + escape(job.JobID) + ")"
 }
 
 func (s *Step) preferences(ctx context.Context, r request) (string, error) {
@@ -466,40 +532,85 @@ func (s *Step) resume(ctx context.Context, r request) (string, error) {
 }
 
 func (s *Step) addCompany(ctx context.Context, r request) (string, error) {
-	if len(r.args) < 2 {
+	provider, token, host, name, ok := s.parseCompanyArgs(r.args)
+	if !ok {
 		return addUsage, nil
 	}
-	id, err := sources.NewID(sources.Provider(r.args[0]), r.args[1])
+	id, err := sources.NewID(provider, token)
 	if err != nil {
 		return rejected + escape(err.Error()) + ruleText, nil
 	}
-	name := r.args[1]
-	if len(r.args) > 2 {
-		name = strings.Join(r.args[2:], " ")
+	companyID := "co-" + strings.ToLower(token)
+	if err := s.ensureCompany(ctx, companyID, name); err != nil {
+		return "", err
 	}
-	name = clip(name, s.cfg.ArgumentLimit)
-	companyID := "co-" + strings.ToLower(r.args[1])
-	if _, err := s.deps.Sources.GetCompany(ctx, companyID); errors.Is(err, app.ErrNotFound) {
-		if err := s.deps.Sources.PutCompany(ctx, sources.Company{CompanyID: companyID, Name: name}, 0); err != nil {
-			return "", fmt.Errorf("create company %s: %w", companyID, err)
-		}
-	} else if err != nil {
-		return "", fmt.Errorf("load company %s: %w", companyID, err)
-	}
-	if _, err := s.deps.Sources.GetSource(ctx, id); err == nil {
-		return escape(id) + " is already tracked.", nil
+	if existing, err := s.deps.Sources.GetSource(ctx, id); err == nil {
+		return s.handleExistingSource(ctx, existing, id)
 	} else if !errors.Is(err, app.ErrNotFound) {
 		return "", fmt.Errorf("load source %s: %w", id, err)
 	}
-	provider := sources.Provider(strings.ToLower(r.args[0]))
 	source := sources.Source{
-		SourceID: id, CompanyID: companyID, CompanyName: name, Provider: provider, Token: r.args[1],
-		Host: s.cfg.Hosts[provider], Enabled: true, Priority: sources.Normal, State: sources.Active,
+		SourceID: id, CompanyID: companyID, CompanyName: name, Provider: provider, Token: token,
+		Host: host, Enabled: true, Priority: sources.Normal, State: sources.Active,
 	}
 	if err := s.deps.Sources.PutSource(ctx, source, 0); err != nil {
 		return "", fmt.Errorf("create source %s: %w", id, err)
 	}
 	return "Tracking " + escape(id) + " (" + escape(name) + "). The first sync is a silent baseline.", nil
+}
+
+func (s *Step) parseCompanyArgs(args []string) (sources.Provider, string, string, string, bool) {
+	if len(args) == 0 {
+		return "", "", "", "", false
+	}
+	var provider sources.Provider
+	var token, host, name string
+	if p, t, h, err := sourcediscovery.RecognizeWithHost(args[0]); err == nil {
+		provider, token, host = p, t, h
+		name = token
+		if len(args) > 1 {
+			name = strings.Join(args[1:], " ")
+		}
+	} else {
+		if len(args) < 2 {
+			return "", "", "", "", false
+		}
+		provider = sources.Provider(strings.ToLower(args[0]))
+		token = args[1]
+		name = token
+		if len(args) > 2 {
+			name = strings.Join(args[2:], " ")
+		}
+	}
+	if host == "" {
+		host = s.cfg.Hosts[provider]
+	}
+	return provider, token, host, clip(name, s.cfg.ArgumentLimit), true
+}
+
+func (s *Step) ensureCompany(ctx context.Context, companyID, name string) error {
+	if _, err := s.deps.Sources.GetCompany(ctx, companyID); errors.Is(err, app.ErrNotFound) {
+		if err := s.deps.Sources.PutCompany(ctx, sources.Company{CompanyID: companyID, Name: name}, 0); err != nil {
+			return fmt.Errorf("create company %s: %w", companyID, err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("load company %s: %w", companyID, err)
+	}
+	return nil
+}
+
+func (s *Step) handleExistingSource(ctx context.Context, existing sources.Source, id string) (string, error) {
+	if !existing.Enabled && existing.State == sources.Disabled {
+		now := s.deps.Clock.Now()
+		existing.Enabled = true
+		existing.State = sources.Active
+		existing.NextScheduledAt = &now
+		if err := s.deps.Sources.PutSource(ctx, existing, existing.Version); err != nil {
+			return "", fmt.Errorf("enable source %s: %w", id, err)
+		}
+		return "Tracking " + escape(id) + " again.", nil
+	}
+	return escape(id) + " is already tracked.", nil
 }
 
 func (s *Step) removeCompany(ctx context.Context, r request) (string, error) {

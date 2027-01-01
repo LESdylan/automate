@@ -65,6 +65,7 @@ message or a command with a `@botname` suffix resolves to the help text.
 | `/saved` | member | Up to 5 applications in state `saved` | None |
 | `/applied` | member | Up to 5 applications in state `applied` | None |
 | `/preferences` | member | Read-only preference summary; unset lists read `not stated` | None |
+| `/keys [key] [add\|remove\|set\|reset ...]` | member | Current key values, updated key, or the validation rule that failed | The user's own profile or preferences (`ChatKeys`); every tracked source is asked for a re-match |
 | `/companies` | member | Enabled sources with company name and source ID | None |
 | `/addcompany <url or provider token> [name]` | admin | Confirmation, or the validation rule that failed | Company if absent, source with a pending baseline, or re-enables a disabled source |
 | `/removecompany <provider> <token>` | admin | Confirmation | Source disabled, history kept |
@@ -115,6 +116,58 @@ failed, so it is never retried.
 its bound and the true count is higher. `/budget` shows `percentage = 100 × used / limit` to one
 decimal; `n/a` when the limit is zero. `/health` reads the `heartbeat` cursor written by the
 heartbeat step, so it reports the last completed tick without launching collection.
+
+### Search keys
+
+Members can read and update their own search keys from Telegram with `/keys`. Values for `add`,
+`remove`, and `set` are separated by commas, trimmed to 1 to 80 runes with no control characters,
+limited to 60 values per key, and compared case-insensitively.
+
+| Key | Record field | Allowed values |
+|---|---|---|
+| `titles` | `CandidateProfile.Titles` | Text |
+| `levels` | `CandidateProfile.AcceptedSeniorityLevels` | `intern`, `entry`, `junior`, `associate`, `mid`, `senior`, `lead`, `staff`, `principal`, `manager`, `director`, `executive` |
+| `skills` | `CandidateProfile.Skills` | Text |
+| `countries` | `CandidateProfile.Countries` | Text |
+| `places` | `UserPreferences.Locations` | Text |
+| `remote` | `UserPreferences.RemotePolicies` | `remote`, `hybrid`, `onsite` |
+| `exclude` | `UserPreferences.ExcludedTitleKeywords` | Text |
+| `threshold` | `UserPreferences.Threshold` | One number from 1 to 100 (`set` and `reset` only); `reset` returns to the configured value |
+
+Any key changed with `add`, `remove`, or `set` is recorded in `ChatKeys` on that user's profile
+or preferences. On start-up, seeding preserves every key listed in the stored `ChatKeys` so
+chat changes survive restarts, while keys not in `ChatKeys` continue to follow the configuration
+file. `/keys <key> reset` restores the configured value and removes the key from `ChatKeys`.
+A command that would leave the key as it is answers `nothing to change in <key>` and records
+nothing. Removing the last value of a key leaves that key unstated, which the matcher reads as
+not known, never as "accept nothing".
+
+After a change or reset the command sets `RematchAfter` on every enabled source that is not a
+candidate, and makes the active ones due at once. It reads the sources page by page, and repeats
+the write once when a run changed the source in between. While `RematchAfter` is set, discovery
+ignores the source's fetch cache, and after applying the listing it re-evaluates the stored match
+of every posting that is still listed, in external-ID order.
+
+| Cost per posting of the pass | When |
+|---|---|
+| One job read and one match read | Always |
+| One match write | The stored match was computed with older keys |
+| One event write attempt (`job.matched`) | The posting is not part of the silent baseline and the match is not rejected; a repeated event is refused by its key and ignored |
+
+The pass obeys the per-run allowance: a run that is spent, throttled by the table or close to its
+deadline stores the last external ID it finished in `RematchAfter`, and the next run continues
+after it. A request made while a pass is running is kept: the pass starts again from the first
+posting. When the pass ends the field is cleared and later syncs read no stored job again.
+
+| Case | Result of the re-match |
+|---|---|
+| Posting first seen after the source's baseline, now at or above the threshold, never alerted | One alert |
+| Posting of the silent baseline | Match updated, no alert; `/top` and `/latest` show it |
+| Posting already alerted | Match updated, no second alert |
+| Posting no longer listed, an alias, or waiting for its first match | Left to the normal sync |
+
+The keys of the configuration file reach stored jobs the same way only when a `/keys` command is
+sent; a profile changed in the configuration alone applies to new and changed postings.
 
 ## Buttons
 

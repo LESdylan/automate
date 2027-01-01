@@ -19,6 +19,7 @@ import (
 	"github.com/LESdylan/automate/internal/application/tick"
 	"github.com/LESdylan/automate/internal/config"
 	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/infrastructure/dynamodb"
 	"github.com/LESdylan/automate/internal/infrastructure/mock"
 )
 
@@ -538,21 +539,27 @@ func TestTelegramCommandReachesTheBot(t *testing.T) {
 	}
 }
 
-func TestReachesSpent(t *testing.T) {
+func TestRunAllowanceIsWhatTheTableProvidesDuringTheRun(t *testing.T) {
+	c := config.Default()
+	c.Tick.Interval, c.Tick.Deadline = time.Minute, 12*time.Second
+	c.Storage.ReadUnits, c.Storage.WriteUnits = 10, 15
+	got := runAllowance(c)
+	if got.Read != 120 || got.Write != 180 {
+		t.Fatalf("allowance = %+v, want 120 read and 180 write", got)
+	}
 	for _, tc := range []struct {
-		name     string
-		used     float64
-		reserved int64
-		want     bool
+		name string
+		used dynamodb.Capacity
+		want bool
 	}{
-		{"below the fraction", 359.5, 600, false},
-		{"at the fraction", 360, 600, true},
-		{"above the reservation", 700, 600, true},
-		{"resource not governed", 700, 0, false},
+		{"idle run", dynamodb.Capacity{Read: 40, Write: 52}, false},
+		{"just below both", dynamodb.Capacity{Read: 119.5, Write: 179.5}, false},
+		{"reads reach the allowance", dynamodb.Capacity{Read: 120, Write: 60}, true},
+		{"writes reach the allowance", dynamodb.Capacity{Read: 50, Write: 180}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := reachesSpent(tc.used, tc.reserved); got != tc.want {
-				t.Fatalf("reachesSpent(%v, %d) = %v, want %v", tc.used, tc.reserved, got, tc.want)
+			if spent := reaches(tc.used, got); spent != tc.want {
+				t.Fatalf("reaches(%+v) = %v, want %v", tc.used, spent, tc.want)
 			}
 		})
 	}

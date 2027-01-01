@@ -54,7 +54,6 @@ const purgeInterval = time.Hour
 const lambdaMargin = 3 * time.Second
 const fetchRequestsPerSecond = 2
 const fetchBurstPerHost = 4
-const spentFraction = 0.6
 
 func worstCaseFetchRequests(c config.Config) int64 {
 	perHost := fetchBurstPerHost + int64(math.Ceil(fetchRequestsPerSecond*c.Tick.Deadline.Seconds()))
@@ -99,6 +98,7 @@ type Runtime struct {
 	meter        *dynamodb.Meter
 	memoryMB     int
 	cost         rg.ResourceCost
+	allowance    dynamodb.Capacity
 	started      atomic.Pointer[time.Time]
 	measured     atomic.Pointer[rg.ResourceCost]
 	triggerRun   func()
@@ -253,7 +253,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 	if err != nil {
 		return nil, err
 	}
-	r := &Runtime{Control: ctl, Governor: g, store: s.state, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, webhook: webhook}
+	r := &Runtime{Control: ctl, Governor: g, store: s.state, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, allowance: runAllowance(c), webhook: webhook}
 	r.triggerRun = func() {
 		r.runs.Add(1)
 		go func() {
@@ -754,13 +754,15 @@ func (r *Runtime) spentCheck() func() bool {
 	return r.capacitySpent
 }
 
-func (r *Runtime) capacitySpent() bool {
-	used := r.meter.Snapshot()
-	return reachesSpent(used.Read, r.cost["dynamodb_read_units"]) || reachesSpent(used.Write, r.cost["dynamodb_write_units"])
+func (r *Runtime) capacitySpent() bool { return reaches(r.meter.Snapshot(), r.allowance) }
+
+func runAllowance(c config.Config) dynamodb.Capacity {
+	seconds := min(c.Tick.Deadline, max(c.Tick.Interval, time.Minute)).Seconds()
+	return dynamodb.Capacity{Read: float64(c.Storage.ReadUnits) * seconds, Write: float64(c.Storage.WriteUnits) * seconds}
 }
 
-func reachesSpent(used float64, reserved int64) bool {
-	return reserved > 0 && used >= spentFraction*float64(reserved)
+func reaches(used, allowance dynamodb.Capacity) bool {
+	return used.Read >= allowance.Read || used.Write >= allowance.Write
 }
 
 func (r *Runtime) Webhook() *telegram.Webhook { return r.webhook }

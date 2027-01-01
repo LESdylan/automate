@@ -92,11 +92,7 @@ func New(client API, table string) *Store { return &Store{client: client, table:
 
 func (s *Store) Meter() *Meter { return &s.meter }
 
-type failure string
-
-func (e failure) Error() string { return string(e) }
-
-const ErrThrottled failure = "dynamodb throttled"
+const ErrThrottled = app.ErrThrottled
 const total = types.ReturnConsumedCapacityTotal
 
 func requestError(op string, err error) error {

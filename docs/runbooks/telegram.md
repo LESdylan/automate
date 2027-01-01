@@ -21,6 +21,7 @@ steps are not registered and the binary still runs.
 | `telegram.max_messages_per_tick` | `10` | Upper bound on outbox sends in one tick |
 | `telegram.max_notifications_per_user_per_day` | 20 with `users`, otherwise unlimited | Notifications per user and UTC day |
 | `telegram.place_photos` | `true` | Attach a Wikimedia Commons lead photo of the job's place above the alert text |
+| `providers.user_agent` | `jobradar (job alert bot; personal use; low volume)` | `User-Agent` header of every request to a provider and to Wikipedia; 1 to 200 printable ASCII characters; environment `PROVIDERS_USER_AGENT` |
 | `telegram.mode` | `polling` | `polling` or `webhook`; see [Webhook mode](#webhook-mode) |
 | `telegram.webhook.listen` | `127.0.0.1:8443` | Address of the webhook listener; opened only by `serve` in `webhook` mode |
 | `telegram.webhook.path` | `/telegram/webhook` | The only path the listener answers |
@@ -164,6 +165,14 @@ and its Commons thumbnail and attribution via
 That takes two requests per place per process (cached in memory up to 64 places), displays the
 author and licence credit on the `Photo` line, and any lookup failure, timeout, or missing image
 sends the plain alert with no photo.
+
+Wikipedia answers `403` to a request that carries a generic library `User-Agent`: on 2027-01-01
+the same lookup returned `403` with `Go-http-client/2.0` and `200` with the default above. The
+[Wikimedia User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy)
+asks for an informative value with contact information (an email address, a website or a wiki
+user) and says a client without one may be blocked without notice. The default names the program
+and carries no contact, so that nothing about the operator is sent unless the operator sets
+`providers.user_agent`. Whether the default stays accepted is an unverified assumption.
 
 `publishedAt` carries verified provider publication only, so a nil pointer is the mark that the
 publication time is unknown. In practice only [Ashby `publishedAt`](https://developers.ashbyhq.com/docs/public-job-posting-api)

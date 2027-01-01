@@ -151,7 +151,7 @@ func TestAutomationIgnoresDisabledUsers(t *testing.T) {
 	}
 }
 
-func loadUserProfileAndPrefs(t *testing.T, c config.Config, id string) (candidates.CandidateProfile, candidates.UserPreferences) {
+func withUserRecords(t *testing.T, c config.Config, id string, use func(*Runtime, candidates.CandidateProfile, candidates.UserPreferences)) {
 	t.Helper()
 	r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -170,35 +170,26 @@ func loadUserProfileAndPrefs(t *testing.T, c config.Config, id string) (candidat
 	if err != nil {
 		t.Fatal(err)
 	}
+	use(r, profile, prefs)
+}
+
+func loadUserProfileAndPrefs(t *testing.T, c config.Config, id string) (profile candidates.CandidateProfile, prefs candidates.UserPreferences) {
+	t.Helper()
+	withUserRecords(t, c, id, func(_ *Runtime, p candidates.CandidateProfile, pr candidates.UserPreferences) { profile, prefs = p, pr })
 	return profile, prefs
 }
 
 func mutateUserRecords(t *testing.T, c config.Config, id string, mutate func(candidates.CandidateProfile, candidates.UserPreferences) (candidates.CandidateProfile, candidates.UserPreferences)) {
 	t.Helper()
-	r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := r.Close(); err != nil {
+	withUserRecords(t, c, id, func(r *Runtime, profile candidates.CandidateProfile, prefs candidates.UserPreferences) {
+		nextProfile, nextPrefs := mutate(profile, prefs)
+		if err := r.matches.PutProfile(t.Context(), nextProfile, profile.Version); err != nil {
 			t.Fatal(err)
 		}
-	}()
-	profile, err := r.matches.GetProfile(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prefs, err := r.matches.GetPreferences(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	nextProfile, nextPrefs := mutate(profile, prefs)
-	if err := r.matches.PutProfile(t.Context(), nextProfile, profile.Version); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.matches.PutPreferences(t.Context(), nextPrefs, prefs.Version); err != nil {
-		t.Fatal(err)
-	}
+		if err := r.matches.PutPreferences(t.Context(), nextPrefs, prefs.Version); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestChatKeysSurviveSeedingAndResetRestoresConfig(t *testing.T) {

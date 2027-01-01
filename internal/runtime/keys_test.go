@@ -2,32 +2,12 @@ package runtime
 
 import (
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/LESdylan/automate/internal/infrastructure/mock"
 )
-
-func enqueueTelegramUpdate(t *testing.T, base string, updateID int64, userID int64, text string) {
-	t.Helper()
-	body := fmt.Sprintf(`{"update_id":%d,"message":{"message_id":%d,"from":{"id":%d},"chat":{"id":%d},"text":%q}}`,
-		updateID, updateID, userID, userID, text)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/_mock/updates", strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("enqueue update: status %d", resp.StatusCode)
-	}
-}
 
 func TestSearchKeysReevaluatesUnchangedBoard(t *testing.T) {
 	srv := httptest.NewServer(mock.New())
@@ -47,7 +27,7 @@ func TestSearchKeysReevaluatesUnchangedBoard(t *testing.T) {
 		t.Fatalf("rejected job sent %d messages, want 0", got)
 	}
 
-	enqueueTelegramUpdate(t, srv.URL, 1, 1001, "/keys titles add QA Automation Engineer")
+	enqueueUpdate(t, srv.URL, 1, "/keys titles add QA Automation Engineer")
 	runCompletedTick(t, r)
 	runCompletedTick(t, r)
 

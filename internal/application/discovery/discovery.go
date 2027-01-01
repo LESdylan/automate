@@ -39,6 +39,7 @@ const defaultFetchBudget = 5 * time.Second
 
 var errSkipJob = errors.New("job delta conflicted twice")
 var errPersistSource = errors.New("persist source")
+var errRunSpent = errors.New("run capacity spent")
 
 type storageError struct{ cause error }
 
@@ -150,7 +151,7 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if run.Remaining() < s.cfg.SourceBudget {
+		if run.Spent() || run.Remaining() < s.cfg.SourceBudget {
 			break
 		}
 		if err := s.runSource(ctx, run, src, mode, people); err != nil {
@@ -243,6 +244,16 @@ type syncState struct {
 	skipped         int64
 	conflictSkipped bool
 	notifyWorthy    int
+	spent           func() bool
+	worked          bool
+}
+
+func (st *syncState) claim() error {
+	if st.worked && st.spent() {
+		return errRunSpent
+	}
+	st.worked = true
+	return nil
 }
 
 func (st *syncState) skipConflict(externalID string) {
@@ -266,29 +277,54 @@ func (s *Step) sync(ctx context.Context, req syncRequest) error {
 	if err != nil {
 		return err
 	}
-	st := newSyncState(req.src, members, req.postings, req.people)
-	if err := s.resumePendingAbsent(ctx, st, members, req.now); err != nil {
-		return err
-	}
-	if err := s.processPostings(ctx, st, req.postings, req.now); err != nil {
+	st := newSyncState(req, members)
+	err = s.applyListing(ctx, st, members, req)
+	if err != nil && !errors.Is(err, errRunSpent) {
 		return err
 	}
 	req.run.Counters.Add(tick.Counters{Items: st.processed})
 	s.skipped.Add(st.skipped)
-	if err := s.closeAbsent(ctx, st, members, req.now); err != nil {
+	if err == nil {
+		err = s.closeAbsent(ctx, st, members, req.now)
+	}
+	if errors.Is(err, errRunSpent) {
+		return s.suspendSync(ctx, st, req.now)
+	}
+	if err != nil {
 		return err
 	}
 	return s.finishSync(ctx, st, req.mode, req.now, req.next)
 }
 
-func newSyncState(src sources.Source, members []sources.Membership, postings []jobs.Posting, people *audience) *syncState {
+func (s *Step) applyListing(ctx context.Context, st *syncState, members []sources.Membership, req syncRequest) error {
+	if err := s.resumePendingAbsent(ctx, st, members, req.now); err != nil {
+		return err
+	}
+	return s.processPostings(ctx, st, req.postings, req.now)
+}
+
+func (s *Step) suspendSync(ctx context.Context, st *syncState, now time.Time) error {
+	suspended := st.src
+	suspended.SyncPending = st.loadedPending || st.conflictSkipped
+	for _, m := range st.members {
+		suspended.SyncPending = suspended.SyncPending || m.PendingMatch
+	}
+	suspended.Cache = sources.CacheState{}
+	suspended.NextScheduledAt = &now
+	_, err := s.persistSource(ctx, suspended, st.src.Version)
+	return err
+}
+
+func newSyncState(req syncRequest, members []sources.Membership) *syncState {
+	src, postings := req.src, req.postings
 	st := &syncState{
 		src:            src,
 		members:        make(map[string]sources.Membership, len(members)),
 		present:        make(map[string]bool, len(postings)),
 		skippedMembers: make(map[string]bool),
 		deferred:       make(map[string]bool),
-		people:         people,
+		people:         req.people,
+		spent:          req.run.Spent,
 		previous:       make(map[string]jobs.Job),
 		loadedPending:  src.SyncPending,
 	}
@@ -317,6 +353,9 @@ func (s *Step) resumePendingAbsent(ctx context.Context, st *syncState, members [
 }
 
 func (s *Step) resumeOrSkip(ctx context.Context, st *syncState, m sources.Membership, now time.Time) error {
+	if err := st.claim(); err != nil {
+		return err
+	}
 	if err := s.resume(ctx, st, m, now); err != nil {
 		if !errors.Is(err, errSkipJob) {
 			return err
@@ -342,10 +381,10 @@ func (s *Step) processPostings(ctx context.Context, st *syncState, postings []jo
 			}
 			continue
 		}
-		st.processed++
 		if err := s.applyPosting(ctx, st, job, now); err != nil {
 			return err
 		}
+		st.processed++
 	}
 	return nil
 }
@@ -405,6 +444,9 @@ func (s *Step) handleUnchangedPosting(ctx context.Context, st *syncState, member
 		}
 		return nil
 	}
+	if err := st.claim(); err != nil {
+		return err
+	}
 	if err := s.resume(ctx, st, member, now); err != nil {
 		if errors.Is(err, errSkipJob) {
 			st.skipConflict(member.ExternalID)
@@ -416,6 +458,9 @@ func (s *Step) handleUnchangedPosting(ctx context.Context, st *syncState, member
 }
 
 func (s *Step) handleChangedPosting(ctx context.Context, st *syncState, job jobs.Job, now time.Time) error {
+	if err := st.claim(); err != nil {
+		return err
+	}
 	kind, stored, err := s.applyJob(ctx, st, job, now)
 	if err != nil {
 		if errors.Is(err, errSkipJob) {
@@ -846,6 +891,9 @@ func (s *Step) closeAbsent(ctx context.Context, st *syncState, members []sources
 		m := st.members[original.ExternalID]
 		if st.present[m.ExternalID] || st.skippedMembers[m.ExternalID] || m.State != "active" {
 			continue
+		}
+		if err := st.claim(); err != nil {
+			return err
 		}
 		if err := s.beginSync(ctx, st); err != nil {
 			return err

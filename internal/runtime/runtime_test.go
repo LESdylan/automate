@@ -537,3 +537,43 @@ func TestTelegramCommandReachesTheBot(t *testing.T) {
 		t.Errorf("the command was answered twice: %d messages", got)
 	}
 }
+
+func TestReachesSpent(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		used     float64
+		reserved int64
+		want     bool
+	}{
+		{"below the fraction", 359.5, 600, false},
+		{"at the fraction", 360, 600, true},
+		{"above the reservation", 700, 600, true},
+		{"resource not governed", 700, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := reachesSpent(tc.used, tc.reserved); got != tc.want {
+				t.Fatalf("reachesSpent(%v, %d) = %v, want %v", tc.used, tc.reserved, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUnmeteredStorageBaselinesALargeBoardInOneRun(t *testing.T) {
+	for _, driver := range []string{"memory", "sqlite"} {
+		t.Run(driver, func(t *testing.T) {
+			srv := httptest.NewServer(mock.New())
+			t.Cleanup(srv.Close)
+			c := telegramConfig(t, srv.URL)
+			c.Storage.Driver = driver
+			for id := 1; id <= 80; id++ {
+				publishTitledJob(t, srv.URL, fmt.Sprint(id), fmt.Sprintf("Junior Engineer %d", id))
+			}
+			r := newWiredRuntime(t, c)
+			runCompletedTick(t, r)
+			assertBaselineSilent(t, r, srv.URL)
+			if got := activeMembers(t, r); got != 80 {
+				t.Fatalf("stored memberships = %d, want 80", got)
+			}
+		})
+	}
+}

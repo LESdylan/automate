@@ -21,6 +21,7 @@ type Config struct {
 	WorstCase   rg.ResourceCost
 	ControlCost rg.ResourceCost
 	Measure     func(elapsed time.Duration, counters Counters) rg.ResourceCost
+	Spent       func() bool
 }
 
 type Deps struct {
@@ -66,9 +67,12 @@ type Run struct {
 	Mode     rg.OperatingMode
 	Counters Counters
 	deadline time.Time
+	spent    func() bool
 }
 
 func (r *Run) Remaining() time.Duration { return max(0, time.Until(r.deadline)) }
+
+func (r *Run) Spent() bool { return r.spent != nil && r.spent() }
 
 type StepReport struct {
 	Name     string
@@ -274,7 +278,7 @@ func (t *Tick) commit(ctx context.Context, id string, cost rg.ResourceCost) erro
 
 func (t *Tick) run(ctx context.Context, control bool, report *Report) (Counters, error) {
 	deadline, _ := ctx.Deadline()
-	run := &Run{Mode: report.Mode, deadline: deadline}
+	run := &Run{Mode: report.Mode, deadline: deadline, spent: t.cfg.Spent}
 	defer func() { report.Counters.Add(run.Counters.Snapshot()) }()
 	var failures error
 	for _, step := range t.steps {

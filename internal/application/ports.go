@@ -142,11 +142,20 @@ type FetchStats struct{ Requests, BytesIn, BytesOut int64 }
 type Provider interface {
 	Fetch(ctx context.Context, source sources.Source, cache sources.CacheState) (postings []jobs.Posting, next sources.CacheState, notModified bool, stats FetchStats, err error)
 }
+type PlacePhoto struct {
+	URL     string
+	PageURL string
+	Credit  string
+}
+type PlacePhotos interface {
+	Photo(ctx context.Context, place string) (PlacePhoto, bool)
+}
 type Button struct{ Text, URL, Data string }
 type Message struct {
-	ChatID  int64
-	Text    string
-	Buttons [][]Button
+	ChatID     int64
+	Text       string
+	PreviewURL string
+	Buttons    [][]Button
 }
 type Notifier interface {
 	Send(ctx context.Context, m Message) error

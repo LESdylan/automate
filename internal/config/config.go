@@ -162,6 +162,7 @@ type Config struct {
 		ChatID                        int64   `json:"chat_id"`
 		MaxMessagesPerTick            int     `json:"max_messages_per_tick"`
 		MaxNotificationsPerUserPerDay int     `json:"max_notifications_per_user_per_day"`
+		PlacePhotos                   bool    `json:"place_photos"`
 		Mode                          string  `json:"mode"`
 		Webhook                       struct {
 			Listen    string `json:"listen"`
@@ -226,6 +227,7 @@ func Default() Config {
 	c.Telegram.APIBaseURL = "https://api.telegram.org"
 	c.Telegram.TokenEnv = "JOBRADAR_TELEGRAM_TOKEN"
 	c.Telegram.MaxMessagesPerTick = 10
+	c.Telegram.PlacePhotos = true
 	c.Telegram.Mode = TelegramPolling
 	c.Telegram.Webhook.Listen = "127.0.0.1:8443"
 	c.Telegram.Webhook.Path = "/telegram/webhook"
@@ -919,6 +921,7 @@ func applyTypedOverrides(c *Config, lookup func(string) (string, bool)) error {
 		"PROVIDERS_ALLOW_PRIVATE_NETWORKS": &c.Providers.AllowPrivateNetworks,
 		"TELEGRAM_ALLOWED_USER_IDS":        &c.Telegram.AllowedUserIDs,
 		"TELEGRAM_ADMIN_USER_IDS":          &c.Telegram.AdminUserIDs,
+		"TELEGRAM_PLACE_PHOTOS":            &c.Telegram.PlacePhotos,
 		"SOURCE_DISCOVERY":                 &c.SourceDiscovery,
 		"STORAGE_READ_UNITS":               &c.Storage.ReadUnits,
 		"STORAGE_WRITE_UNITS":              &c.Storage.WriteUnits,

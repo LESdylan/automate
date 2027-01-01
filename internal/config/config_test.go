@@ -191,3 +191,18 @@ func TestMaxPostingAgeDays(t *testing.T) {
 		})
 	}
 }
+
+func TestTelegramPlacePhotos(t *testing.T) {
+	if !Default().Telegram.PlacePhotos {
+		t.Fatal("default Telegram.PlacePhotos = false, want true")
+	}
+	c, err := Parse(t.Context(), []byte(`{"telegram":{"place_photos":false}}`))
+	if err != nil || c.Telegram.PlacePhotos {
+		t.Fatalf("json override: c=%+v err=%v", c.Telegram, err)
+	}
+	t.Setenv("JOBRADAR_TELEGRAM_PLACE_PHOTOS", "false")
+	c, err = Parse(t.Context(), []byte(`{}`))
+	if err != nil || c.Telegram.PlacePhotos {
+		t.Fatalf("env override: c=%+v err=%v", c.Telegram, err)
+	}
+}

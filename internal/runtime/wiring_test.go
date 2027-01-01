@@ -226,3 +226,22 @@ func TestClockRefusalNamesReset(t *testing.T) {
 		t.Fatalf("tick log does not name the remedy: %s", logs.String())
 	}
 }
+
+func TestPlacePhotosWiring(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		placePhotos bool
+		wantHost    bool
+	}{
+		{"enabled", true, true},
+		{"disabled", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := config.Default()
+			c.Telegram.PlacePhotos = tc.placePhotos
+			if got := slices.Contains(providerHosts(c), "en.wikipedia.org"); got != tc.wantHost {
+				t.Fatalf("en.wikipedia.org in providerHosts = %v, want %v", got, tc.wantHost)
+			}
+		})
+	}
+}

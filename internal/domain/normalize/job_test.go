@@ -477,3 +477,28 @@ func TestJobDeterminism(t *testing.T) {
 		t.Errorf("formatting changed hash")
 	}
 }
+
+func TestJobPostingCompanyOverride(t *testing.T) {
+	source := sources.Source{SourceID: "himalayas:search", CompanyID: "co-search", CompanyName: "Himalayas", Provider: sources.Himalayas, Token: "search"}
+	for _, tc := range []struct {
+		name            string
+		company         *string
+		slug            *string
+		wantCompanyID   string
+		wantCompanyName string
+	}{
+		{name: "both set", company: new("Northwind Labs"), slug: new("Northwind-Labs"), wantCompanyID: "co-northwind-labs", wantCompanyName: "Northwind Labs"},
+		{name: "both nil", wantCompanyID: "co-search", wantCompanyName: "Himalayas"},
+		{name: "blank ignored", company: new("  "), slug: new(" "), wantCompanyID: "co-search", wantCompanyName: "Himalayas"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j, err := Job(DefaultLexicon(), source, jobs.Posting{ExternalID: "northwind-labs/go", Company: tc.company, CompanySlug: tc.slug}, at())
+			if err != nil {
+				t.Fatalf("Job: %v", err)
+			}
+			if j.CompanyID != tc.wantCompanyID || j.CompanyName != tc.wantCompanyName {
+				t.Fatalf("got (%q, %q), want (%q, %q)", j.CompanyID, j.CompanyName, tc.wantCompanyID, tc.wantCompanyName)
+			}
+		})
+	}
+}

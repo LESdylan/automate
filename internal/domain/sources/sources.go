@@ -16,6 +16,7 @@ const (
 	Greenhouse Provider = "greenhouse"
 	Lever      Provider = "lever"
 	Ashby      Provider = "ashby"
+	Workable   Provider = "workable"
 	RSS        Provider = "rss"
 	Active     State    = "active"
 	Backoff    State    = "backoff"
@@ -82,7 +83,7 @@ type Membership struct {
 func NewID(provider Provider, token string) (string, error) {
 	provider = Provider(strings.ToLower(string(provider)))
 	switch provider {
-	case Greenhouse, Lever, Ashby, RSS:
+	case Greenhouse, Lever, Ashby, Workable, RSS:
 	default:
 		return "", errors.New("invalid provider")
 	}

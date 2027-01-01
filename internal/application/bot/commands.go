@@ -55,7 +55,7 @@ const (
 	rejectUsage  = "Usage: /reject &lt;source id&gt; [reason]"
 	rejected     = "Rejected: "
 	noDiscovery  = "Source discovery is not configured."
-	ruleText     = ". Providers: greenhouse, lever, ashby, workable. Token: 1-64 characters from A-Z, a-z, 0-9, _ or -."
+	ruleText     = ". Providers: greenhouse, lever, ashby, workable, himalayas. Token: 1-64 characters from A-Z, a-z, 0-9, _ or -."
 )
 
 func (s *Step) command(ctx context.Context, run *tick.Run, user string, update app.Update) error {
@@ -622,6 +622,9 @@ func (s *Step) parseCompanyArgs(args []string) (sources.Provider, string, string
 		provider = sources.Provider(strings.ToLower(args[0]))
 		token = args[1]
 		name = token
+		if provider == sources.Himalayas {
+			name = "Himalayas"
+		}
 		if len(args) > 2 {
 			name = strings.Join(args[2:], " ")
 		}

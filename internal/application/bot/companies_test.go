@@ -350,3 +350,19 @@ func TestAddCompanyReenablesDisabledSource(t *testing.T) {
 		t.Fatalf("version = %d, want 3", src.Version)
 	}
 }
+
+func TestAddCompanyHimalayasDefaults(t *testing.T) {
+	f := newBotFixture(t)
+	f.cfg.Hosts = map[sources.Provider]string{sources.Himalayas: "himalayas.app"}
+	got := f.command(t, "/addcompany himalayas search")
+	if !strings.Contains(got, "Tracking himalayas:search (Himalayas)") {
+		t.Fatalf("reply = %q, want Tracking himalayas:search (Himalayas)", got)
+	}
+	src, err := f.store.GetSource(t.Context(), "himalayas:search")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.CompanyName != "Himalayas" || src.Host != "himalayas.app" {
+		t.Fatalf("source = %+v, want CompanyName=Himalayas Host=himalayas.app", src)
+	}
+}

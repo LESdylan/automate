@@ -22,21 +22,22 @@ type failure struct {
 }
 
 type server struct {
-	mu       sync.Mutex
-	boards   map[string]map[string]object
-	updates  []update
-	sent     []object
-	calls    map[string]int
-	webhook  string
-	failures map[string][]failure
+	mu        sync.Mutex
+	boards    map[string]map[string]object
+	updates   []update
+	sent      []object
+	calls     map[string]int
+	webhook   string
+	failures  map[string][]failure
+	published string
 }
 
 func New() http.Handler {
-	s := &server{boards: make(map[string]map[string]object), sent: []object{}, calls: make(map[string]int), failures: make(map[string][]failure)}
+	s := &server{boards: make(map[string]map[string]object), sent: []object{}, calls: make(map[string]int), failures: make(map[string][]failure), published: time.Now().UTC().Truncate(time.Hour).Format(time.RFC3339)}
 	for _, provider := range []string{"greenhouse", "lever", "ashby"} {
 		jobs := map[string]object{}
 		for id, title := range map[string]string{"1": "Junior Backend Engineer", "2": "Platform Engineer"} {
-			jobs[id] = fixture(provider, "orbit", id, title)
+			jobs[id] = fixture(provider, "orbit", id, title, s.published)
 		}
 		s.boards[provider+"/orbit"] = jobs
 	}

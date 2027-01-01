@@ -152,6 +152,7 @@ type Config struct {
 		Workable             string            `json:"workable"`
 		Feeds                map[string]string `json:"feeds"`
 		AllowPrivateNetworks bool              `json:"allow_private_networks"`
+		UserAgent            string            `json:"user_agent"`
 	} `json:"providers"`
 	Telegram struct {
 		APIBaseURL                    string  `json:"api_base_url"`
@@ -224,6 +225,7 @@ func Default() Config {
 	c.Providers.Lever = "https://api.lever.co"
 	c.Providers.Ashby = "https://api.ashbyhq.com"
 	c.Providers.Workable = "https://apply.workable.com"
+	c.Providers.UserAgent = "jobradar (job alert bot; personal use; low volume)"
 	c.Telegram.APIBaseURL = "https://api.telegram.org"
 	c.Telegram.TokenEnv = "JOBRADAR_TELEGRAM_TOKEN"
 	c.Telegram.MaxMessagesPerTick = 10
@@ -372,12 +374,27 @@ func (c Config) validateHTTPListen() error {
 }
 
 func (c Config) validateProviders() error {
+	if err := validateUserAgent(c.Providers.UserAgent); err != nil {
+		return err
+	}
 	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby, c.Providers.Workable} {
 		if raw == "" {
 			continue
 		}
 		if err := validateAPIBaseURL(raw, c.Providers.AllowPrivateNetworks); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validateUserAgent(agent string) error {
+	if agent == "" || len(agent) > 200 {
+		return errors.New("providers.user_agent must hold 1 to 200 characters")
+	}
+	for _, r := range agent {
+		if r < ' ' || r > '~' {
+			return errors.New("providers.user_agent must be printable ASCII")
 		}
 	}
 	return nil
@@ -901,6 +918,7 @@ func applyStringOverrides(c *Config, tick *rawTickStrings, lookup func(string) (
 		"AWS_REGION": &c.AWS.Region, "AWS_ENDPOINT": &c.AWS.Endpoint, "AWS_SCHEDULE_NAME": &c.AWS.ScheduleName,
 		"AWS_TELEGRAM_TOKEN_PARAM": &c.AWS.TelegramTokenParam,
 		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby, "PROVIDERS_WORKABLE": &c.Providers.Workable,
+		"PROVIDERS_USER_AGENT":  &c.Providers.UserAgent,
 		"TELEGRAM_API_BASE_URL": &c.Telegram.APIBaseURL, "TELEGRAM_TOKEN_ENV": &c.Telegram.TokenEnv, "LOG_LEVEL": &c.Log.Level,
 		"HTTP_TOKEN_ENV": &c.HTTP.TokenEnv,
 		"TELEGRAM_MODE":  &c.Telegram.Mode, "TELEGRAM_WEBHOOK_LISTEN": &c.Telegram.Webhook.Listen,

@@ -53,6 +53,7 @@ const purgeInterval = time.Hour
 const lambdaMargin = 3 * time.Second
 const fetchRequestsPerSecond = 2
 const fetchBurstPerHost = 4
+const spentFraction = 0.6
 
 func worstCaseFetchRequests(c config.Config) int64 {
 	perHost := fetchBurstPerHost + int64(math.Ceil(fetchRequestsPerSecond*c.Tick.Deadline.Seconds()))
@@ -260,7 +261,8 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 		}()
 	}
 	steps := buildRuntimeSteps(r, c, s, runtimeStepsDeps{ctl: ctl, g: g, usage: usage, messenger: messenger, logger: logger, disc: disc, ai: ai, srcDisc: srcDisc, budget: budget})
-	r.execute = tick.New(tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: r.measure},
+	tickConfig := tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: r.measure, Spent: r.spentCheck()}
+	r.execute = tick.New(tickConfig,
 		tick.Deps{Governor: g, State: s.state, Reservations: s.ledger, Control: ctl}, steps...).Execute
 	ok = true
 	return r, nil
@@ -736,6 +738,22 @@ func (r *Runtime) measure(elapsed time.Duration, counters tick.Counters) rg.Reso
 	clone := maps.Clone(actual)
 	r.measured.Store(&clone)
 	return actual
+}
+
+func (r *Runtime) spentCheck() func() bool {
+	if r.meter == nil {
+		return nil
+	}
+	return r.capacitySpent
+}
+
+func (r *Runtime) capacitySpent() bool {
+	used := r.meter.Snapshot()
+	return reachesSpent(used.Read, r.cost["dynamodb_read_units"]) || reachesSpent(used.Write, r.cost["dynamodb_write_units"])
+}
+
+func reachesSpent(used float64, reserved int64) bool {
+	return reserved > 0 && used >= spentFraction*float64(reserved)
 }
 
 func (r *Runtime) Webhook() *telegram.Webhook { return r.webhook }

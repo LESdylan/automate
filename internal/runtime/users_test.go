@@ -8,6 +8,7 @@ import (
 
 	app "github.com/LESdylan/automate/internal/application"
 	"github.com/LESdylan/automate/internal/config"
+	"github.com/LESdylan/automate/internal/domain/candidates"
 )
 
 func exampleUser(id, telegram, role string) config.User {
@@ -147,5 +148,106 @@ func TestAutomationIgnoresDisabledUsers(t *testing.T) {
 	}
 	if got := primaryUser(c); got != "u1" {
 		t.Errorf("primary user = %q", got)
+	}
+}
+
+func loadUserProfileAndPrefs(t *testing.T, c config.Config, id string) (candidates.CandidateProfile, candidates.UserPreferences) {
+	t.Helper()
+	r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	profile, err := r.matches.GetProfile(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs, err := r.matches.GetPreferences(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return profile, prefs
+}
+
+func mutateUserRecords(t *testing.T, c config.Config, id string, mutate func(candidates.CandidateProfile, candidates.UserPreferences) (candidates.CandidateProfile, candidates.UserPreferences)) {
+	t.Helper()
+	r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	profile, err := r.matches.GetProfile(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs, err := r.matches.GetPreferences(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextProfile, nextPrefs := mutate(profile, prefs)
+	if err := r.matches.PutProfile(t.Context(), nextProfile, profile.Version); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.matches.PutPreferences(t.Context(), nextPrefs, prefs.Version); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChatKeysSurviveSeedingAndResetRestoresConfig(t *testing.T) {
+	c := multiUserConfig(t)
+	c.Users[0].Titles = []string{"Backend Engineer"}
+	c.Users[0].Skills = []string{"go"}
+	c.Users[0].Threshold = 60
+
+	mutateUserRecords(t, c, "u1", func(p candidates.CandidateProfile, pr candidates.UserPreferences) (candidates.CandidateProfile, candidates.UserPreferences) {
+		var err error
+		p, pr, err = candidates.ApplyKey(p, pr, "titles", "add", []string{"QA Engineer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, pr, err = candidates.ApplyKey(p, pr, "threshold", "set", []string{"75"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, pr
+	})
+
+	c.Users[0].Titles = []string{"Platform Engineer"}
+	c.Users[0].Skills = []string{"rust"}
+	c.Users[0].Threshold = 50
+	gotProfile, gotPrefs := loadUserProfileAndPrefs(t, c, "u1")
+	if gotProfile.Titles == nil || !slices.Equal(*gotProfile.Titles, []string{"Backend Engineer", "QA Engineer"}) {
+		t.Errorf("chat-set titles overwritten on restart: %v", gotProfile.Titles)
+	}
+	if gotProfile.Skills == nil || !slices.Equal(*gotProfile.Skills, []string{"rust"}) {
+		t.Errorf("unmodified skills not updated from config: %v", gotProfile.Skills)
+	}
+	if gotPrefs.Threshold != 75 {
+		t.Errorf("chat-set threshold = %v, want 75", gotPrefs.Threshold)
+	}
+
+	mutateUserRecords(t, c, "u1", func(p candidates.CandidateProfile, pr candidates.UserPreferences) (candidates.CandidateProfile, candidates.UserPreferences) {
+		var err error
+		p, pr, err = candidates.ResetKey(p, pr, c.Users[0].Profile(), c.Users[0].Preferences(c.Discovery.NotifyThreshold), "titles")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, pr
+	})
+
+	finalProfile, _ := loadUserProfileAndPrefs(t, c, "u1")
+	if finalProfile.Titles == nil || !slices.Equal(*finalProfile.Titles, []string{"Platform Engineer"}) {
+		t.Errorf("titles after reset = %v, want [Platform Engineer]", finalProfile.Titles)
+	}
+	if slices.Contains(finalProfile.ChatKeys, "titles") {
+		t.Errorf("ChatKeys still contains titles: %v", finalProfile.ChatKeys)
 	}
 }

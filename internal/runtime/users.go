@@ -89,6 +89,14 @@ func seedUserProfile(ctx context.Context, store app.MatchStore, profile candidat
 	if err != nil && !errors.Is(err, app.ErrNotFound) {
 		return fmt.Errorf("read profile: %w", err)
 	}
+	if err == nil {
+		for _, k := range storedProfile.ChatKeys {
+			if candidates.IsProfileKey(k) {
+				profile, _, _ = candidates.CopyKey(profile, candidates.UserPreferences{}, storedProfile, candidates.UserPreferences{}, k)
+			}
+		}
+		profile.ChatKeys = slices.Clone(storedProfile.ChatKeys)
+	}
 	profile.Version = storedProfile.Version
 	if err != nil || !reflect.DeepEqual(comparableProfile(profile), comparableProfile(storedProfile)) {
 		if err := store.PutProfile(ctx, profile, storedProfile.Version); err != nil {
@@ -102,6 +110,14 @@ func seedUserPreferences(ctx context.Context, store app.MatchStore, prefs candid
 	storedPrefs, err := store.GetPreferences(ctx, userID)
 	if err != nil && !errors.Is(err, app.ErrNotFound) {
 		return fmt.Errorf("read preferences: %w", err)
+	}
+	if err == nil {
+		for _, k := range storedPrefs.ChatKeys {
+			if candidates.IsSearchKey(k) && !candidates.IsProfileKey(k) {
+				_, prefs, _ = candidates.CopyKey(candidates.CandidateProfile{}, prefs, candidates.CandidateProfile{}, storedPrefs, k)
+			}
+		}
+		prefs.ChatKeys = slices.Clone(storedPrefs.ChatKeys)
 	}
 	prefs.Version = storedPrefs.Version
 	if err != nil || !reflect.DeepEqual(comparablePreferences(prefs), comparablePreferences(storedPrefs)) {
@@ -119,11 +135,14 @@ func comparableProfile(p candidates.CandidateProfile) candidates.CandidateProfil
 	if len(p.SkillAliases) == 0 {
 		p.SkillAliases = nil
 	}
+	if len(p.ChatKeys) == 0 {
+		p.ChatKeys = nil
+	}
 	return p
 }
 
 func comparablePreferences(p candidates.UserPreferences) candidates.UserPreferences {
-	for _, list := range []*[]string{&p.ExcludedCompanyIDs, &p.ExcludedTitleKeywords, &p.CompanyIDs, &p.HardDimensions} {
+	for _, list := range []*[]string{&p.ExcludedCompanyIDs, &p.ExcludedTitleKeywords, &p.CompanyIDs, &p.HardDimensions, &p.ChatKeys} {
 		if len(*list) == 0 {
 			*list = nil
 		}

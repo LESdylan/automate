@@ -532,6 +532,7 @@ func buildFetchClient(c config.Config) (*httpfetch.Client, error) {
 	client, err := httpfetch.New(httpfetch.Config{
 		AllowedHosts:         providerHosts(c),
 		AllowPrivateNetworks: c.Providers.AllowPrivateNetworks,
+		UserAgent:            c.Providers.UserAgent,
 		PerHostRate:          fetchRequestsPerSecond,
 		PerHostBurst:         fetchBurstPerHost,
 	}, nil, nil, nil)

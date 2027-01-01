@@ -40,6 +40,10 @@ func Malformed(provider string, err error) *Error {
 	return &Error{Provider: provider, Kind: httpfetch.Malformed, Err: err}
 }
 
+func Forbidden(provider string, err error) *Error {
+	return &Error{Provider: provider, Kind: httpfetch.Forbidden, Err: err}
+}
+
 func RetryAfter(err error) time.Duration {
 	var failure *Error
 	if errors.As(err, &failure) {

@@ -23,6 +23,7 @@ var boardHosts = map[string]boardHost{
 	"jobs.lever.co":            {provider: sources.Lever, prefix: "/"},
 	"jobs.eu.lever.co":         {provider: sources.Lever, prefix: "/", apiHost: "api.eu.lever.co"},
 	"jobs.ashbyhq.com":         {provider: sources.Ashby, prefix: "/"},
+	"apply.workable.com":       {provider: sources.Workable, prefix: "/", apiHost: "apply.workable.com"},
 }
 
 func Recognize(raw string) (sources.Provider, string, error) {
@@ -62,7 +63,7 @@ func recognizeURL(candidate string) (sources.Provider, string, string, error) {
 		return "", "", "", fmt.Errorf("candidate path does not match host %q", host)
 	}
 	token := strings.TrimSuffix(strings.TrimPrefix(u.Path, board.prefix), "/")
-	if token == "" || strings.Contains(token, "/") {
+	if token == "" || strings.Contains(token, "/") || (board.provider == sources.Workable && strings.EqualFold(token, "j")) {
 		return "", "", "", errors.New("candidate must address exactly one board token")
 	}
 	if _, err := sources.NewID(board.provider, token); err != nil {
@@ -108,7 +109,7 @@ func splitProviderToken(candidate string) (sources.Provider, string, bool) {
 	}
 	provider := sources.Provider(strings.ToLower(candidate[:idx]))
 	switch provider {
-	case sources.Greenhouse, sources.Lever, sources.Ashby:
+	case sources.Greenhouse, sources.Lever, sources.Ashby, sources.Workable:
 	default:
 		return "", "", false
 	}

@@ -43,6 +43,7 @@ import (
 	"github.com/LESdylan/automate/internal/infrastructure/providers/greenhouse"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/lever"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/rss"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/workable"
 	"github.com/LESdylan/automate/internal/infrastructure/sqlite"
 	"github.com/LESdylan/automate/internal/infrastructure/telegram"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
@@ -53,7 +54,6 @@ const purgeInterval = time.Hour
 const lambdaMargin = 3 * time.Second
 const fetchRequestsPerSecond = 2
 const fetchBurstPerHost = 4
-const spentFraction = 0.6
 
 func worstCaseFetchRequests(c config.Config) int64 {
 	perHost := fetchBurstPerHost + int64(math.Ceil(fetchRequestsPerSecond*c.Tick.Deadline.Seconds()))
@@ -98,6 +98,7 @@ type Runtime struct {
 	meter        *dynamodb.Meter
 	memoryMB     int
 	cost         rg.ResourceCost
+	allowance    dynamodb.Capacity
 	started      atomic.Pointer[time.Time]
 	measured     atomic.Pointer[rg.ResourceCost]
 	triggerRun   func()
@@ -252,7 +253,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 	if err != nil {
 		return nil, err
 	}
-	r := &Runtime{Control: ctl, Governor: g, store: s.state, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, webhook: webhook}
+	r := &Runtime{Control: ctl, Governor: g, store: s.state, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, allowance: runAllowance(c), webhook: webhook}
 	r.triggerRun = func() {
 		r.runs.Add(1)
 		go func() {
@@ -429,8 +430,8 @@ func buildMessenger(c config.Config, logger *slog.Logger) (app.Messenger, *teleg
 }
 
 func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, messenger app.Messenger, logger *slog.Logger, srcDisc *sourcediscovery.Service) *bot.Step {
-	hosts := make(map[sources.Provider]string, 3)
-	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby} {
+	hosts := make(map[sources.Provider]string, 4)
+	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby, sources.Workable} {
 		hosts[provider] = hostFor(c, provider)
 	}
 	return bot.New(bot.Deps{
@@ -519,6 +520,7 @@ func buildProviders(c config.Config, rec *recorder) (map[sources.Provider]app.Pr
 		sources.Greenhouse: greenhouse.New(client, c.Providers.Greenhouse),
 		sources.Lever:      lever.New(client, c.Providers.Lever),
 		sources.Ashby:      ashby.New(client, c.Providers.Ashby),
+		sources.Workable:   workable.New(client, c.Providers.Workable),
 	}
 	if len(c.Providers.Feeds) > 0 {
 		adapter, err := rss.New(client, c.Providers.Feeds)
@@ -602,6 +604,8 @@ func hostFor(c config.Config, provider sources.Provider) string {
 		raw, production = c.Providers.Lever, "https://api.lever.co"
 	case sources.Ashby:
 		raw, production = c.Providers.Ashby, "https://api.ashbyhq.com"
+	case sources.Workable:
+		raw, production = c.Providers.Workable, "https://apply.workable.com"
 	}
 	if raw == "" {
 		raw = production
@@ -616,7 +620,7 @@ func hostFor(c config.Config, provider sources.Provider) string {
 func providerHosts(c config.Config) []string {
 	seen := make(map[string]bool)
 	var hosts []string
-	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby} {
+	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby, sources.Workable} {
 		host := hostFor(c, provider)
 		if host != "" && !seen[host] {
 			seen[host] = true
@@ -750,13 +754,15 @@ func (r *Runtime) spentCheck() func() bool {
 	return r.capacitySpent
 }
 
-func (r *Runtime) capacitySpent() bool {
-	used := r.meter.Snapshot()
-	return reachesSpent(used.Read, r.cost["dynamodb_read_units"]) || reachesSpent(used.Write, r.cost["dynamodb_write_units"])
+func (r *Runtime) capacitySpent() bool { return reaches(r.meter.Snapshot(), r.allowance) }
+
+func runAllowance(c config.Config) dynamodb.Capacity {
+	seconds := min(c.Tick.Deadline, max(c.Tick.Interval, time.Minute)).Seconds()
+	return dynamodb.Capacity{Read: float64(c.Storage.ReadUnits) * seconds, Write: float64(c.Storage.WriteUnits) * seconds}
 }
 
-func reachesSpent(used float64, reserved int64) bool {
-	return reserved > 0 && used >= spentFraction*float64(reserved)
+func reaches(used, allowance dynamodb.Capacity) bool {
+	return used.Read >= allowance.Read || used.Write >= allowance.Write
 }
 
 func (r *Runtime) Webhook() *telegram.Webhook { return r.webhook }

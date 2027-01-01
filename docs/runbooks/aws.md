@@ -302,7 +302,8 @@ with `reservation overrun for <resource>`, so every run has to stay inside those
 | Rule | Where | Effect |
 |---|---|---|
 | The governor's accounting rows are read once per run | [ADR 0014](../adr/0014-accounting-rows-are-read-once-per-run-on-dynamodb.md) | An idle run stays under 40 read units on DynamoDB Local (test `TestDynamoDBSteadyRunReadsAccountingRowsOnce`) |
-| Discovery stops at 60% of the reservation | `spentFraction` in `internal/runtime/runtime.go` | A board that does not fit one run is continued by the next run; no posting is skipped or notified twice |
+| Discovery stops once the run has used what the table provides during the run's own deadline: units per second × `tick.deadline`, 120 read and 180 write units in production | `runAllowance` in `internal/runtime/runtime.go` | A board that does not fit one run is continued by the next run; no posting is skipped or notified twice. A sync does not depend on burst capacity beyond one run |
+| A throttled table ends discovery for the run and is not a source failure | `runSource` in `internal/application/discovery/discovery.go` | The source keeps its crash marker and stays due; the next run verifies and continues. No failure count, no backoff |
 | The first unit of work of a source is always allowed | `claim` in `internal/application/discovery/discovery.go` | A source always advances by at least one posting a run |
 
 A source whose sync is cut short is saved without its crash marker, without its HTTP cache and due
@@ -314,18 +315,24 @@ Measured on DynamoDB Local on 2027-01-01 (`make test-dynamodb`, test
 
 | Board | Runs to baseline | Heaviest run, read of 600 | Heaviest run, write of 900 |
 |---|---|---|---|
-| 80 postings | 3 | 379 | 224 |
-| 300 postings | 10 | 380 | 224 |
-| 80 stored, then 1 and 40 added | not applicable | 468 | 500 |
-| 300 stored, then 1 and 40 added | not applicable | 459 | 480 |
+| 80 postings | 9 | 140 | 80 |
+| 300 postings | 34 | 140 | 80 |
+| 80 stored, then 1 and 40 added | not applicable | 196 | 188 |
+| 300 stored, then 1 and 40 added | not applicable | 180 | 160 |
 
-Before these two rules the same test measured 929 read units for 80 postings and 3,129 read and
-1,820 write units for 300 postings, which ended in the overrun pause. In production on 2027-01-01 a
-first sync of a board of 9 postings consumed 255 read and 325 write units in its minute (CloudWatch
-`ConsumedReadCapacityUnits` and `ConsumedWriteCapacityUnits`) and four reads were throttled. A
-posting costs more write units in production than on DynamoDB Local, so a board takes more runs
-there than in the table above; the stop rule reads the consumed capacity the service reports, so
-it follows the real figure.
+The allowance was first 60% of the reservation (360 read, 540 write). Production showed on
+2027-01-01 why that is too much:
+
+| Time (UTC) | Board | Run | Result |
+|---|---|---|---|
+| 16:48 | 9 postings | 255 read, 325 write in the minute (CloudWatch) | 4 reads throttled; the run failed at its end |
+| 20:16 | 17 postings | 200 read, 393 write, 5.2 s (run log) | 5 writes throttled; the source failed with `failure_kind: storage` and a 2 h backoff, baseline partial |
+| 20:22 | 27 postings | 221 read, 435 write, 7.0 s (run log) | 5 writes throttled; same failure |
+
+A posting cost about 20 write units there. The table delivers 15 write units a second, so a sync
+that writes several hundred units in a few seconds lives on burst capacity, and the third refused
+attempt of one write fails the sync. With the allowance above a run writes about 180 units, which
+is about six new postings a run in production.
 
 Burst capacity is not part of the budget. DynamoDB keeps up to 300 seconds of unused capacity and
 may spend it on its own maintenance without notice

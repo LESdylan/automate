@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -21,12 +20,13 @@ import (
 	"github.com/LESdylan/automate/internal/domain/sources"
 	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/providertest"
 )
 
 //go:embed testdata
 var fixtures embed.FS
 
-var _ application.Provider = (*Adapter)(nil)
+var _ application.Provider = New(nil, "")
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -35,38 +35,6 @@ func fixture(t *testing.T, name string) []byte {
 		t.Fatalf("fixture %s: %v", name, err)
 	}
 	return body
-}
-
-func serve(t *testing.T, handler http.HandlerFunc) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func testClient(t *testing.T, rawURL string, tune func(*httpfetch.Config)) *httpfetch.Client {
-	t.Helper()
-	target, err := url.Parse(rawURL)
-	if err != nil {
-		t.Fatalf("parse server URL: %v", err)
-	}
-	cfg := httpfetch.Config{
-		AllowedHosts:         []string{target.Hostname()},
-		AllowPrivateNetworks: true,
-		RequestTimeout:       5 * time.Second,
-		PerHostRate:          1000,
-		PerHostBurst:         1000,
-	}
-	if tune != nil {
-		tune(&cfg)
-	}
-	cl, err := httpfetch.New(cfg, nil,
-		func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
-		func(time.Duration) time.Duration { return 0 })
-	if err != nil {
-		t.Fatalf("httpfetch.New: %v", err)
-	}
-	return cl
 }
 
 func sourceFor(token string) sources.Source {
@@ -114,7 +82,7 @@ func TestNewBaseURL(t *testing.T) {
 		{"trailing slash", "https://boards.example.test/", "https://boards.example.test"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := New(nil, c.base).baseURL; got != c.want {
+			if got := New(nil, c.base).BaseURL(); got != c.want {
 				t.Errorf("baseURL = %q, want %q", got, c.want)
 			}
 		})
@@ -125,14 +93,14 @@ func TestFetchRequestShape(t *testing.T) {
 	var hits atomic.Int64
 	var mu sync.Mutex
 	var method, path, query string
-	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+	srv := providertest.Serve(t, func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		mu.Lock()
 		method, path, query = r.Method, r.URL.Path, r.URL.RawQuery
 		mu.Unlock()
 		_, _ = w.Write(fixture(t, "empty.json"))
 	})
-	a := New(testClient(t, srv.URL, nil), srv.URL)
+	a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 	if _, _, _, _, err := a.Fetch(context.Background(), sourceFor("LumenForge"), sources.CacheState{}); err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
@@ -154,8 +122,8 @@ func TestFetchRequestShape(t *testing.T) {
 
 func TestFetchEmptyBoard(t *testing.T) {
 	body := fixture(t, "empty.json")
-	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
-	a := New(testClient(t, srv.URL, nil), srv.URL)
+	srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
+	a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 	postings, next, notModified, stats, err := a.Fetch(context.Background(), sourceFor("lumenforge"), sources.CacheState{})
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
@@ -182,7 +150,7 @@ func TestFetchEmptyBoard(t *testing.T) {
 
 func assertFailedFetch(t *testing.T, srv *httptest.Server, wantKind string) (application.FetchStats, error) {
 	t.Helper()
-	a := New(testClient(t, srv.URL, nil), srv.URL)
+	a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 	prior := sources.CacheState{
 		Pages:        map[string]sources.PageCache{pageKey(srv.URL, "lumenforge"): {ETag: new(`"v1"`)}},
 		SnapshotHash: new("prior"),
@@ -232,7 +200,7 @@ func TestFetchMalformedBody(t *testing.T) {
 		{"wrong field type", `{"jobs":[{"id":"a","isListed":"yes"}]}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			srv := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, c.body) })
+			srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, c.body) })
 			stats, _ := assertFailedFetch(t, srv, "malformed")
 			if stats.Requests != 1 {
 				t.Errorf("stats = %+v, want the request counted", stats)
@@ -257,7 +225,7 @@ func TestFetchStatusClassification(t *testing.T) {
 		{"server error", http.StatusInternalServerError, "", "transient", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) {
 				if c.retryAfter != "" {
 					w.Header().Set("Retry-After", c.retryAfter)
 				}
@@ -271,8 +239,8 @@ func TestFetchStatusClassification(t *testing.T) {
 
 func TestFetchOversizedBody(t *testing.T) {
 	body := fixture(t, "board.json")
-	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
-	a := New(testClient(t, srv.URL, func(cfg *httpfetch.Config) { cfg.MaxBodyBytes = 32 }), srv.URL)
+	srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
+	a := New(providertest.Client(t, srv.URL, func(cfg *httpfetch.Config) { cfg.MaxBodyBytes = 32 }), srv.URL)
 	prior := sources.CacheState{SnapshotHash: new("prior")}
 	postings, next, notModified, _, err := a.Fetch(context.Background(), sourceFor("lumenforge"), prior)
 	if err == nil {
@@ -290,7 +258,7 @@ func TestFetchNotModified(t *testing.T) {
 	var mu sync.Mutex
 	var sentETag, sentLastModified string
 	var hits atomic.Int64
-	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+	srv := providertest.Serve(t, func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		mu.Lock()
 		sentETag, sentLastModified = r.Header.Get("If-None-Match"), r.Header.Get("If-Modified-Since")
@@ -298,7 +266,7 @@ func TestFetchNotModified(t *testing.T) {
 		w.Header().Set("ETag", `"lumen-v2"`)
 		w.WriteHeader(http.StatusNotModified)
 	})
-	a := New(testClient(t, srv.URL, nil), srv.URL)
+	a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 	prior := sources.CacheState{
 		Pages: map[string]sources.PageCache{pageKey(srv.URL, "lumenforge"): {
 			ETag:         new(`"lumen-v1"`),
@@ -364,14 +332,14 @@ func TestFetchBodyHashFallback(t *testing.T) {
 	var mu sync.Mutex
 	body := fixture(t, "board.json")
 	var conditional []string
-	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+	srv := providertest.Serve(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		conditional = append(conditional, r.Header.Get("If-None-Match")+r.Header.Get("If-Modified-Since"))
 		current := body
 		mu.Unlock()
 		_, _ = w.Write(current)
 	})
-	a := New(testClient(t, srv.URL, nil), srv.URL)
+	a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 	key := pageKey(srv.URL, "lumenforge")
 
 	postings, first, notModified, _, err := a.Fetch(context.Background(), sourceFor("lumenforge"), sources.CacheState{})
@@ -426,11 +394,11 @@ func TestFetchRejectsInvalidSource(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var hits atomic.Int64
-			srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) {
 				hits.Add(1)
 				_, _ = w.Write(fixture(t, "empty.json"))
 			})
-			a := New(testClient(t, srv.URL, nil), srv.URL)
+			a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 			prior := sources.CacheState{SnapshotHash: new("prior")}
 			postings, next, notModified, stats, err := a.Fetch(context.Background(), c.source, prior)
 			if err == nil {
@@ -451,11 +419,11 @@ func TestFetchRejectsInvalidSource(t *testing.T) {
 
 func TestFetchCanceled(t *testing.T) {
 	var hits atomic.Int64
-	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+	srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		_, _ = w.Write(fixture(t, "empty.json"))
 	})
-	a := New(testClient(t, srv.URL, nil), srv.URL)
+	a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	prior := sources.CacheState{SnapshotHash: new("prior")}
@@ -476,11 +444,11 @@ func TestFetchCanceled(t *testing.T) {
 
 func TestFetchDoesNotMutateSuppliedCache(t *testing.T) {
 	body := fixture(t, "board.json")
-	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+	srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("ETag", `"lumen-v1"`)
 		_, _ = w.Write(body)
 	})
-	a := New(testClient(t, srv.URL, nil), srv.URL)
+	a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 	prior := sources.CacheState{
 		Pages:        map[string]sources.PageCache{"https://other.example.test/page": {ETag: new(`"old"`)}},
 		SnapshotHash: new("prior"),
@@ -499,11 +467,11 @@ func TestFetchDoesNotMutateSuppliedCache(t *testing.T) {
 
 func TestFetchBlockedDestination(t *testing.T) {
 	var hits atomic.Int64
-	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+	srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		_, _ = w.Write(fixture(t, "empty.json"))
 	})
-	a := New(testClient(t, "https://approved.example.test", nil), srv.URL)
+	a := New(providertest.Client(t, "https://approved.example.test", nil), srv.URL)
 	postings, next, notModified, _, err := a.Fetch(context.Background(), sourceFor("lumenforge"), sources.CacheState{})
 	if err == nil {
 		t.Fatal("Fetch accepted a host outside the approved configuration")

@@ -388,7 +388,6 @@ func telegramConfig(t *testing.T, url string) config.Config {
 	c.Telegram.AllowedUserIDs = []int64{1001}
 	c.Telegram.ChatID = 1001
 	c.Discovery.UserIDs = []string{"u1"}
-	c.Discovery.MaxPostingAgeDays = 0
 	c.Discovery.Seeds = []config.SourceSeed{{Provider: "greenhouse", Token: "orbit", CompanyName: "Orbit Workshop", Priority: "high"}}
 	c.Candidate.UserID = "u1"
 	c.Candidate.TelegramUserID = "1001"

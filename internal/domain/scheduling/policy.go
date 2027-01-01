@@ -45,7 +45,8 @@ func Interval(p Policy, s sources.Source, mode Mode) (time.Duration, bool) {
 	if !ok || base <= 0 || !allowed(mode, s.Priority) {
 		return 0, false
 	}
-	return scale(backoff(base, s.FailureCount, p.MaxBackoff), modeFactor(mode, s.Priority)), true
+	d := scale(backoff(base, s.FailureCount, p.MaxBackoff), modeFactor(mode, s.Priority))
+	return max(d, sources.MinInterval(s.Provider)), true
 }
 
 func Next(p Policy, s sources.Source, mode Mode, now time.Time, jitter func() float64) time.Time {

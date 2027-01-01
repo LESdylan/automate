@@ -17,6 +17,7 @@ const (
 	Lever      Provider = "lever"
 	Ashby      Provider = "ashby"
 	Workable   Provider = "workable"
+	Himalayas  Provider = "himalayas"
 	RSS        Provider = "rss"
 	Active     State    = "active"
 	Backoff    State    = "backoff"
@@ -84,7 +85,7 @@ type Membership struct {
 func NewID(provider Provider, token string) (string, error) {
 	provider = Provider(strings.ToLower(string(provider)))
 	switch provider {
-	case Greenhouse, Lever, Ashby, Workable, RSS:
+	case Greenhouse, Lever, Ashby, Workable, Himalayas, RSS:
 	default:
 		return "", errors.New("invalid provider")
 	}
@@ -92,6 +93,20 @@ func NewID(provider Provider, token string) (string, error) {
 		return "", errors.New("invalid board token")
 	}
 	return string(provider) + ":" + strings.ToLower(token), nil
+}
+
+func MinInterval(provider Provider) time.Duration {
+	if provider == Himalayas {
+		return 4 * time.Hour
+	}
+	return 0
+}
+
+func Attribution(sourceID string) (string, bool) {
+	if strings.HasPrefix(sourceID, string(Himalayas)+":") {
+		return "Himalayas", true
+	}
+	return "", false
 }
 
 func (c Company) Validate() error {

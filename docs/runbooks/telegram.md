@@ -20,6 +20,8 @@ steps are not registered and the binary still runs.
 | `telegram.chat_id` | `0` | Chat for the emergency notice; `0` falls back to the first admin when `users` is set, otherwise to the first allowed user ID |
 | `telegram.max_messages_per_tick` | `10` | Upper bound on outbox sends in one tick |
 | `telegram.max_notifications_per_user_per_day` | 20 with `users`, otherwise unlimited | Notifications per user and UTC day |
+| `telegram.place_photos` | `true` | Attach a Wikimedia Commons lead photo of the job's place above the alert text |
+| `providers.user_agent` | `jobradar (job alert bot; personal use; low volume)` | `User-Agent` header of every request to a provider and to Wikipedia; 1 to 200 printable ASCII characters; environment `PROVIDERS_USER_AGENT` |
 | `telegram.mode` | `polling` | `polling` or `webhook`; see [Webhook mode](#webhook-mode) |
 | `telegram.webhook.listen` | `127.0.0.1:8443` | Address of the webhook listener; opened only by `serve` in `webhook` mode |
 | `telegram.webhook.path` | `/telegram/webhook` | The only path the listener answers |
@@ -76,6 +78,14 @@ message or a command with a `@botname` suffix resolves to the help text.
 | `/budget` | admin | Per resource: used, claimed, limit, percentage; mode | None |
 | `/pause [reason]` | admin | `Paused: <reason>` or the failure | Manual pause through the control port |
 | `/resume` | admin | `Resumed.` or the failure | Manual release through the control port |
+
+When no match reaches the threshold, `/latest` and `/top` answer `No open matches above your threshold.`
+followed by `Closest open jobs:` with up to 3 open jobs within `max_posting_age_days`, highest score
+first, rejected ones included. Each carries one reason line: `does not fit: <dimensions>` naming every
+dimension the match found incompatible, or `score is below your threshold of <n>`. At most 9 jobs are
+loaded for this list.
+
+In every job list the title is a link to the posting when the job has a web address.
 
 `/addcompany` and `/removecompany` accept only `greenhouse`, `lever`, `ashby` and `workable` and a token matching
 `^[A-Za-z0-9_-]{1,64}$`; the source ID is the lowercased `provider:token` pair. `/addcompany` also
@@ -152,6 +162,25 @@ and only when known; an unknown value is omitted, never invented.
 | 11 | `First seen` | `job.FirstObservedAt` in the same form, only when `job.PublishedAt` is absent | Omitted when the observation time is zero |
 | 12 | `Why` | `match.Explanation` | Omitted |
 | 13 | `Gaps` | `match.MissingSkills` | Omitted |
+| 14 | `Photo` | Wikipedia lead image credit and Wikimedia Commons link | Omitted |
+
+When `telegram.place_photos` is enabled and the first entry of `job.Location` (trimmed before the
+first comma, excluding empty or `remote` values) resolves to a place on Wikipedia, the notifier
+requests the page's free-licence lead image (`pilicense=free`) via
+`https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&titles=<place>&prop=pageimages|coordinates|pageprops&piprop=name&pilicense=free&ppprop=disambiguation`
+and its Commons thumbnail and attribution via
+`https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&titles=File:<pageimage>&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=960&iiextmetadatafilter=Artist|LicenseShortName|LicenseUrl`.
+That takes two requests per place per process (cached in memory up to 64 places), displays the
+author and licence credit on the `Photo` line, and any lookup failure, timeout, or missing image
+sends the plain alert with no photo.
+
+Wikipedia answers `403` to a request that carries a generic library `User-Agent`: on 2027-01-01
+the same lookup returned `403` with `Go-http-client/2.0` and `200` with the default above. The
+[Wikimedia User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy)
+asks for an informative value with contact information (an email address, a website or a wiki
+user) and says a client without one may be blocked without notice. The default names the program
+and carries no contact, so that nothing about the operator is sent unless the operator sets
+`providers.user_agent`. Whether the default stays accepted is an unverified assumption.
 
 `publishedAt` carries verified provider publication only, so a nil pointer is the mark that the
 publication time is unknown. In practice only [Ashby `publishedAt`](https://developers.ashbyhq.com/docs/public-job-posting-api)

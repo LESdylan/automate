@@ -19,22 +19,24 @@ import (
 )
 
 const (
-	defaultMaxMessages = 10
-	defaultSpacing     = time.Second
-	defaultBaseBackoff = time.Minute
-	defaultMaxBackoff  = time.Hour
-	pageSize           = 100
+	defaultMaxMessages  = 10
+	defaultSpacing      = time.Second
+	defaultBaseBackoff  = time.Minute
+	defaultMaxBackoff   = time.Hour
+	defaultPhotoTimeout = 2 * time.Second
+	pageSize            = 100
 )
 
 type Deps struct {
-	Outbox   app.OutboxStore
-	Jobs     app.JobStore
-	Matches  app.MatchStore
-	State    app.StateStore
-	Notifier app.Notifier
-	Clock    app.Clock
-	Sleep    func(context.Context, time.Duration) error
-	Log      *slog.Logger
+	Outbox      app.OutboxStore
+	Jobs        app.JobStore
+	Matches     app.MatchStore
+	State       app.StateStore
+	Notifier    app.Notifier
+	PlacePhotos app.PlacePhotos
+	Clock       app.Clock
+	Sleep       func(context.Context, time.Duration) error
+	Log         *slog.Logger
 }
 
 type Config struct {
@@ -43,6 +45,7 @@ type Config struct {
 	Spacing       time.Duration
 	BaseBackoff   time.Duration
 	MaxBackoff    time.Duration
+	PhotoTimeout  time.Duration
 	DailyLimit    int
 	UserIDs       []string
 }
@@ -72,6 +75,9 @@ func New(deps Deps, cfg Config) *Step {
 	}
 	if cfg.MaxBackoff <= 0 {
 		cfg.MaxBackoff = defaultMaxBackoff
+	}
+	if cfg.PhotoTimeout <= 0 {
+		cfg.PhotoTimeout = defaultPhotoTimeout
 	}
 	cfg.UserIDs = slices.Clone(cfg.UserIDs)
 	if deps.Log == nil {
@@ -205,7 +211,18 @@ func (s *Step) deliver(ctx context.Context, run *tick.Run, r *recipient, item ca
 	if err != nil || deferred {
 		return false, err
 	}
-	message := Render(job, match, job.CompanyName, now)
+	var photo *app.PlacePhoto
+	if s.deps.PlacePhotos != nil {
+		if place := Place(job); place != "" {
+			photoCtx, cancel := context.WithTimeout(ctx, s.cfg.PhotoTimeout)
+			p, ok := s.deps.PlacePhotos.Photo(photoCtx, place)
+			cancel()
+			if ok {
+				photo = &p
+			}
+		}
+	}
+	message := RenderWithPhoto(job, match, job.CompanyName, now, photo)
 	message.ChatID = chatID
 	sendErr := s.deps.Notifier.Send(ctx, message)
 	run.Counters.Add(tick.Counters{Messages: 1})

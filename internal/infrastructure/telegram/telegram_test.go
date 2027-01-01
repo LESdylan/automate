@@ -174,6 +174,22 @@ func TestRequests(t *testing.T) {
 			result: `{"message_id":1}`,
 		},
 		{
+			name: "send with preview url",
+			call: func(ctx context.Context, c *Client) error {
+				return c.Send(ctx, app.Message{ChatID: 42, Text: "hello", PreviewURL: "https://upload.wikimedia.org/960px-Madrid.jpg"})
+			},
+			method: "sendMessage",
+			body: map[string]any{
+				"chat_id": float64(42), "text": "hello", "parse_mode": "HTML",
+				"link_preview_options": map[string]any{
+					"url":                "https://upload.wikimedia.org/960px-Madrid.jpg",
+					"prefer_large_media": true,
+					"show_above_text":    true,
+				},
+			},
+			result: `{"message_id":1}`,
+		},
+		{
 			name: "send with buttons",
 			call: func(ctx context.Context, c *Client) error {
 				return c.Send(ctx, app.Message{ChatID: -42, Text: "<b>hi</b>", Buttons: [][]app.Button{
@@ -659,6 +675,17 @@ func TestAcknowledgeValidation(t *testing.T) {
 	err := c.Acknowledge(t.Context(), "", "Saved")
 	if !Permanent(err) || Uncertain(err) || rec.count() != 0 {
 		t.Errorf("err = %v, requests = %d", err, rec.count())
+	}
+}
+
+func TestLink(t *testing.T) {
+	for _, tc := range []struct{ href, text, want string }{
+		{"https://example.com/a?b=1&c=2", "A & B <x>", `<a href="https://example.com/a?b=1&amp;c=2">A &amp; B &lt;x&gt;</a>`},
+		{`https://example.com/a" onclick="x`, "t", `<a href="https://example.com/a&quot; onclick=&quot;x">t</a>`},
+	} {
+		if got := Link(tc.href, tc.text); got != tc.want {
+			t.Errorf("Link(%q, %q) = %q, want %q", tc.href, tc.text, got, tc.want)
+		}
 	}
 }
 

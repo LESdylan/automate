@@ -46,6 +46,7 @@ import (
 	"github.com/LESdylan/automate/internal/infrastructure/providers/workable"
 	"github.com/LESdylan/automate/internal/infrastructure/sqlite"
 	"github.com/LESdylan/automate/internal/infrastructure/telegram"
+	"github.com/LESdylan/automate/internal/infrastructure/wikimedia"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	"github.com/LESdylan/automate/pkg/resourcegovernor/memstore"
 )
@@ -227,7 +228,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 	if err != nil {
 		return nil, err
 	}
-	providers, err := buildProviders(c, rec)
+	fetchClient, providers, err := buildFetchAndProviders(c, rec)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +262,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 			_, _ = r.Run(ctx)
 		}()
 	}
-	steps := buildRuntimeSteps(r, c, s, runtimeStepsDeps{ctl: ctl, g: g, usage: usage, messenger: messenger, logger: logger, disc: disc, ai: ai, srcDisc: srcDisc, budget: budget})
+	steps := buildRuntimeSteps(r, c, s, runtimeStepsDeps{ctl: ctl, g: g, usage: usage, messenger: messenger, fetchClient: fetchClient, logger: logger, disc: disc, ai: ai, srcDisc: srcDisc, budget: budget})
 	tickConfig := tick.Config{Deadline: c.Tick.Deadline, LeaseName: "tick", LeaseTTL: c.Tick.LeaseTTL, WorstCase: cost, ControlCost: free, Measure: r.measure, Spent: r.spentCheck()}
 	r.execute = tick.New(tickConfig,
 		tick.Deps{Governor: g, State: s.state, Reservations: s.ledger, Control: ctl}, steps...).Execute
@@ -340,15 +341,16 @@ func maybeBuildSourceDiscovery(c config.Config, s storage, g *rg.Governor, provi
 }
 
 type runtimeStepsDeps struct {
-	ctl       *control.Control
-	g         *rg.Governor
-	usage     app.UsageProvider
-	messenger app.Messenger
-	logger    *slog.Logger
-	disc      tick.Step
-	ai        *aiStep
-	srcDisc   *sourcediscovery.Service
-	budget    time.Duration
+	ctl         *control.Control
+	g           *rg.Governor
+	usage       app.UsageProvider
+	messenger   app.Messenger
+	fetchClient *httpfetch.Client
+	logger      *slog.Logger
+	disc        tick.Step
+	ai          *aiStep
+	srcDisc     *sourcediscovery.Service
+	budget      time.Duration
 }
 
 func buildRuntimeSteps(r *Runtime, c config.Config, s storage, deps runtimeStepsDeps) []tick.Step {
@@ -367,7 +369,7 @@ func buildRuntimeSteps(r *Runtime, c config.Config, s storage, deps runtimeSteps
 		steps = append(steps, deps.srcDisc)
 	}
 	if deps.messenger != nil {
-		r.notify = buildNotify(c, s, deps.messenger, deps.logger, deps.budget)
+		r.notify = buildNotify(c, s, deps.messenger, deps.fetchClient, deps.logger, deps.budget)
 		steps = append(steps, r.notify)
 	}
 	steps = append(steps, heartbeat{s.state})
@@ -457,15 +459,20 @@ func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, 
 	})
 }
 
-func buildNotify(c config.Config, s storage, messenger app.Messenger, logger *slog.Logger, budget time.Duration) *notify.Step {
+func buildNotify(c config.Config, s storage, messenger app.Messenger, fetchClient *httpfetch.Client, logger *slog.Logger, budget time.Duration) *notify.Step {
+	var photos app.PlacePhotos
+	if c.Telegram.PlacePhotos && fetchClient != nil {
+		photos = wikimedia.New(fetchClient, "")
+	}
 	return notify.New(notify.Deps{
-		Outbox:   s.outbox,
-		Jobs:     s.jobs,
-		Matches:  s.matches,
-		State:    s.state,
-		Notifier: messenger,
-		Clock:    clock{},
-		Log:      logger,
+		Outbox:      s.outbox,
+		Jobs:        s.jobs,
+		Matches:     s.matches,
+		State:       s.state,
+		Notifier:    messenger,
+		PlacePhotos: photos,
+		Clock:       clock{},
+		Log:         logger,
 	}, notify.Config{MaxMessages: c.Telegram.MaxMessagesPerTick, MessageBudget: budget, DailyLimit: c.Telegram.MaxNotificationsPerUserPerDay, UserIDs: configuredUsers(c)})
 }
 
@@ -506,16 +513,41 @@ func buildDiscovery(ctx context.Context, c config.Config, s storage, providers m
 	return discovery.New(deps, cfg), nil
 }
 
-func buildProviders(c config.Config, rec *recorder) (map[sources.Provider]app.Provider, error) {
+func buildFetchClient(c config.Config) (*httpfetch.Client, error) {
 	client, err := httpfetch.New(httpfetch.Config{
 		AllowedHosts:         providerHosts(c),
 		AllowPrivateNetworks: c.Providers.AllowPrivateNetworks,
+		UserAgent:            c.Providers.UserAgent,
 		PerHostRate:          fetchRequestsPerSecond,
 		PerHostBurst:         fetchBurstPerHost,
 	}, nil, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch client: %w", err)
 	}
+	return client, nil
+}
+
+func buildFetchAndProviders(c config.Config, rec *recorder) (*httpfetch.Client, map[sources.Provider]app.Provider, error) {
+	client, err := buildFetchClient(c)
+	if err != nil {
+		return nil, nil, err
+	}
+	providers, err := buildProvidersWithClient(c, client, rec)
+	if err != nil {
+		return nil, nil, err
+	}
+	return client, providers, nil
+}
+
+func buildProviders(c config.Config, rec *recorder) (map[sources.Provider]app.Provider, error) {
+	client, err := buildFetchClient(c)
+	if err != nil {
+		return nil, err
+	}
+	return buildProvidersWithClient(c, client, rec)
+}
+
+func buildProvidersWithClient(c config.Config, client *httpfetch.Client, rec *recorder) (map[sources.Provider]app.Provider, error) {
 	providers := map[sources.Provider]app.Provider{
 		sources.Greenhouse: greenhouse.New(client, c.Providers.Greenhouse),
 		sources.Lever:      lever.New(client, c.Providers.Lever),
@@ -640,6 +672,9 @@ func providerHosts(c config.Config) []string {
 			seen[host] = true
 			hosts = append(hosts, host)
 		}
+	}
+	if c.Telegram.PlacePhotos && !seen["en.wikipedia.org"] {
+		hosts = append(hosts, "en.wikipedia.org")
 	}
 	return hosts
 }

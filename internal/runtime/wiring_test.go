@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"crypto/rand"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/LESdylan/automate/internal/config"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
 	"github.com/LESdylan/automate/internal/infrastructure/mock"
 )
 
@@ -224,5 +227,50 @@ func TestClockRefusalNamesReset(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "admin reset-clock") || !strings.Contains(logs.String(), "refused") {
 		t.Fatalf("tick log does not name the remedy: %s", logs.String())
+	}
+}
+
+func TestPlacePhotosWiring(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		placePhotos bool
+		wantHost    bool
+	}{
+		{"enabled", true, true},
+		{"disabled", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := config.Default()
+			c.Telegram.PlacePhotos = tc.placePhotos
+			if got := slices.Contains(providerHosts(c), "en.wikipedia.org"); got != tc.wantHost {
+				t.Fatalf("en.wikipedia.org in providerHosts = %v, want %v", got, tc.wantHost)
+			}
+		})
+	}
+}
+
+func TestFetchClientIdentifiesItself(t *testing.T) {
+	var seen atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen.Store(r.UserAgent()) }))
+	defer srv.Close()
+	for name, configured := range map[string]string{
+		"default":    config.Default().Providers.UserAgent,
+		"configured": "example-bot/1.0 (https://example.org/contact)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := config.Default()
+			c.Providers.Greenhouse, c.Providers.AllowPrivateNetworks, c.Providers.UserAgent = srv.URL, true, configured
+			client, err := buildFetchClient(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Get(t.Context(), httpfetch.Request{URL: srv.URL + "/boards"}); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := seen.Load().(string)
+			if got != configured || got == "" || strings.HasPrefix(got, "Go-http-client") {
+				t.Errorf("User-Agent = %q, want %q", got, configured)
+			}
+		})
 	}
 }

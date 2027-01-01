@@ -237,6 +237,82 @@ func TestMatchListFiltersAndCapsLoads(t *testing.T) {
 	}
 }
 
+func TestMatchListShowsTheClosestOpenJobsWhenNoneReachTheThreshold(t *testing.T) {
+	f := newBotFixture(t)
+	f.cfg.ListLimit = 2
+	f.cfg.MaxPostingAgeDays = 30
+	store := memory.New(f.clock)
+	seedUser(t, store)
+	f = f.withStore(store)
+	counter := &countingJobStore{JobStore: store, gets: make(map[string]int)}
+	f.deps.Jobs = counter
+
+	day := epoch().Add(-24 * time.Hour)
+	bad := candidates.Verdict{Result: candidates.Incompatible}
+	good := candidates.Verdict{Result: candidates.Compatible, Score: 1}
+	for i, s := range []matchListSeed{
+		{id: "job-sales", title: "Sales Lead", status: jobs.Active, pub: day, score: 65, rejected: true,
+			verdicts: map[string]candidates.Verdict{"category": bad, "skills": good}},
+		{id: "job-far", title: "Backend Engineer", status: jobs.Active, pub: day, score: 55, rejected: true,
+			verdicts: map[string]candidates.Verdict{"geography": bad, "employment_type": bad, "category": good}},
+		{id: "job-weak", title: "Support Engineer", status: jobs.Active, pub: day, score: 40,
+			verdicts: map[string]candidates.Verdict{"category": good}},
+		{id: "job-fourth", title: "Fourth Role", status: jobs.Active, pub: day, score: 30, rejected: true},
+		{id: "job-closed", title: "Closed Role", status: jobs.Expired, pub: day, score: 58, rejected: true},
+		{id: "job-stale", title: "Stale Role", status: jobs.Active, pub: epoch().Add(-31 * 24 * time.Hour), score: 57, rejected: true},
+	} {
+		s.matchedAt = epoch().Add(-time.Duration(i+1) * time.Minute)
+		seedMatchListJob(t, store, s)
+	}
+
+	for _, text := range []string{"/top", "/latest"} {
+		counter.gets = make(map[string]int)
+		got := f.command(t, text)
+		want := "No open matches above your threshold.\n" +
+			"Closest open jobs:\n" +
+			"1. 65/100 Sales Lead - " + companyLabel + " (job-sales), posted 1 day ago\n" +
+			"   does not fit: category\n" +
+			"2. 55/100 Backend Engineer - " + companyLabel + " (job-far), posted 1 day ago\n" +
+			"   does not fit: employment type, geography\n" +
+			"3. 40/100 Support Engineer - " + companyLabel + " (job-weak), posted 1 day ago\n" +
+			"   score is below your threshold of 60"
+		if got != want {
+			t.Errorf("%s =\n%s\nwant\n%s", text, got, want)
+		}
+		if loads := sumLoads(t, counter.gets); loads > 9 {
+			t.Errorf("%s loaded %d jobs, want at most 9", text, loads)
+		}
+	}
+}
+
+func TestJobLinesLinkTheTitleToThePosting(t *testing.T) {
+	f := newBotFixture(t)
+	store := memory.New(f.clock)
+	seedUser(t, store)
+	f = f.withStore(store)
+	day := epoch().Add(-24 * time.Hour)
+	for id, link := range map[string]string{
+		"job-linked": "https://boards.example.com/acme/jobs/1?a=1&b=2",
+	} {
+		j := jobs.Job{
+			JobID: id, ExternalID: "ext-" + id, SourceID: sourceID, CompanyID: companyID, CompanyName: companyLabel,
+			Title: ptr("Role " + id), PublishedAt: &day, FirstObservedAt: day, LastObservedAt: day, LastUpdatedAt: day,
+			ContentHash: "hash-" + id, Status: jobs.Active, CanonicalURL: ptr(link),
+		}
+		if err := store.PutJob(t.Context(), j, 0); err != nil {
+			t.Fatal(err)
+		}
+		m := candidates.JobMatch{UserID: domainUser, JobID: id, MatchedAt: day, JobHash: j.ContentHash, Score: 80}
+		if err := store.PutMatch(t.Context(), m, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := f.command(t, "/top")
+	if want := `80/100 <a href="https://boards.example.com/acme/jobs/1?a=1&amp;b=2">Role job-linked</a> - ` + companyLabel; !strings.Contains(got, want) {
+		t.Errorf("top = %q, want the title linked as %q", got, want)
+	}
+}
+
 type matchListSeed struct {
 	id        string
 	title     string
@@ -245,6 +321,7 @@ type matchListSeed struct {
 	score     float64
 	rejected  bool
 	matchedAt time.Time
+	verdicts  map[string]candidates.Verdict
 }
 
 func seedMatchListJob(t *testing.T, store *memory.Store, s matchListSeed) {
@@ -259,7 +336,7 @@ func seedMatchListJob(t *testing.T, store *memory.Store, s matchListSeed) {
 	}
 	m := candidates.JobMatch{
 		UserID: domainUser, JobID: s.id, MatchedAt: s.matchedAt, JobHash: j.ContentHash,
-		Score: s.score, Rejected: s.rejected,
+		Score: s.score, Rejected: s.rejected, Verdicts: s.verdicts,
 	}
 	if err := store.PutMatch(t.Context(), m, 0); err != nil {
 		t.Fatal(err)

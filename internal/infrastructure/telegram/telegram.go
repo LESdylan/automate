@@ -90,15 +90,27 @@ func Escape(s string) string {
 	return strings.ReplaceAll(s, ">", "&gt;")
 }
 
+func Link(href, text string) string {
+	return `<a href="` + strings.ReplaceAll(Escape(href), `"`, "&quot;") + `">` + Escape(text) + `</a>`
+}
+
 func (c *Client) Send(ctx context.Context, m app.Message) error {
 	if err := validateMessage(m); err != nil {
 		return err
+	}
+	preview := map[string]any{"is_disabled": true}
+	if m.PreviewURL != "" {
+		preview = map[string]any{
+			"url":                m.PreviewURL,
+			"prefer_large_media": true,
+			"show_above_text":    true,
+		}
 	}
 	body := map[string]any{
 		"chat_id":              m.ChatID,
 		"text":                 m.Text,
 		"parse_mode":           "HTML",
-		"link_preview_options": map[string]any{"is_disabled": true},
+		"link_preview_options": preview,
 	}
 	if len(m.Buttons) > 0 {
 		rows := make([][]map[string]string, 0, len(m.Buttons))

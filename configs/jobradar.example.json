@@ -27,7 +27,8 @@
     "lever": "https://api.lever.co",
     "ashby": "https://api.ashbyhq.com",
     "feeds": {},
-    "allow_private_networks": false
+    "allow_private_networks": false,
+    "user_agent": "jobradar (job alert bot; personal use; low volume)"
   },
   "telegram": {
     "api_base_url": "https://api.telegram.org",

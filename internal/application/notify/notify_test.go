@@ -570,3 +570,128 @@ func TestOutboxExpiredJobFailsWithoutSending(t *testing.T) {
 		t.Errorf("due = %+v, want empty", left)
 	}
 }
+
+type fakePlacePhotos struct {
+	mu    sync.Mutex
+	calls []string
+	photo app.PlacePhoto
+	ok    bool
+	delay time.Duration
+}
+
+func (p *fakePlacePhotos) Photo(ctx context.Context, place string) (app.PlacePhoto, bool) {
+	p.mu.Lock()
+	p.calls = append(p.calls, place)
+	delay := p.delay
+	photo, ok := p.photo, p.ok
+	p.mu.Unlock()
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return app.PlacePhoto{}, false
+		case <-timer.C:
+		}
+	}
+	return photo, ok
+}
+
+type placePhotoCase struct {
+	name         string
+	location     []string
+	photos       *fakePlacePhotos
+	photoTimeout time.Duration
+	wantPreview  string
+	wantSuffix   string
+	wantCalls    int
+}
+
+func runPlacePhotoCase(t *testing.T, tc placePhotoCase) {
+	t.Helper()
+	f := newOutboxFixture(t)
+	item := f.enqueue(t, "u1", jobID)
+	job, err := f.store.GetJob(t.Context(), jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Location = &tc.location
+	if err := f.store.PutJob(t.Context(), job, job.Version); err != nil {
+		t.Fatal(err)
+	}
+	match, err := f.store.GetMatch(t.Context(), "u1", item.MatchKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := notify.Render(job, match, job.CompanyName, f.clock.Now())
+
+	if tc.photos != nil {
+		f.deps.PlacePhotos = tc.photos
+	}
+	if tc.photoTimeout > 0 {
+		f.cfg.PhotoTimeout = tc.photoTimeout
+	}
+	_, result := f.run(t, rg.Normal)
+	if result.Sent != 1 {
+		t.Fatalf("result = %+v, want Sent=1", result)
+	}
+	messages := f.notifier.messages()
+	if len(messages) != 1 {
+		t.Fatalf("messages = %d, want 1", len(messages))
+	}
+	assertPlacePhotoMessage(t, messages[0], baseline.Text, tc)
+}
+
+func assertPlacePhotoMessage(t *testing.T, got app.Message, baselineText string, tc placePhotoCase) {
+	t.Helper()
+	if got.PreviewURL != tc.wantPreview {
+		t.Errorf("PreviewURL = %q, want %q", got.PreviewURL, tc.wantPreview)
+	}
+	wantText := baselineText + tc.wantSuffix
+	if got.Text != wantText {
+		t.Errorf("Text = %q, want %q", got.Text, wantText)
+	}
+	if tc.photos != nil && len(tc.photos.calls) != tc.wantCalls {
+		t.Errorf("photo calls = %d, want %d", len(tc.photos.calls), tc.wantCalls)
+	}
+}
+
+func TestOutboxPlacePhotos(t *testing.T) {
+	samplePhoto := makePlacePhoto(
+		"https://upload.wikimedia.org/960px-Paris.jpg",
+		"https://commons.wikimedia.org/wiki/File:Paris.jpg",
+		"Jane, CC BY 4.0",
+	)
+	for _, tc := range []placePhotoCase{
+		{
+			name:        "photo found",
+			location:    []string{"Paris, France"},
+			photos:      &fakePlacePhotos{photo: samplePhoto, ok: true},
+			wantPreview: samplePhoto.URL,
+			wantSuffix:  "\n" + `Photo: <a href="https://commons.wikimedia.org/wiki/File:Paris.jpg">Jane, CC BY 4.0</a>, Wikimedia Commons`,
+			wantCalls:   1,
+		},
+		{
+			name:      "no photo dependency",
+			location:  []string{"Paris, France"},
+			wantCalls: 0,
+		},
+		{
+			name:      "remote location skips lookup",
+			location:  []string{"Remote"},
+			photos:    &fakePlacePhotos{photo: samplePhoto, ok: true},
+			wantCalls: 0,
+		},
+		{
+			name:         "slow lookup times out and sends plain message",
+			location:     []string{"Paris, France"},
+			photos:       &fakePlacePhotos{photo: samplePhoto, ok: true, delay: 40 * time.Millisecond},
+			photoTimeout: 5 * time.Millisecond,
+			wantCalls:    1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runPlacePhotoCase(t, tc)
+		})
+	}
+}

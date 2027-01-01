@@ -264,6 +264,29 @@ func TestAddCompanySetsLeverEUHost(t *testing.T) {
 	}
 }
 
+func TestAddCompanyWorkableSetsHost(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{name: "provider and token", text: "/addcompany workable example-co"},
+		{name: "board url", text: "/addcompany https://apply.workable.com/example-co"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBotFixture(t)
+			f.cfg.Hosts = map[sources.Provider]string{sources.Workable: "apply.workable.com"}
+			f.command(t, tc.text)
+			src, err := f.store.GetSource(t.Context(), "workable:example-co")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if src.Host != "apply.workable.com" {
+				t.Fatalf("Host = %q, want apply.workable.com", src.Host)
+			}
+		})
+	}
+}
+
 func TestAddCompanyByPlainURL(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

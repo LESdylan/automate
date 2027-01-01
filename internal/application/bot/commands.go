@@ -51,7 +51,7 @@ const (
 	rejectUsage  = "Usage: /reject &lt;source id&gt; [reason]"
 	rejected     = "Rejected: "
 	noDiscovery  = "Source discovery is not configured."
-	ruleText     = ". Providers: greenhouse, lever, ashby. Token: 1-64 characters from A-Z, a-z, 0-9, _ or -."
+	ruleText     = ". Providers: greenhouse, lever, ashby, workable. Token: 1-64 characters from A-Z, a-z, 0-9, _ or -."
 )
 
 func (s *Step) command(ctx context.Context, run *tick.Run, user string, update app.Update) error {

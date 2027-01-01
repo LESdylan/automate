@@ -112,7 +112,7 @@ func newRecorder(ctx context.Context, c config.Config, g *rg.Governor, outbox ap
 		m.claimed[key] = families.GovernorClaimed.With(l.Resource, l.Period)
 		m.limits[key] = families.GovernorLimit.With(l.Resource, l.Period)
 	}
-	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby, sources.RSS} {
+	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby, sources.Workable, sources.RSS} {
 		for _, outcome := range fetchOutcomes() {
 			m.fetches[fetchKey{provider: provider, outcome: outcome}] = families.Fetches.With(string(provider), outcome)
 		}

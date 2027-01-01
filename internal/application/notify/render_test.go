@@ -81,10 +81,10 @@ func TestRenderLayout(t *testing.T) {
 				"Skills: Go, SQL\n" +
 				"Experience: 2-4 years\n" +
 				"Salary: 50000-70000 EUR yearly\n" +
-				"Published: 2025-12-31T12:00:00Z\n" +
-				"Discovered: 2026-01-01T11:00:00Z (1h0m0s ago)\n" +
+				"Posted: 1 day ago (2025-12-31)\n" +
 				"Why: skills: compatible (1.00)\n" +
 				"Gaps: Kubernetes",
+			absent: []string{"Published:", "Discovered:", "First seen:"},
 		},
 		{
 			name:    "company falls back to the job",
@@ -102,8 +102,8 @@ func TestRenderLayout(t *testing.T) {
 				Status:          jobs.Active,
 			},
 			match:  candidates.JobMatch{UserID: "u1", JobID: jobID, MatchedAt: epoch(), JobHash: "hash-1"},
-			want:   "Discovered: 2026-01-01T11:00:00Z (1h0m0s ago)",
-			absent: []string{"Title:", "Company:", "Location:", "Remote:", "Employment:", "Skills:", "Experience:", "Salary:", "Published:", "Why:", "Gaps:"},
+			want:   "First seen: today (2026-01-01)",
+			absent: []string{"Title:", "Company:", "Location:", "Remote:", "Employment:", "Skills:", "Experience:", "Salary:", "Posted:", "Published:", "Discovered:", "Why:", "Gaps:"},
 		},
 		{
 			name: "publication time needs provider evidence",
@@ -113,7 +113,8 @@ func TestRenderLayout(t *testing.T) {
 				return j
 			}(),
 			match:  fullMatch(),
-			absent: []string{"Published:", "2025-12-31"},
+			want:   "First seen: today (2026-01-01)\n",
+			absent: []string{"Posted:", "Published:", "2025-12-31"},
 		},
 		{
 			name: "provider update time is not a publication time",
@@ -124,7 +125,8 @@ func TestRenderLayout(t *testing.T) {
 				return j
 			}(),
 			match:  fullMatch(),
-			absent: []string{"Published:", "10:00:00Z"},
+			want:   "First seen: today (2026-01-01)\n",
+			absent: []string{"Posted:", "Published:", "10:00:00Z"},
 		},
 		{
 			name: "salary minimum only",
@@ -177,14 +179,27 @@ func TestRenderLayout(t *testing.T) {
 			want:  "Experience: 1.5-2.5 years\n",
 		},
 		{
-			name: "discovery age is omitted when the clock is behind",
+			name: "published after now prints date only",
 			job: func() jobs.Job {
 				j := fullJob()
+				j.PublishedAt = ptr(epoch().Add(time.Hour))
+				return j
+			}(),
+			match:  fullMatch(),
+			want:   "Posted: 2026-01-01\n",
+			absent: []string{"today", "ago", "First seen:"},
+		},
+		{
+			name: "first seen after now prints date only",
+			job: func() jobs.Job {
+				j := fullJob()
+				j.PublishedAt = nil
 				j.FirstObservedAt = epoch().Add(time.Hour)
 				return j
 			}(),
-			match: fullMatch(),
-			want:  "Discovered: 2026-01-01T13:00:00Z\n",
+			match:  fullMatch(),
+			want:   "First seen: 2026-01-01\n",
+			absent: []string{"today", "ago"},
 		},
 		{
 			name:   "empty explanation and no gaps",
@@ -220,7 +235,7 @@ func assertRenderLayout(t *testing.T, got app.Message, want string, absent []str
 
 func TestRenderFieldOrder(t *testing.T) {
 	got := notify.Render(fullJob(), fullMatch(), "Acme Corp", epoch())
-	order := []string{"Title:", "Company:", "Location:", "Remote:", "Employment:", "Match:", "Skills:", "Experience:", "Salary:", "Published:", "Discovered:", "Why:", "Gaps:"}
+	order := []string{"Title:", "Company:", "Location:", "Remote:", "Employment:", "Match:", "Skills:", "Experience:", "Salary:", "Posted:", "Why:", "Gaps:"}
 	at := -1
 	for _, label := range order {
 		i := strings.Index(got.Text, label)
@@ -408,5 +423,26 @@ func TestRenderLongJobIDKeepsCallbackDataBounded(t *testing.T) {
 				t.Errorf("callback data is %d bytes: %q", len(b.Data), b.Data)
 			}
 		}
+	}
+}
+
+func TestAge(t *testing.T) {
+	now := time.Date(2026, 1, 10, 0, 10, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		t    time.Time
+		want string
+	}{
+		{"zero", time.Time{}, ""},
+		{"after now", now.Add(time.Minute), ""},
+		{"same day", time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC), "today"},
+		{"yesterday late UTC", time.Date(2026, 1, 9, 23, 50, 0, 0, time.UTC), "1 day ago"},
+		{"five days ago", time.Date(2026, 1, 5, 22, 0, 0, 0, time.UTC), "5 days ago"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := notify.Age(tc.t, now); got != tc.want {
+				t.Errorf("Age(%v, %v) = %q, want %q", tc.t, now, got, tc.want)
+			}
+		})
 	}
 }

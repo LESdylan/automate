@@ -72,10 +72,9 @@ func headLines(job jobs.Job, match candidates.JobMatch, company string, now time
 	add("Experience: ", experience(job))
 	add("Salary: ", salary(job.Salary))
 	if job.PublishedAt != nil {
-		add("Published: ", stamp(*job.PublishedAt))
-	}
-	if !job.FirstObservedAt.IsZero() {
-		add("Discovered: ", discovered(job.FirstObservedAt, now))
+		add("Posted: ", posted(*job.PublishedAt, now))
+	} else if !job.FirstObservedAt.IsZero() {
+		add("First seen: ", posted(job.FirstObservedAt, now))
 	}
 	return lines
 }
@@ -203,13 +202,26 @@ func salary(s jobs.Salary) string {
 	return clipRunes(strings.Join(parts, " "), valueLimit)
 }
 
-func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-
-func discovered(t, now time.Time) string {
-	if now.Before(t) {
-		return stamp(t)
+func Age(t, now time.Time) string {
+	if t.IsZero() || t.After(now) {
+		return ""
 	}
-	return stamp(t) + " (" + now.Sub(t).Round(time.Minute).String() + " ago)"
+	switch days := jobs.DaysSince(t, now); days {
+	case 0:
+		return "today"
+	case 1:
+		return "1 day ago"
+	default:
+		return strconv.Itoa(days) + " days ago"
+	}
+}
+
+func posted(t, now time.Time) string {
+	date := t.UTC().Format("2006-01-02")
+	if age := Age(t, now); age != "" {
+		return age + " (" + date + ")"
+	}
+	return date
 }
 
 func deref(s *string) string {

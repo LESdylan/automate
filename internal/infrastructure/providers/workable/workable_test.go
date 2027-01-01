@@ -20,7 +20,7 @@ import (
 //go:embed testdata
 var fixtures embed.FS
 
-var _ application.Provider = (*Adapter)(nil)
+var _ application.Provider = New(nil, "")
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -40,7 +40,7 @@ func TestNewBaseURL(t *testing.T) {
 		{"trailing slash", "https://boards.example.test/", "https://boards.example.test"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := New(nil, c.base).baseURL; got != c.want {
+			if got := New(nil, c.base).BaseURL(); got != c.want {
 				t.Errorf("baseURL = %q, want %q", got, c.want)
 			}
 		})

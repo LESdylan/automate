@@ -16,9 +16,10 @@ import (
 	"github.com/LESdylan/automate/internal/infrastructure/mock"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/providertest"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/snapshot"
 )
 
-func mockBoard(t *testing.T) (*httptest.Server, *Adapter, sources.Source) {
+func mockBoard(t *testing.T) (*httptest.Server, *snapshot.Adapter, sources.Source) {
 	t.Helper()
 	srv := providertest.Serve(t, mock.New().ServeHTTP)
 	source := sources.Source{SourceID: "ashby:orbit", CompanyID: "co-orbit", Provider: sources.Ashby, Token: "orbit"}

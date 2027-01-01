@@ -85,7 +85,7 @@ func Place(job jobs.Job) string {
 }
 
 func photoLine(photo app.PlacePhoto) string {
-	return `Photo: <a href="` + telegram.Escape(photo.PageURL) + `">` + telegram.Escape(photo.Credit) + `</a>, Wikimedia Commons`
+	return "Photo: " + telegram.Link(photo.PageURL, photo.Credit) + ", Wikimedia Commons"
 }
 
 func headLines(job jobs.Job, match candidates.JobMatch, company string, now time.Time) []string {
@@ -277,7 +277,7 @@ func deref(s *string) string {
 
 func buttons(job jobs.Job) [][]app.Button {
 	var row1, row2 []app.Button
-	if target := applyURL(job); target != "" {
+	if target := ApplyURL(job); target != "" {
 		row1 = append(row1, app.Button{Text: "Apply", URL: target})
 	}
 	if len(job.JobID) <= maxJobIDBytes {
@@ -299,7 +299,7 @@ func buttons(job jobs.Job) [][]app.Button {
 	return rows
 }
 
-func applyURL(job jobs.Job) string {
+func ApplyURL(job jobs.Job) string {
 	for _, raw := range []*string{job.OriginalApplicationURL, job.CanonicalURL} {
 		if raw == nil {
 			continue

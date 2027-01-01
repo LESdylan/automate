@@ -678,6 +678,17 @@ func TestAcknowledgeValidation(t *testing.T) {
 	}
 }
 
+func TestLink(t *testing.T) {
+	for _, tc := range []struct{ href, text, want string }{
+		{"https://example.com/a?b=1&c=2", "A & B <x>", `<a href="https://example.com/a?b=1&amp;c=2">A &amp; B &lt;x&gt;</a>`},
+		{`https://example.com/a" onclick="x`, "t", `<a href="https://example.com/a&quot; onclick=&quot;x">t</a>`},
+	} {
+		if got := Link(tc.href, tc.text); got != tc.want {
+			t.Errorf("Link(%q, %q) = %q, want %q", tc.href, tc.text, got, tc.want)
+		}
+	}
+}
+
 func TestEscape(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"", ""},

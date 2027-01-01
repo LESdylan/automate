@@ -12,12 +12,13 @@ import (
 	"github.com/LESdylan/automate/internal/application"
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/providertest"
 )
 
 func fetchBody(t *testing.T, body string) ([]jobs.Posting, sources.CacheState, application.FetchStats) {
 	t.Helper()
-	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
-	a := New(testClient(t, srv.URL, nil), srv.URL)
+	srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
+	a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 	postings, next, notModified, stats, err := a.Fetch(context.Background(), sourceFor("lumenforge"), sources.CacheState{})
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
@@ -30,12 +31,12 @@ func fetchBody(t *testing.T, body string) ([]jobs.Posting, sources.CacheState, a
 
 func TestFetchMapsDocumentedFields(t *testing.T) {
 	body := fixture(t, "board.json")
-	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+	srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("ETag", `"lumen-v1"`)
 		w.Header().Set("Last-Modified", "Wed, 31 Dec 2025 23:59:59 GMT")
 		_, _ = w.Write(body)
 	})
-	a := New(testClient(t, srv.URL, nil), srv.URL)
+	a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 	postings, next, notModified, stats, err := a.Fetch(context.Background(), sourceFor("lumenforge"), sources.CacheState{})
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)

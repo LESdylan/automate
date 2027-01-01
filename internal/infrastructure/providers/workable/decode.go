@@ -1,20 +1,12 @@
 package workable
 
 import (
-	"encoding/json"
-	"errors"
-	"fmt"
-	"reflect"
 	"strings"
 	"time"
 
 	"github.com/LESdylan/automate/internal/domain/jobs"
-	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/snapshot"
 )
-
-type board struct {
-	Jobs *[]wireJob `json:"jobs"`
-}
 
 type wireJob struct {
 	Title          *string        `json:"title"`
@@ -41,30 +33,10 @@ type wireLocation struct {
 }
 
 func decode(body []byte) ([]jobs.Posting, error) {
-	var payload board
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fetcherr.Malformed("workable", fmt.Errorf("decode board: %w", err))
-	}
-	if payload.Jobs == nil {
-		return nil, fetcherr.Malformed("workable", errors.New("board carries no jobs array"))
-	}
-	postings := make([]jobs.Posting, 0, len(*payload.Jobs))
-	seen := make(map[string]int, len(*payload.Jobs))
-	for _, raw := range *payload.Jobs {
+	return snapshot.DecodeBoard("workable", body, func(raw wireJob) (jobs.Posting, bool, error) {
 		posting, ok := project(raw)
-		if !ok {
-			continue
-		}
-		if at, exists := seen[posting.ExternalID]; exists {
-			if !reflect.DeepEqual(postings[at], posting) {
-				return nil, fetcherr.Malformed("workable", fmt.Errorf("conflicting postings for external ID %q", posting.ExternalID))
-			}
-			continue
-		}
-		seen[posting.ExternalID] = len(postings)
-		postings = append(postings, posting)
-	}
-	return postings, nil
+		return posting, ok, nil
+	})
 }
 
 func project(raw wireJob) (jobs.Posting, bool) {

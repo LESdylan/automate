@@ -3,19 +3,14 @@ package ashby
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
-	"reflect"
 	"strings"
 	"time"
 
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/fetcherr"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/snapshot"
 )
-
-type board struct {
-	Jobs *[]wireJob `json:"jobs"`
-}
 
 type wireJob struct {
 	ID                 *string         `json:"id"`
@@ -52,33 +47,16 @@ type wireComponent struct {
 }
 
 func decode(body []byte) ([]jobs.Posting, error) {
-	var payload board
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fetcherr.Malformed("ashby", fmt.Errorf("decode board: %w", err))
-	}
-	if payload.Jobs == nil {
-		return nil, fetcherr.Malformed("ashby", errors.New("board carries no jobs array"))
-	}
-	postings := make([]jobs.Posting, 0, len(*payload.Jobs))
-	seen := make(map[string]int, len(*payload.Jobs))
-	for _, raw := range *payload.Jobs {
+	return snapshot.DecodeBoard("ashby", body, func(raw wireJob) (jobs.Posting, bool, error) {
 		if raw.IsListed != nil && !*raw.IsListed {
-			continue
+			return jobs.Posting{}, false, nil
 		}
 		posting, err := project(raw)
 		if err != nil {
-			return nil, err
+			return jobs.Posting{}, false, err
 		}
-		if at, ok := seen[posting.ExternalID]; ok {
-			if !reflect.DeepEqual(postings[at], posting) {
-				return nil, fetcherr.Malformed("ashby", fmt.Errorf("conflicting postings for external ID %q", posting.ExternalID))
-			}
-			continue
-		}
-		seen[posting.ExternalID] = len(postings)
-		postings = append(postings, posting)
-	}
-	return postings, nil
+		return posting, true, nil
+	})
 }
 
 func project(raw wireJob) (jobs.Posting, error) {

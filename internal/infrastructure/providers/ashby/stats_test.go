@@ -10,6 +10,7 @@ import (
 	"github.com/LESdylan/automate/internal/application"
 	"github.com/LESdylan/automate/internal/domain/sources"
 	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/providertest"
 )
 
 func sentBytes(t *testing.T, rawURL string, headers map[string]string) int64 {
@@ -78,8 +79,8 @@ func TestFetchStatistics(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			srv := serve(t, c.handler)
-			a := New(testClient(t, srv.URL, nil), srv.URL)
+			srv := providertest.Serve(t, c.handler)
+			a := New(providertest.Client(t, srv.URL, nil), srv.URL)
 			requestURL := pageKey(srv.URL, "lumenforge")
 			cache := sources.CacheState{}
 			if c.cached {
@@ -104,12 +105,12 @@ func TestFetchStatistics(t *testing.T) {
 }
 
 func TestFetchStatisticsOnOversizedBody(t *testing.T) {
-	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+	srv := providertest.Serve(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "0123456789abcdef")
 		w.(http.Flusher).Flush()
 		_, _ = io.WriteString(w, "0123456789abcdef")
 	})
-	a := New(testClient(t, srv.URL, func(cfg *httpfetch.Config) { cfg.MaxBodyBytes = 16 }), srv.URL)
+	a := New(providertest.Client(t, srv.URL, func(cfg *httpfetch.Config) { cfg.MaxBodyBytes = 16 }), srv.URL)
 	_, _, _, stats, err := a.Fetch(context.Background(), sourceFor("lumenforge"), sources.CacheState{})
 	if err == nil {
 		t.Fatal("expected an oversized body error")

@@ -101,11 +101,11 @@ func New(deps Deps, cfg Config) (*Service, error) {
 }
 
 func (s *Service) Propose(ctx context.Context, raw string) (Proposal, error) {
-	provider, token, err := Recognize(raw)
+	provider, token, host, err := RecognizeWithHost(raw)
 	if err != nil {
 		return Proposal{Outcome: OutcomeInvalid, Reason: err.Error()}, nil
 	}
-	return StoreCandidate(ctx, s.deps.Sources, provider, token, "", s.cfg.MaxPending)
+	return storeCandidate(ctx, s.deps.Sources, provider, token, "", host, s.cfg.MaxPending)
 }
 
 func (s *Service) ProposeIdentity(ctx context.Context, provider sources.Provider, token, name string) (Proposal, error) {
@@ -113,6 +113,10 @@ func (s *Service) ProposeIdentity(ctx context.Context, provider sources.Provider
 }
 
 func StoreCandidate(ctx context.Context, store app.SourceStore, provider sources.Provider, token, name string, maxPending int) (Proposal, error) {
+	return storeCandidate(ctx, store, provider, token, name, "", maxPending)
+}
+
+func storeCandidate(ctx context.Context, store app.SourceStore, provider sources.Provider, token, name, host string, maxPending int) (Proposal, error) {
 	id, err := sources.NewID(provider, token)
 	if err != nil {
 		return Proposal{Outcome: OutcomeInvalid, Reason: err.Error()}, nil
@@ -134,12 +138,15 @@ func StoreCandidate(ctx context.Context, store app.SourceStore, provider sources
 			return Proposal{SourceID: id, Provider: provider, Token: token, Outcome: OutcomeRefused, Reason: "the pending candidate limit is reached"}, nil
 		}
 	}
-	return storeNewCandidate(ctx, store, id, provider, token, name)
+	return storeNewCandidate(ctx, store, id, provider, token, name, host)
 }
 
-func storeNewCandidate(ctx context.Context, store app.SourceStore, id string, provider sources.Provider, token, name string) (Proposal, error) {
+func storeNewCandidate(ctx context.Context, store app.SourceStore, id string, provider sources.Provider, token, name, host string) (Proposal, error) {
 	if name == "" {
 		name = token
+	}
+	if host == "" {
+		host = apiHost(provider)
 	}
 	companyID := companyIDFor(id)
 	if err := ensureCompany(ctx, store, companyID, name); err != nil {
@@ -147,7 +154,7 @@ func storeNewCandidate(ctx context.Context, store app.SourceStore, id string, pr
 	}
 	source := sources.Source{
 		SourceID: id, Provider: provider, Token: token, CompanyID: companyID, CompanyName: name,
-		Host: apiHost(provider), Enabled: false, State: sources.Pending, Priority: sources.Normal,
+		Host: host, Enabled: false, State: sources.Pending, Priority: sources.Normal,
 	}
 	if err := store.PutSource(ctx, source, 0); err != nil {
 		if errors.Is(err, app.ErrConflict) {

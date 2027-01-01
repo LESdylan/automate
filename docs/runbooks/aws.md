@@ -293,6 +293,63 @@ count. The first ordinary run after that stretch was charged all of it, exceeded
 made the governor pause with `reservation overrun for dynamodb_read_units`; the capacity meter is
 now reset at the start of every run. A pause set that way is manual and ends only with `/resume`.
 
+## Capacity per run
+
+The table is provisioned at 10 read and 15 write units a second. A run reserves one minute of it:
+600 read units and 900 write units. A run that uses more than it reserved makes the governor pause
+with `reservation overrun for <resource>`, so every run has to stay inside those two figures.
+
+| Rule | Where | Effect |
+|---|---|---|
+| The governor's accounting rows are read once per run | [ADR 0014](../adr/0014-accounting-rows-are-read-once-per-run-on-dynamodb.md) | An idle run stays under 40 read units on DynamoDB Local (test `TestDynamoDBSteadyRunReadsAccountingRowsOnce`) |
+| Discovery stops at 60% of the reservation | `spentFraction` in `internal/runtime/runtime.go` | A board that does not fit one run is continued by the next run; no posting is skipped or notified twice |
+| The first unit of work of a source is always allowed | `claim` in `internal/application/discovery/discovery.go` | A source always advances by at least one posting a run |
+
+A source whose sync is cut short is saved without its crash marker, without its HTTP cache and due
+again at once, so the next run fetches the same listing and continues. A first sync stays a silent
+baseline until the whole board is stored.
+
+Measured on DynamoDB Local on 2027-01-01 (`make test-dynamodb`, test
+`TestDynamoDBLargeBoardStaysInsideTheReservation`):
+
+| Board | Runs to baseline | Heaviest run, read of 600 | Heaviest run, write of 900 |
+|---|---|---|---|
+| 80 postings | 3 | 379 | 224 |
+| 300 postings | 10 | 380 | 224 |
+| 80 stored, then 1 and 40 added | not applicable | 468 | 500 |
+| 300 stored, then 1 and 40 added | not applicable | 459 | 480 |
+
+Before these two rules the same test measured 929 read units for 80 postings and 3,129 read and
+1,820 write units for 300 postings, which ended in the overrun pause. In production on 2027-01-01 a
+first sync of a board of 9 postings consumed 255 read and 325 write units in its minute (CloudWatch
+`ConsumedReadCapacityUnits` and `ConsumedWriteCapacityUnits`) and four reads were throttled. A
+posting costs more write units in production than on DynamoDB Local, so a board takes more runs
+there than in the table above; the stop rule reads the consumed capacity the service reports, so
+it follows the real figure.
+
+Burst capacity is not part of the budget. DynamoDB keeps up to 300 seconds of unused capacity and
+may spend it on its own maintenance without notice
+([AWS documentation](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/burst-adaptive-capacity.html)).
+Two of three test reads of about 550 units each were refused part of the way on 2027-01-01.
+
+### Known limit: an interrupted sync of a large board
+
+A run that is killed in the middle of a sync (a timeout, a crash) leaves the crash marker on its
+source. The next run then checks every unchanged posting of that board against its stored
+membership, and that check is not cut short. Measured on DynamoDB Local before the per-run cache
+existed, and not measured again since: 437 read units for 300 postings, 749 for 600. Above about
+500 postings the recovery run can exceed the reservation, pause the governor, and do so again after
+each `/resume`.
+
+| Step | Action |
+|---|---|
+| 1 | `/sources`; the board to remove is the large one whose `last success` no longer advances (only a completed sync sets it, `internal/domain/scheduling/state.go`) |
+| 2 | `/removecompany <provider> <token>`; a disabled source is never selected (`internal/domain/scheduling/select.go`) |
+| 3 | `/resume` |
+
+Until the closure of a membership is written before its job is expired, which removes the need
+for that check, keep boards above about 500 postings out of production.
+
 ## Destroy
 
 Manual. Requires the owner's explicit approval. No script here runs destroy.

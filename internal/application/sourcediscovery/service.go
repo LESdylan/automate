@@ -398,6 +398,8 @@ func apiHost(provider sources.Provider) string {
 		return "api.lever.co"
 	case sources.Ashby:
 		return "api.ashbyhq.com"
+	case sources.Workable:
+		return "apply.workable.com"
 	default:
 		return ""
 	}

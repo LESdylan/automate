@@ -149,6 +149,7 @@ type Config struct {
 		Greenhouse           string            `json:"greenhouse"`
 		Lever                string            `json:"lever"`
 		Ashby                string            `json:"ashby"`
+		Workable             string            `json:"workable"`
 		Feeds                map[string]string `json:"feeds"`
 		AllowPrivateNetworks bool              `json:"allow_private_networks"`
 	} `json:"providers"`
@@ -221,6 +222,7 @@ func Default() Config {
 	c.Providers.Greenhouse = "https://boards-api.greenhouse.io"
 	c.Providers.Lever = "https://api.lever.co"
 	c.Providers.Ashby = "https://api.ashbyhq.com"
+	c.Providers.Workable = "https://apply.workable.com"
 	c.Telegram.APIBaseURL = "https://api.telegram.org"
 	c.Telegram.TokenEnv = "JOBRADAR_TELEGRAM_TOKEN"
 	c.Telegram.MaxMessagesPerTick = 10
@@ -368,7 +370,7 @@ func (c Config) validateHTTPListen() error {
 }
 
 func (c Config) validateProviders() error {
-	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby} {
+	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby, c.Providers.Workable} {
 		if raw == "" {
 			continue
 		}
@@ -896,7 +898,7 @@ func applyStringOverrides(c *Config, tick *rawTickStrings, lookup func(string) (
 		"STORAGE_DSN_ENV": &c.Storage.DSNEnv, "GOVERNOR_MAX_CLOCK_ADVANCE": &c.Governor.MaxClockAdvance,
 		"AWS_REGION": &c.AWS.Region, "AWS_ENDPOINT": &c.AWS.Endpoint, "AWS_SCHEDULE_NAME": &c.AWS.ScheduleName,
 		"AWS_TELEGRAM_TOKEN_PARAM": &c.AWS.TelegramTokenParam,
-		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby,
+		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby, "PROVIDERS_WORKABLE": &c.Providers.Workable,
 		"TELEGRAM_API_BASE_URL": &c.Telegram.APIBaseURL, "TELEGRAM_TOKEN_ENV": &c.Telegram.TokenEnv, "LOG_LEVEL": &c.Log.Level,
 		"HTTP_TOKEN_ENV": &c.HTTP.TokenEnv,
 		"TELEGRAM_MODE":  &c.Telegram.Mode, "TELEGRAM_WEBHOOK_LISTEN": &c.Telegram.Webhook.Listen,

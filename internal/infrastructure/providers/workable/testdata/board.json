@@ -1,0 +1,85 @@
+{
+  "name": "Example Co",
+  "description": "<p>Example Co builds software tools.</p>",
+  "jobs": [
+    {
+      "title": "Backend Engineer",
+      "shortcode": "81B46579FE",
+      "code": "",
+      "employment_type": "Full-time",
+      "telecommuting": true,
+      "department": "Engineering",
+      "url": "https://apply.workable.com/j/81B46579FE",
+      "shortlink": "https://apply.workable.com/j/81B46579FE",
+      "application_url": "https://apply.workable.com/j/81B46579FE/apply",
+      "published_on": "2026-05-29",
+      "created_at": "2026-05-29",
+      "country": "France",
+      "city": "Paris",
+      "state": "Ile-de-France",
+      "education": "",
+      "experience": "",
+      "function": "Engineering",
+      "industry": "Computer Software",
+      "description": "<p>Build backend services in Go.</p>",
+      "locations": [
+        {
+          "country": "France",
+          "countryCode": "FR",
+          "city": "Paris",
+          "region": "Ile-de-France",
+          "hidden": false
+        }
+      ]
+    },
+    {
+      "title": "Product Manager",
+      "shortcode": "92C57680AF",
+      "code": "",
+      "employment_type": "Full-time",
+      "telecommuting": false,
+      "department": "Product",
+      "url": "https://apply.workable.com/j/92C57680AF",
+      "shortlink": "https://apply.workable.com/j/92C57680AF",
+      "application_url": "https://apply.workable.com/j/92C57680AF/apply",
+      "published_on": "2026-06-01",
+      "created_at": "2026-06-01",
+      "country": "Germany",
+      "city": "Berlin",
+      "state": "Berlin",
+      "education": "",
+      "experience": "",
+      "function": "Product",
+      "industry": "Computer Software",
+      "description": "<p>Lead the product roadmap.</p>",
+      "locations": [
+        {
+          "country": "Germany",
+          "countryCode": "DE",
+          "city": "Berlin",
+          "region": "Berlin",
+          "hidden": false
+        },
+        {
+          "country": "United Kingdom",
+          "countryCode": "GB",
+          "city": "London",
+          "region": "England",
+          "hidden": false
+        }
+      ]
+    },
+    {
+      "title": "Malformed Entry Without Shortcode",
+      "shortcode": "",
+      "employment_type": "Full-time",
+      "telecommuting": false,
+      "department": "Operations",
+      "url": "https://apply.workable.com/j/INVALID",
+      "application_url": "https://apply.workable.com/j/INVALID/apply",
+      "published_on": "2026-06-02",
+      "description": "<p>Missing shortcode.</p>",
+      "locations": []
+    }
+  ]
+}

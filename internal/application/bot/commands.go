@@ -31,6 +31,7 @@ const helpText = `JobRadar42 commands
 /saved - saved jobs
 /applied - applied jobs
 /preferences - current preferences, read-only
+/keys - read or change search keys
 /companies - tracked companies
 /addcompany &lt;url or provider token&gt; [name] - track a board (admin)
 /removecompany &lt;provider&gt; &lt;token&gt; - stop tracking a board (admin)

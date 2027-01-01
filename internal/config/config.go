@@ -171,6 +171,7 @@ type Config struct {
 	} `json:"telegram"`
 	Discovery struct {
 		NotifyThreshold          int          `json:"notify_threshold"`
+		MaxPostingAgeDays        int          `json:"max_posting_age_days"`
 		MaxSources               int          `json:"max_sources"`
 		SourceBudget             string       `json:"source_budget"`
 		MaxMatchesPerUserPerTick int          `json:"max_matches_per_user_per_tick"`
@@ -228,6 +229,7 @@ func Default() Config {
 	c.Telegram.Webhook.Path = "/telegram/webhook"
 	c.Telegram.Webhook.SecretEnv = "JOBRADAR_TELEGRAM_WEBHOOK_SECRET"
 	c.Discovery.NotifyThreshold = 60
+	c.Discovery.MaxPostingAgeDays = 30
 	c.Discovery.MaxSources = 20
 	c.Discovery.SourceBudget = "2s"
 	c.SourceDiscovery.MaxValidationsPerTick = 1
@@ -660,6 +662,9 @@ func (c Config) validateFreeTierMappings() error {
 func (c Config) validateDiscovery() error {
 	if c.Discovery.NotifyThreshold < 0 || c.Discovery.NotifyThreshold > 100 {
 		return errors.New("invalid notify threshold")
+	}
+	if c.Discovery.MaxPostingAgeDays < 0 {
+		return errors.New("invalid max posting age days")
 	}
 	if c.Discovery.MaxSources <= 0 {
 		return errors.New("invalid max sources per tick")

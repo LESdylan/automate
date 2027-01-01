@@ -57,6 +57,7 @@ type Config struct {
 	AdminUserIDs      []int64
 	UserIDs           []string
 	Hosts             map[sources.Provider]string
+	Configured        func(userID string) (candidates.CandidateProfile, candidates.UserPreferences, bool)
 	NotifyThreshold   int
 	MaxPostingAgeDays int
 	UpdateLimit       int

@@ -27,6 +27,7 @@ import (
 	"github.com/LESdylan/automate/internal/application/tick"
 	"github.com/LESdylan/automate/internal/config"
 	"github.com/LESdylan/automate/internal/domain"
+	"github.com/LESdylan/automate/internal/domain/candidates"
 	"github.com/LESdylan/automate/internal/domain/events"
 	"github.com/LESdylan/automate/internal/domain/matching"
 	"github.com/LESdylan/automate/internal/domain/normalize"
@@ -454,9 +455,23 @@ func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, 
 		AdminUserIDs:      c.Telegram.AdminUserIDs,
 		UserIDs:           configuredUsers(c),
 		Hosts:             hosts,
+		Configured:        configuredUser(c),
 		NotifyThreshold:   c.Discovery.NotifyThreshold,
 		MaxPostingAgeDays: c.Discovery.MaxPostingAgeDays,
 	})
+}
+
+func configuredUser(c config.Config) func(string) (candidates.CandidateProfile, candidates.UserPreferences, bool) {
+	users := c.EffectiveUsers()
+	threshold := c.Discovery.NotifyThreshold
+	return func(userID string) (candidates.CandidateProfile, candidates.UserPreferences, bool) {
+		for _, u := range users {
+			if u.UserID == userID {
+				return u.Profile(), u.Preferences(threshold), true
+			}
+		}
+		return candidates.CandidateProfile{}, candidates.UserPreferences{}, false
+	}
 }
 
 func buildNotify(c config.Config, s storage, messenger app.Messenger, fetchClient *httpfetch.Client, logger *slog.Logger, budget time.Duration) *notify.Step {

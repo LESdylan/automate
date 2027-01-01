@@ -69,6 +69,7 @@ type Source struct {
 	RankedAt, CooldownUntil                            *time.Time
 	BaselineComplete, SyncPending                      bool
 	Cache                                              CacheState
+	RematchAfter                                       *string
 	Version                                            int64
 }
 

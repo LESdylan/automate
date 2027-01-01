@@ -194,7 +194,7 @@ func (s *Step) process(ctx context.Context, run *tick.Run, src sources.Source, m
 		return fmt.Errorf("provider %q is not registered", src.Provider)
 	}
 	cache := src.Cache
-	if src.SyncPending {
+	if src.SyncPending || src.RematchAfter != nil {
 		cache = sources.CacheState{}
 	}
 	fetchCtx, cancel := s.fetchContext(ctx, run)
@@ -290,6 +290,10 @@ func (s *Step) sync(ctx context.Context, req syncRequest) error {
 	}
 	req.run.Counters.Add(tick.Counters{Items: st.processed})
 	s.skipped.Add(st.skipped)
+	if err == nil && st.src.RematchAfter != nil {
+		st.loadedPending, st.src.BaselineComplete = false, true
+		err = s.rematch(ctx, st, req.now)
+	}
 	if err == nil {
 		err = s.closeAbsent(ctx, st, members, req.now)
 	}
@@ -307,6 +311,53 @@ func (s *Step) applyListing(ctx context.Context, st *syncState, members []source
 		return err
 	}
 	return s.processPostings(ctx, st, req.postings, req.now)
+}
+
+func (s *Step) rematch(ctx context.Context, st *syncState, now time.Time) error {
+	users, err := s.loadAudience(ctx, st.people)
+	if err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(st.members)) {
+		member := st.members[id]
+		if id <= *st.src.RematchAfter || member.State != "active" || member.AliasOf != nil || member.PendingMatch || !st.present[id] {
+			continue
+		}
+		if err := st.claim(); err != nil {
+			return err
+		}
+		if deadline, bounded := ctx.Deadline(); bounded && time.Until(deadline) < failureMargin {
+			return errRunSpent
+		}
+		waiting, err := s.rematchMember(ctx, st, users, member, now)
+		if waiting || errors.Is(err, app.ErrThrottled) {
+			return errRunSpent
+		}
+		if err != nil {
+			return err
+		}
+		st.src.RematchAfter = &id
+	}
+	st.src.RematchAfter = nil
+	return nil
+}
+
+func (s *Step) rematchMember(ctx context.Context, st *syncState, users []*matchContext, member sources.Membership, now time.Time) (bool, error) {
+	job, err := s.deps.Jobs.GetJob(ctx, member.JobID)
+	if errors.Is(err, app.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load job %s: %w", member.JobID, err)
+	}
+	worthy, waiting, err := s.matchJob(ctx, users, job, now, member.Silent, false)
+	if err != nil {
+		return false, err
+	}
+	if worthy {
+		st.notifyWorthy++
+	}
+	return waiting, nil
 }
 
 func (s *Step) suspendSync(ctx context.Context, st *syncState, now time.Time) error {
@@ -1028,6 +1079,9 @@ func (s *Step) persistSource(ctx context.Context, src sources.Source, expected i
 		current, reloadErr := s.deps.Sources.GetSource(ctx, src.SourceID)
 		if reloadErr != nil {
 			return 0, fmt.Errorf("%w %s: %w", errPersistSource, src.SourceID, reloadErr)
+		}
+		if current.RematchAfter != nil && *current.RematchAfter == "" {
+			src.RematchAfter = current.RematchAfter
 		}
 		expected = current.Version
 		err = s.deps.Sources.PutSource(ctx, src, expected)

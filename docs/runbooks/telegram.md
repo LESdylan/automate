@@ -78,6 +78,14 @@ message or a command with a `@botname` suffix resolves to the help text.
 | `/pause [reason]` | admin | `Paused: <reason>` or the failure | Manual pause through the control port |
 | `/resume` | admin | `Resumed.` or the failure | Manual release through the control port |
 
+When no match reaches the threshold, `/latest` and `/top` answer `No open matches above your threshold.`
+followed by `Closest open jobs:` with up to 3 open jobs within `max_posting_age_days`, highest score
+first, rejected ones included. Each carries one reason line: `does not fit: <dimensions>` naming every
+dimension the match found incompatible, or `score is below your threshold of <n>`. At most 9 jobs are
+loaded for this list.
+
+In every job list the title is a link to the posting when the job has a web address.
+
 `/addcompany` and `/removecompany` accept only `greenhouse`, `lever`, `ashby` and `workable` and a token matching
 `^[A-Za-z0-9_-]{1,64}$`; the source ID is the lowercased `provider:token` pair. `/addcompany` also
 accepts a supported board URL (`https://boards.greenhouse.io/...`, `https://jobs.lever.co/...`,

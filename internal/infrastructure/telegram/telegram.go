@@ -90,6 +90,10 @@ func Escape(s string) string {
 	return strings.ReplaceAll(s, ">", "&gt;")
 }
 
+func Link(href, text string) string {
+	return `<a href="` + strings.ReplaceAll(Escape(href), `"`, "&quot;") + `">` + Escape(text) + `</a>`
+}
+
 func (c *Client) Send(ctx context.Context, m app.Message) error {
 	if err := validateMessage(m); err != nil {
 		return err

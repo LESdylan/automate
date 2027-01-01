@@ -155,3 +155,89 @@ func TestDynamoDBPausedRunsAreNotChargedToTheNextRun(t *testing.T) {
 		t.Fatalf("the run after a paused stretch tripped the governor: %+v, measured %v, err %v", pause, measured, err)
 	}
 }
+
+func TestDynamoDBSteadyRunReadsAccountingRowsOnce(t *testing.T) {
+	c := dynamoConfig(t)
+	ctx := t.Context()
+	r, err := New(ctx, c, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	if _, err := r.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	report, measured, err := r.RunMeasured(ctx, time.Now())
+	if err != nil || report.Outcome != "completed" {
+		t.Fatalf("report = %+v, err = %v", report, err)
+	}
+	if got := measured["dynamodb_read_units"]; got > 40 {
+		t.Fatalf("an idle run read %d units, want at most 40", got)
+	}
+}
+
+type operatorStep func(context.Context, *Runtime) error
+
+func dynamoRuntime(t *testing.T, c config.Config) *Runtime {
+	t.Helper()
+	r, err := New(t.Context(), c, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	return r
+}
+
+func assertPause(t *testing.T, ctx context.Context, r *Runtime, label string, want bool) {
+	t.Helper()
+	got, err := r.Governor.PauseState(ctx)
+	if err != nil || got.Paused != want {
+		t.Fatalf("%s pause = %+v, err = %v, want paused %t", label, got, err, want)
+	}
+}
+
+func runOperatorCase(t *testing.T, before, elsewhere, command operatorStep, wantPaused bool) {
+	t.Helper()
+	c := dynamoConfig(t)
+	ctx := t.Context()
+	r, other := dynamoRuntime(t, c), dynamoRuntime(t, c)
+	run := dynamodb.WithReadCache(ctx)
+	read := func(ctx context.Context, r *Runtime) error {
+		_, err := r.Governor.PauseState(ctx)
+		return err
+	}
+	for i, err := range []func() error{
+		func() error { return before(ctx, r) },
+		func() error { return read(run, r) },
+		func() error { return elsewhere(ctx, other) },
+		func() error { return command(run, r) },
+	} {
+		if err := err(); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+	assertPause(t, ctx, other, "stored", wantPaused)
+	assertPause(t, run, r, "run's", wantPaused)
+}
+
+func TestDynamoDBOperatorCommandsActOnStoredStateInsideARun(t *testing.T) {
+	pause := func(reason, actor string) operatorStep {
+		return func(ctx context.Context, r *Runtime) error { return r.Control.Pause(ctx, reason, actor) }
+	}
+	resume := func(actor string) operatorStep {
+		return func(ctx context.Context, r *Runtime) error { return r.Control.Resume(ctx, actor) }
+	}
+	nothing := func(context.Context, *Runtime) error { return nil }
+	for _, tc := range []struct {
+		name                       string
+		before, elsewhere, command operatorStep
+		wantPaused                 bool
+	}{
+		{"pause after another process resumed", pause("maintenance", "admin"), resume("admin"), pause("again", "owner"), true},
+		{"resume after another process paused", nothing, pause("maintenance", "admin"), resume("owner"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runOperatorCase(t, tc.before, tc.elsewhere, tc.command, tc.wantPaused)
+		})
+	}
+}

@@ -220,7 +220,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 		return nil, fmt.Errorf("source budget: %w", err)
 	}
 	notices, notifier := selectNotifier(messenger)
-	ctl := control.New(control.Deps{Store: s.state, Governor: g, Notifier: notices, ChatID: noticeChat(c), NoticeCost: free, Usage: g, Events: s.events, Clock: clock{}})
+	ctl := control.New(control.Deps{Store: s.state, Governor: operatorGovernor{g}, Notifier: notices, ChatID: noticeChat(c), NoticeCost: free, Usage: g, Events: s.events, Clock: clock{}})
 	rec, err := buildRuntimeMetrics(ctx, c, g, s.outbox, logger, options.version)
 	if err != nil {
 		return nil, err
@@ -284,6 +284,16 @@ func selectNotifier(messenger app.Messenger) (app.Notifier, *memory.Notifier) {
 		return messenger, notifier
 	}
 	return notifier, notifier
+}
+
+type operatorGovernor struct{ *rg.Governor }
+
+func (g operatorGovernor) Pause(ctx context.Context, reason, actor string) error {
+	return g.Governor.Pause(dynamodb.FreshReads(ctx), reason, actor)
+}
+
+func (g operatorGovernor) Resume(ctx context.Context, actor string) error {
+	return g.Governor.Resume(dynamodb.FreshReads(ctx), actor)
 }
 
 func worstCaseCost(c config.Config) (rg.ResourceCost, rg.ResourceCost) {
@@ -804,7 +814,7 @@ func (r *Runtime) RunMeasured(ctx context.Context, started time.Time) (tick.Repo
 	}
 	id := rand.Text()
 	begin := time.Now()
-	report, err := r.execute(ctx, id, time.Now().UTC())
+	report, err := r.execute(dynamodb.WithReadCache(ctx), id, time.Now().UTC())
 	elapsed := time.Since(begin)
 	r.lastTick.Store(new(time.Now()))
 	if r.metrics != nil {

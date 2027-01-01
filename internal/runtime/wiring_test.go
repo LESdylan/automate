@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"crypto/rand"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/LESdylan/automate/internal/config"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/httpfetch"
 	"github.com/LESdylan/automate/internal/infrastructure/mock"
 )
 
@@ -241,6 +244,32 @@ func TestPlacePhotosWiring(t *testing.T) {
 			c.Telegram.PlacePhotos = tc.placePhotos
 			if got := slices.Contains(providerHosts(c), "en.wikipedia.org"); got != tc.wantHost {
 				t.Fatalf("en.wikipedia.org in providerHosts = %v, want %v", got, tc.wantHost)
+			}
+		})
+	}
+}
+
+func TestFetchClientIdentifiesItself(t *testing.T) {
+	var seen atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen.Store(r.UserAgent()) }))
+	defer srv.Close()
+	for name, configured := range map[string]string{
+		"default":    config.Default().Providers.UserAgent,
+		"configured": "example-bot/1.0 (https://example.org/contact)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := config.Default()
+			c.Providers.Greenhouse, c.Providers.AllowPrivateNetworks, c.Providers.UserAgent = srv.URL, true, configured
+			client, err := buildFetchClient(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Get(t.Context(), httpfetch.Request{URL: srv.URL + "/boards"}); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := seen.Load().(string)
+			if got != configured || got == "" || strings.HasPrefix(got, "Go-http-client") {
+				t.Errorf("User-Agent = %q, want %q", got, configured)
 			}
 		})
 	}

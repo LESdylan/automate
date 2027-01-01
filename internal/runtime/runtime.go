@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,7 @@ import (
 	"github.com/LESdylan/automate/internal/domain"
 	"github.com/LESdylan/automate/internal/domain/candidates"
 	"github.com/LESdylan/automate/internal/domain/events"
+	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/matching"
 	"github.com/LESdylan/automate/internal/domain/normalize"
 	"github.com/LESdylan/automate/internal/domain/scheduling"
@@ -42,6 +44,7 @@ import (
 	"github.com/LESdylan/automate/internal/infrastructure/postgres"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/ashby"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/greenhouse"
+	"github.com/LESdylan/automate/internal/infrastructure/providers/himalayas"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/lever"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/rss"
 	"github.com/LESdylan/automate/internal/infrastructure/providers/workable"
@@ -229,7 +232,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 	if err != nil {
 		return nil, err
 	}
-	fetchClient, providers, err := buildFetchAndProviders(c, rec)
+	fetchClient, providers, err := buildFetchAndProviders(c, s.matches, rec)
 	if err != nil {
 		return nil, err
 	}
@@ -433,8 +436,8 @@ func buildMessenger(c config.Config, logger *slog.Logger) (app.Messenger, *teleg
 }
 
 func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, messenger app.Messenger, logger *slog.Logger, srcDisc *sourcediscovery.Service) *bot.Step {
-	hosts := make(map[sources.Provider]string, 4)
-	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby, sources.Workable} {
+	hosts := make(map[sources.Provider]string, 5)
+	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby, sources.Workable, sources.Himalayas} {
 		hosts[provider] = hostFor(c, provider)
 	}
 	return bot.New(bot.Deps{
@@ -542,12 +545,12 @@ func buildFetchClient(c config.Config) (*httpfetch.Client, error) {
 	return client, nil
 }
 
-func buildFetchAndProviders(c config.Config, rec *recorder) (*httpfetch.Client, map[sources.Provider]app.Provider, error) {
+func buildFetchAndProviders(c config.Config, matches app.MatchStore, rec *recorder) (*httpfetch.Client, map[sources.Provider]app.Provider, error) {
 	client, err := buildFetchClient(c)
 	if err != nil {
 		return nil, nil, err
 	}
-	providers, err := buildProvidersWithClient(c, client, rec)
+	providers, err := buildProvidersWithClient(c, client, matches, rec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -559,15 +562,16 @@ func buildProviders(c config.Config, rec *recorder) (map[sources.Provider]app.Pr
 	if err != nil {
 		return nil, err
 	}
-	return buildProvidersWithClient(c, client, rec)
+	return buildProvidersWithClient(c, client, nil, rec)
 }
 
-func buildProvidersWithClient(c config.Config, client *httpfetch.Client, rec *recorder) (map[sources.Provider]app.Provider, error) {
+func buildProvidersWithClient(c config.Config, client *httpfetch.Client, matches app.MatchStore, rec *recorder) (map[sources.Provider]app.Provider, error) {
 	providers := map[sources.Provider]app.Provider{
 		sources.Greenhouse: greenhouse.New(client, c.Providers.Greenhouse),
 		sources.Lever:      lever.New(client, c.Providers.Lever),
 		sources.Ashby:      ashby.New(client, c.Providers.Ashby),
 		sources.Workable:   workable.New(client, c.Providers.Workable),
+		sources.Himalayas:  himalayas.New(client, c.Providers.Himalayas, himalayasKeys(c, matches)),
 	}
 	if len(c.Providers.Feeds) > 0 {
 		adapter, err := rss.New(client, c.Providers.Feeds)
@@ -653,6 +657,8 @@ func hostFor(c config.Config, provider sources.Provider) string {
 		raw, production = c.Providers.Ashby, "https://api.ashbyhq.com"
 	case sources.Workable:
 		raw, production = c.Providers.Workable, "https://apply.workable.com"
+	case sources.Himalayas:
+		raw, production = c.Providers.Himalayas, "https://himalayas.app"
 	}
 	if raw == "" {
 		raw = production
@@ -664,10 +670,51 @@ func hostFor(c config.Config, provider sources.Provider) string {
 	return strings.ToLower(u.Hostname())
 }
 
+func himalayasKeys(c config.Config, matches app.MatchStore) func(context.Context) (himalayas.Keys, error) {
+	userID := primaryUserID(c)
+	return func(ctx context.Context) (himalayas.Keys, error) {
+		if userID == "" || matches == nil {
+			return himalayas.Keys{}, nil
+		}
+		profile, err := matches.GetProfile(ctx, userID)
+		if errors.Is(err, app.ErrNotFound) {
+			return himalayas.Keys{}, nil
+		}
+		if err != nil {
+			return himalayas.Keys{}, err
+		}
+		return profileToKeys(profile), nil
+	}
+}
+
+func primaryUserID(c config.Config) string {
+	if c.Candidate.UserID != "" {
+		return c.Candidate.UserID
+	}
+	if users := c.EffectiveUsers(); len(users) > 0 {
+		return users[0].UserID
+	}
+	return ""
+}
+
+func profileToKeys(profile candidates.CandidateProfile) himalayas.Keys {
+	var keys himalayas.Keys
+	if profile.Titles != nil {
+		keys.Titles = slices.Clone(*profile.Titles)
+	}
+	if profile.Countries != nil {
+		keys.Countries = slices.Clone(*profile.Countries)
+	}
+	for _, level := range profile.AcceptedSeniorityLevels {
+		keys.Levels = append(keys.Levels, jobs.Seniority(level))
+	}
+	return keys
+}
+
 func providerHosts(c config.Config) []string {
 	seen := make(map[string]bool)
 	var hosts []string
-	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby, sources.Workable} {
+	for _, provider := range []sources.Provider{sources.Greenhouse, sources.Lever, sources.Ashby, sources.Workable, sources.Himalayas} {
 		host := hostFor(c, provider)
 		if host != "" && !seen[host] {
 			seen[host] = true

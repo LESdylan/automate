@@ -127,11 +127,16 @@ func requestError(op string, err error) error {
 }
 
 func (s *Store) get(ctx context.Context, k key) (item, error) {
+	cache := cacheFrom(ctx)
+	if row, ok := cache.load(k); ok {
+		return row, nil
+	}
 	out, err := s.client.GetItem(ctx, &sdk.GetItemInput{TableName: &s.table, Key: k.item(), ConsistentRead: new(true), ReturnConsumedCapacity: total})
 	if err != nil {
 		return nil, requestError("get item", err)
 	}
 	s.meter.record(out.ConsumedCapacity, false)
+	cache.store(k, out.Item)
 	return out.Item, nil
 }
 
@@ -217,11 +222,13 @@ func (s *Store) transact(ctx context.Context, b *batch) error {
 	}
 	out, err := s.client.TransactWriteItems(ctx, &sdk.TransactWriteItemsInput{TransactItems: b.ops, ClientRequestToken: new(rand.Text()), ReturnConsumedCapacity: total})
 	if err != nil {
+		cacheFrom(ctx).clear()
 		return requestError("transaction", err)
 	}
 	for i := range out.ConsumedCapacity {
 		s.meter.record(&out.ConsumedCapacity[i], true)
 	}
+	cacheFrom(ctx).written(b.ops)
 	return nil
 }
 
@@ -257,9 +264,11 @@ func (s *Store) save(ctx context.Context, k key, v any, expected int64) error {
 	p := b.ops[0].Put
 	out, err := s.client.PutItem(ctx, &sdk.PutItemInput{TableName: p.TableName, Item: p.Item, ConditionExpression: p.ConditionExpression, ExpressionAttributeNames: p.ExpressionAttributeNames, ExpressionAttributeValues: p.ExpressionAttributeValues, ReturnConsumedCapacity: total})
 	if err != nil {
+		cacheFrom(ctx).clear()
 		return requestError("put item", err)
 	}
 	s.meter.record(out.ConsumedCapacity, true)
+	cacheFrom(ctx).written(b.ops)
 	return nil
 }
 

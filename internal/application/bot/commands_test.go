@@ -285,6 +285,34 @@ func TestMatchListShowsTheClosestOpenJobsWhenNoneReachTheThreshold(t *testing.T)
 	}
 }
 
+func TestJobLinesLinkTheTitleToThePosting(t *testing.T) {
+	f := newBotFixture(t)
+	store := memory.New(f.clock)
+	seedUser(t, store)
+	f = f.withStore(store)
+	day := epoch().Add(-24 * time.Hour)
+	for id, link := range map[string]string{
+		"job-linked": "https://boards.example.com/acme/jobs/1?a=1&b=2",
+	} {
+		j := jobs.Job{
+			JobID: id, ExternalID: "ext-" + id, SourceID: sourceID, CompanyID: companyID, CompanyName: companyLabel,
+			Title: ptr("Role " + id), PublishedAt: &day, FirstObservedAt: day, LastObservedAt: day, LastUpdatedAt: day,
+			ContentHash: "hash-" + id, Status: jobs.Active, CanonicalURL: ptr(link),
+		}
+		if err := store.PutJob(t.Context(), j, 0); err != nil {
+			t.Fatal(err)
+		}
+		m := candidates.JobMatch{UserID: domainUser, JobID: id, MatchedAt: day, JobHash: j.ContentHash, Score: 80}
+		if err := store.PutMatch(t.Context(), m, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := f.command(t, "/top")
+	if want := `80/100 <a href="https://boards.example.com/acme/jobs/1?a=1&amp;b=2">Role job-linked</a> - ` + companyLabel; !strings.Contains(got, want) {
+		t.Errorf("top = %q, want the title linked as %q", got, want)
+	}
+}
+
 type matchListSeed struct {
 	id        string
 	title     string

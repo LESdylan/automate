@@ -19,6 +19,7 @@ import (
 	"github.com/LESdylan/automate/internal/domain/candidates"
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/infrastructure/telegram"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
@@ -258,7 +259,11 @@ func formatJobLine(job jobs.Job, prefix string) string {
 	if title == "" {
 		title = "untitled"
 	}
-	return prefix + escape(clip(title, 80)) + " - " + escape(clip(job.CompanyName, 60)) + " (" + escape(job.JobID) + ")"
+	shown := escape(clip(title, 80))
+	if target := notify.ApplyURL(job); target != "" {
+		shown = telegram.Link(target, clip(title, 80))
+	}
+	return prefix + shown + " - " + escape(clip(job.CompanyName, 60)) + " (" + escape(job.JobID) + ")"
 }
 
 func (s *Step) preferences(ctx context.Context, r request) (string, error) {

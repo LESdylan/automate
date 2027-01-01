@@ -44,6 +44,8 @@ const helpText = `JobRadar42 commands
 /resume - resume collection (admin)`
 
 const (
+	closestLimit = 3
+	baselineNote = "The first sync is a silent baseline. Send /top afterwards to see what it found."
 	addUsage     = "Usage: /addcompany &lt;url or provider token&gt; [name]"
 	removeUsage  = "Usage: /removecompany &lt;provider&gt; &lt;token&gt;"
 	suggestUsage = "Usage: /suggest &lt;url or provider:token&gt;"
@@ -116,12 +118,13 @@ func (s *Step) matchList(ctx context.Context, user, title string, byScore bool) 
 		slices.SortStableFunc(list, func(a, b candidates.JobMatch) int { return cmp.Compare(b.Score, a.Score) })
 	}
 	now := s.deps.Clock.Now()
-	kept, err := s.filterOpenMatches(ctx, list, threshold, now)
+	reaches := func(m candidates.JobMatch) bool { return !m.Rejected && m.Score >= float64(threshold) }
+	kept, err := s.openMatches(ctx, list, reaches, s.cfg.ListLimit, now)
 	if err != nil {
 		return "", err
 	}
 	if len(kept) == 0 {
-		return "No open matches above your threshold.", nil
+		return s.closestMatches(ctx, list, threshold, now)
 	}
 	if !byScore {
 		slices.SortStableFunc(kept, func(a, b openMatch) int { return b.postedAt.Compare(a.postedAt) })
@@ -129,14 +132,49 @@ func (s *Step) matchList(ctx context.Context, user, title string, byScore bool) 
 	var b strings.Builder
 	b.WriteString(title)
 	for i, item := range kept {
-		prefix := strconv.FormatFloat(item.match.Score, 'f', -1, 64) + "/100 "
-		line := formatJobLine(item.job, prefix)
-		if age := notify.Age(item.postedAt, now); age != "" {
-			line += ", posted " + age
-		}
-		fmt.Fprintf(&b, "\n%d. %s", i+1, line)
+		fmt.Fprintf(&b, "\n%d. %s", i+1, matchLine(item, now))
 	}
 	return b.String(), nil
+}
+
+func matchLine(item openMatch, now time.Time) string {
+	line := formatJobLine(item.job, strconv.FormatFloat(item.match.Score, 'f', -1, 64)+"/100 ")
+	if age := notify.Age(item.postedAt, now); age != "" {
+		line += ", posted " + age
+	}
+	return line
+}
+
+func (s *Step) closestMatches(ctx context.Context, list []candidates.JobMatch, threshold int, now time.Time) (string, error) {
+	byScore := slices.Clone(list)
+	slices.SortStableFunc(byScore, func(a, b candidates.JobMatch) int { return cmp.Compare(b.Score, a.Score) })
+	closest, err := s.openMatches(ctx, byScore, func(candidates.JobMatch) bool { return true }, closestLimit, now)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("No open matches above your threshold.")
+	if len(closest) > 0 {
+		b.WriteString("\nClosest open jobs:")
+	}
+	for i, item := range closest {
+		fmt.Fprintf(&b, "\n%d. %s\n   %s", i+1, matchLine(item, now), heldBack(item.match, threshold))
+	}
+	return b.String(), nil
+}
+
+func heldBack(match candidates.JobMatch, threshold int) string {
+	var unfit []string
+	for dimension, verdict := range match.Verdicts {
+		if verdict.Result == candidates.Incompatible {
+			unfit = append(unfit, strings.ReplaceAll(dimension, "_", " "))
+		}
+	}
+	if len(unfit) == 0 {
+		return "score is below your threshold of " + strconv.Itoa(threshold)
+	}
+	slices.Sort(unfit)
+	return "does not fit: " + escape(strings.Join(unfit, ", "))
 }
 
 func (s *Step) loadUserThreshold(ctx context.Context, user string) (int, error) {
@@ -150,15 +188,15 @@ func (s *Step) loadUserThreshold(ctx context.Context, user string) (int, error) 
 	return prefs.NotifyThreshold(s.cfg.NotifyThreshold), nil
 }
 
-func (s *Step) filterOpenMatches(ctx context.Context, list []candidates.JobMatch, threshold int, now time.Time) ([]openMatch, error) {
-	maxLoads := 3 * s.cfg.ListLimit
+func (s *Step) openMatches(ctx context.Context, list []candidates.JobMatch, wanted func(candidates.JobMatch) bool, limit int, now time.Time) ([]openMatch, error) {
+	maxLoads := 3 * limit
 	loads := 0
-	kept := make([]openMatch, 0, s.cfg.ListLimit)
+	kept := make([]openMatch, 0, limit)
 	for _, match := range list {
-		if match.Rejected || match.Score < float64(threshold) {
+		if !wanted(match) {
 			continue
 		}
-		if loads >= maxLoads || len(kept) == s.cfg.ListLimit {
+		if loads >= maxLoads || len(kept) == limit {
 			break
 		}
 		loads++
@@ -344,7 +382,7 @@ func (s *Step) approve(ctx context.Context, r request) (string, error) {
 	}
 	switch proposal.Outcome {
 	case sourcediscovery.OutcomeActivated:
-		return "Activated " + escape(proposal.SourceID) + ". The first sync is a silent baseline.", nil
+		return "Activated " + escape(proposal.SourceID) + ". " + baselineNote, nil
 	case sourcediscovery.OutcomeDuplicate:
 		return escape(proposal.SourceID) + " is already active.", nil
 	case sourcediscovery.OutcomeRefused:
@@ -556,7 +594,7 @@ func (s *Step) addCompany(ctx context.Context, r request) (string, error) {
 	if err := s.deps.Sources.PutSource(ctx, source, 0); err != nil {
 		return "", fmt.Errorf("create source %s: %w", id, err)
 	}
-	return "Tracking " + escape(id) + " (" + escape(name) + "). The first sync is a silent baseline.", nil
+	return "Tracking " + escape(id) + " (" + escape(name) + "). " + baselineNote, nil
 }
 
 func (s *Step) parseCompanyArgs(args []string) (sources.Provider, string, string, string, bool) {

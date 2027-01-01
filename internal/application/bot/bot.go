@@ -53,14 +53,16 @@ type Deps struct {
 }
 
 type Config struct {
-	AllowedUserIDs []int64
-	AdminUserIDs   []int64
-	UserIDs        []string
-	Hosts          map[sources.Provider]string
-	UpdateLimit    int
-	ListLimit      int
-	ScanLimit      int
-	ArgumentLimit  int
+	AllowedUserIDs    []int64
+	AdminUserIDs      []int64
+	UserIDs           []string
+	Hosts             map[sources.Provider]string
+	NotifyThreshold   int
+	MaxPostingAgeDays int
+	UpdateLimit       int
+	ListLimit         int
+	ScanLimit         int
+	ArgumentLimit     int
 }
 
 type Result struct {

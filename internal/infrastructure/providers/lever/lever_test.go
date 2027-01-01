@@ -873,6 +873,23 @@ func TestFetchHostSelection(t *testing.T) {
 			t.Errorf("hits = %d, want the configured base to serve the request", hits.Load())
 		}
 	})
+
+	t.Run("default production base still honors eu host on source", func(t *testing.T) {
+		client := clientFor(t, "http://127.0.0.1:1", func(cfg *httpfetch.Config) {
+			cfg.AllowedHosts = []string{"blocked.example.test"}
+		})
+		adapter := New(client, productionBase)
+		source := sourceFor("aurora")
+		source.Host = "api.eu.lever.co"
+
+		_, _, _, _, err := adapter.Fetch(context.Background(), source, sources.CacheState{})
+		if kindOf(t, err) != httpfetch.Forbidden {
+			t.Errorf("kind = %v, want forbidden for an unlisted host (err = %v)", kindOf(t, err), err)
+		}
+		if !strings.Contains(err.Error(), "api.eu.lever.co") {
+			t.Errorf("error %q does not name api.eu.lever.co", err)
+		}
+	})
 }
 
 func changedBoardHandler(t *testing.T, page0 *atomic.Value, page1 []byte, page1Hits, page1Conditional *atomic.Int64) http.HandlerFunc {

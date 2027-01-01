@@ -430,6 +430,21 @@ func TestQueueUntouchedOutsideNormal(t *testing.T) {
 	}
 }
 
+func TestProposeLeverEUHost(t *testing.T) {
+	f := newSDFixture(t, sourcediscovery.Config{MaxPending: 200, MaxSources: 20})
+	prop, err := f.svc.Propose(t.Context(), "https://jobs.eu.lever.co/aurora")
+	if err != nil || prop.Outcome != sourcediscovery.OutcomePending {
+		t.Fatalf("Propose = %+v, %v", prop, err)
+	}
+	src, err := f.store.GetSource(t.Context(), "lever:aurora")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.Host != "api.eu.lever.co" {
+		t.Fatalf("Host = %q, want api.eu.lever.co", src.Host)
+	}
+}
+
 func countStored(t *testing.T, store *memory.Store, tokens []string) int {
 	t.Helper()
 	count := 0

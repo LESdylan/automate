@@ -225,6 +225,9 @@ func (s *Step) loadDeliveryTarget(ctx context.Context, claimed candidates.Notifi
 		}
 		return jobs.Job{}, candidates.JobMatch{}, 0, false, fmt.Errorf("load job %s: %w", claimed.JobID, err)
 	}
+	if job.Status != jobs.Active {
+		return jobs.Job{}, candidates.JobMatch{}, 0, false, s.fail(ctx, claimed, now, fmt.Errorf("job %s is %s", claimed.JobID, job.Status))
+	}
 	match, err := s.deps.Matches.GetMatch(ctx, claimed.UserID, claimed.MatchKey)
 	if err != nil {
 		if errors.Is(err, app.ErrNotFound) {

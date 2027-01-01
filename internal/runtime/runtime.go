@@ -447,10 +447,12 @@ func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, 
 		Clock:        clock{},
 		Log:          logger,
 	}, bot.Config{
-		AllowedUserIDs: c.Telegram.AllowedUserIDs,
-		AdminUserIDs:   c.Telegram.AdminUserIDs,
-		UserIDs:        configuredUsers(c),
-		Hosts:          hosts,
+		AllowedUserIDs:    c.Telegram.AllowedUserIDs,
+		AdminUserIDs:      c.Telegram.AdminUserIDs,
+		UserIDs:           configuredUsers(c),
+		Hosts:             hosts,
+		NotifyThreshold:   c.Discovery.NotifyThreshold,
+		MaxPostingAgeDays: c.Discovery.MaxPostingAgeDays,
 	})
 }
 
@@ -475,13 +477,14 @@ func buildDiscovery(ctx context.Context, c config.Config, s storage, providers m
 		return nil, err
 	}
 	cfg := discovery.Config{
-		Policy:          scheduling.DefaultPolicy(),
-		Lexicon:         normalize.DefaultLexicon(),
-		Matching:        matching.DefaultConfig(),
-		NotifyThreshold: c.Discovery.NotifyThreshold,
-		UserIDs:         c.Discovery.UserIDs,
-		SourceBudget:    budget,
-		MaxSources:      c.Discovery.MaxSources,
+		Policy:            scheduling.DefaultPolicy(),
+		Lexicon:           normalize.DefaultLexicon(),
+		Matching:          matching.DefaultConfig(),
+		NotifyThreshold:   c.Discovery.NotifyThreshold,
+		MaxPostingAgeDays: c.Discovery.MaxPostingAgeDays,
+		UserIDs:           c.Discovery.UserIDs,
+		SourceBudget:      budget,
+		MaxSources:        c.Discovery.MaxSources,
 
 		MaxMatchesPerUser: c.Discovery.MaxMatchesPerUserPerTick,
 		Prefilter:         len(c.Users) > 0,
@@ -620,7 +623,7 @@ func providerHosts(c config.Config) []string {
 			hosts = append(hosts, host)
 		}
 	}
-	if c.Providers.Lever == "" && !seen["api.eu.lever.co"] {
+	if (c.Providers.Lever == "" || c.Providers.Lever == "https://api.lever.co") && !seen["api.eu.lever.co"] {
 		hosts = append(hosts, "api.eu.lever.co")
 	}
 	for _, feed := range c.Providers.Feeds {

@@ -166,7 +166,7 @@ type matchEffect struct {
 
 func (s *Step) emitMatchSideEffects(ctx context.Context, u *matchContext, job jobs.Job, eff matchEffect, now time.Time) error {
 	intended := HasIntent(eff.match)
-	if eff.notify && u.prefs.AlertsEnabled && eff.match.IntentID == nil {
+	if eff.notify && u.prefs.AlertsEnabled && eff.match.IntentID == nil && job.PostedWithin(now, s.cfg.MaxPostingAgeDays) {
 		if err := s.enqueue(ctx, u, job, eff.match, eff.match.Version, now); err != nil {
 			return err
 		}

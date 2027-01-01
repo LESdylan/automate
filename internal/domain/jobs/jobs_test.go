@@ -142,3 +142,36 @@ func TestURL(t *testing.T) {
 		}
 	}
 }
+
+func TestPostedWithin(t *testing.T) {
+	now := time.Date(2027, 1, 31, 0, 30, 0, 0, time.UTC)
+	at := func(day int, hour int) *time.Time {
+		v := time.Date(2027, 1, day, hour, 0, 0, 0, time.UTC)
+		return &v
+	}
+	seen := time.Date(2027, 1, 30, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		published *time.Time
+		maxDays   int
+		wantDays  int
+		want      bool
+	}{
+		{"same calendar day", at(31, 0), 1, 0, true},
+		{"late yesterday counts as one day", at(30, 23), 1, 1, true},
+		{"on the limit", at(1, 23), 30, 30, true},
+		{"one day past the limit", at(1, 23), 29, 30, false},
+		{"no limit", at(1, 0), 0, 30, true},
+		{"falls back to first observed", nil, 1, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := Job{PublishedAt: tc.published, FirstObservedAt: seen}
+			if got := DaysSince(job.PostedAt(), now); got != tc.wantDays {
+				t.Errorf("DaysSince = %d, want %d", got, tc.wantDays)
+			}
+			if got := job.PostedWithin(now, tc.maxDays); got != tc.want {
+				t.Errorf("PostedWithin(%d) = %v, want %v", tc.maxDays, got, tc.want)
+			}
+		})
+	}
+}

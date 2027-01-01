@@ -92,14 +92,15 @@ type Deps struct {
 }
 
 type Config struct {
-	Policy          scheduling.Policy
-	Lexicon         normalize.Lexicon
-	Matching        matching.Config
-	NotifyThreshold int
-	UserIDs         []string
-	SourceBudget    time.Duration
-	FetchBudget     time.Duration
-	MaxSources      int
+	Policy            scheduling.Policy
+	Lexicon           normalize.Lexicon
+	Matching          matching.Config
+	NotifyThreshold   int
+	MaxPostingAgeDays int
+	UserIDs           []string
+	SourceBudget      time.Duration
+	FetchBudget       time.Duration
+	MaxSources        int
 
 	MaxMatchesPerUser int
 	Prefilter         bool

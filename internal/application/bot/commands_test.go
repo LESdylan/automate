@@ -1,7 +1,9 @@
 package bot_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,8 @@ import (
 	"github.com/LESdylan/automate/internal/application/bot"
 	"github.com/LESdylan/automate/internal/application/tick"
 	"github.com/LESdylan/automate/internal/domain/applications"
+	"github.com/LESdylan/automate/internal/domain/candidates"
+	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
 	"github.com/LESdylan/automate/internal/infrastructure/memory"
 	"github.com/LESdylan/automate/internal/infrastructure/telegram"
@@ -24,8 +28,8 @@ func TestCommands(t *testing.T) {
 		absent []string
 	}{
 		{name: "start", text: "/start", want: []string{"/help", "/latest", "/top", "/saved", "/applied", "/preferences", "/companies", "/addcompany", "/removecompany", "/sources", "/stats", "/health", "/budget", "/pause", "/resume"}},
-		{name: "help", text: "/help", want: []string{"/latest", "/addcompany &lt;provider&gt; &lt;token&gt;", "/pause [reason]"}},
-		{name: "latest", text: "/latest", want: []string{"Latest matches", "Backend Engineer", "50/100"}},
+		{name: "help", text: "/help", want: []string{"/latest", "/addcompany &lt;url or provider token&gt;", "/pause [reason]"}},
+		{name: "latest", text: "/latest", want: []string{"Latest matches", "Platform Engineer", "90/100", ", posted today"}},
 		{name: "top", text: "/top", want: []string{"Top matches", "Platform Engineer", "90/100"}},
 		{name: "saved", text: "/saved", want: []string{"Saved jobs", "Backend Engineer"}, absent: []string{"Platform Engineer"}},
 		{name: "applied", text: "/applied", want: []string{"Applied jobs", "Platform Engineer"}, absent: []string{"Backend Engineer"}},
@@ -139,14 +143,17 @@ func TestLatestAndTopOrderAndLimit(t *testing.T) {
 	for i := range 7 {
 		id := strings.Repeat(string(rune('c'+i)), 32)
 		seedJob(t, f.store, id, "Role "+string(rune('c'+i)), epoch().Add(-time.Duration(i+3)*time.Hour))
-		seedMatch(t, f.store, id, float64(10+i), epoch().Add(-time.Duration(i+3)*time.Hour))
+		seedMatch(t, f.store, id, float64(70+i), epoch().Add(-time.Duration(i+3)*time.Hour))
 	}
 	latest := f.command(t, "/latest")
 	top := f.command(t, "/top")
-	if strings.Index(latest, jobA) > strings.Index(latest, jobB) {
+	if strings.Contains(latest, jobA) || strings.Contains(top, jobA) {
+		t.Errorf("below-threshold jobA should be excluded: latest=%q top=%q", latest, top)
+	}
+	if strings.Index(latest, jobB) > strings.Index(latest, strings.Repeat("c", 32)) {
 		t.Errorf("latest is not newest first: %q", latest)
 	}
-	if strings.Index(top, jobB) > strings.Index(top, jobA) {
+	if strings.Index(top, jobB) > strings.Index(top, strings.Repeat("i", 32)) {
 		t.Errorf("top is not highest first: %q", top)
 	}
 	if n := strings.Count(latest, "/100"); n != 5 {
@@ -155,7 +162,7 @@ func TestLatestAndTopOrderAndLimit(t *testing.T) {
 	if n := strings.Count(top, "/100"); n != 5 {
 		t.Errorf("top listed %d matches, want 5: %q", n, top)
 	}
-	if strings.Contains(latest, "Role i") {
+	if strings.Contains(latest, "Role g") {
 		t.Errorf("latest kept the oldest match beyond the limit: %q", latest)
 	}
 	if strings.Contains(top, "Role c") {
@@ -163,13 +170,121 @@ func TestLatestAndTopOrderAndLimit(t *testing.T) {
 	}
 }
 
+type countingJobStore struct {
+	app.JobStore
+	gets map[string]int
+}
+
+func (c *countingJobStore) GetJob(ctx context.Context, jobID string) (jobs.Job, error) {
+	c.gets[jobID]++
+	return c.JobStore.GetJob(ctx, jobID)
+}
+
+func TestMatchListFiltersAndCapsLoads(t *testing.T) {
+	f := newBotFixture(t)
+	f.cfg.ListLimit = 2
+	f.cfg.MaxPostingAgeDays = 30
+	store := memory.New(f.clock)
+	seedUser(t, store)
+	f = f.withStore(store)
+	counter := &countingJobStore{JobStore: store, gets: make(map[string]int)}
+	f.deps.Jobs = counter
+
+	oldTime := epoch().Add(-31 * 24 * time.Hour)
+	twoDaysAgo := epoch().Add(-48 * time.Hour)
+	oneDayAgo := epoch().Add(-24 * time.Hour)
+
+	seedJob := func(id, title string, status jobs.Status, pub time.Time, score float64, rejected bool, matchedAt time.Time) {
+		seedMatchListJob(t, store, matchListSeed{id: id, title: title, status: status, pub: pub, score: score, rejected: rejected, matchedAt: matchedAt})
+	}
+
+	seedJob("job-rejected", "Rejected Role", jobs.Active, oneDayAgo, 95, true, epoch().Add(-1*time.Minute))
+	seedJob("job-low", "Low Score Role", jobs.Active, oneDayAgo, 59, false, epoch().Add(-2*time.Minute))
+	seedJob("job-expired", "Expired Role", jobs.Expired, oneDayAgo, 90, false, epoch().Add(-3*time.Minute))
+	seedJob("job-old", "Old Role", jobs.Active, oldTime, 90, false, epoch().Add(-4*time.Minute))
+	seedJob("job-older-open", "Older Open", jobs.Active, twoDaysAgo, 80, false, epoch().Add(-5*time.Minute))
+	seedJob("job-newer-open", "Newer Open", jobs.Active, oneDayAgo, 75, false, epoch().Add(-6*time.Minute))
+	seedJob("job-extra", "Extra Open", jobs.Active, oneDayAgo, 99, false, epoch().Add(-7*time.Minute))
+
+	latest := f.command(t, "/latest")
+	if !strings.Contains(latest, "Newer Open") || !strings.Contains(latest, "Older Open") {
+		t.Fatalf("latest = %q, want Newer Open and Older Open", latest)
+	}
+	if strings.Index(latest, "Newer Open") > strings.Index(latest, "Older Open") {
+		t.Errorf("latest not sorted by posting date newest first: %q", latest)
+	}
+	if strings.Contains(latest, "Extra Open") || strings.Contains(latest, "Expired Role") || strings.Contains(latest, "Old Role") || strings.Contains(latest, "Rejected Role") || strings.Contains(latest, "Low Score Role") {
+		t.Errorf("latest included filtered or excess job: %q", latest)
+	}
+	if !strings.Contains(latest, ", posted 1 day ago") || !strings.Contains(latest, ", posted 2 days ago") {
+		t.Errorf("latest missing posted age suffix: %q", latest)
+	}
+	if counter.gets["job-rejected"] != 0 || counter.gets["job-low"] != 0 {
+		t.Errorf("loaded rejected or below-threshold jobs: %+v", counter.gets)
+	}
+	if totalLoads := sumLoads(t, counter.gets); totalLoads > 3*f.cfg.ListLimit {
+		t.Errorf("loaded %d jobs, want at most %d", totalLoads, 3*f.cfg.ListLimit)
+	}
+
+	counter.gets = make(map[string]int)
+	for i := range 8 {
+		id := fmt.Sprintf("job-exp-%d", i)
+		seedJob(id, "Exp", jobs.Expired, oneDayAgo, 98, false, epoch().Add(time.Duration(i)*time.Second))
+	}
+	_ = f.command(t, "/top")
+	if topLoads := sumLoads(t, counter.gets); topLoads > 3*f.cfg.ListLimit {
+		t.Errorf("top loaded %d jobs, want at most %d", topLoads, 3*f.cfg.ListLimit)
+	}
+}
+
+type matchListSeed struct {
+	id        string
+	title     string
+	status    jobs.Status
+	pub       time.Time
+	score     float64
+	rejected  bool
+	matchedAt time.Time
+}
+
+func seedMatchListJob(t *testing.T, store *memory.Store, s matchListSeed) {
+	t.Helper()
+	j := jobs.Job{
+		JobID: s.id, ExternalID: "ext-" + s.id, SourceID: sourceID, CompanyID: companyID, CompanyName: companyLabel,
+		Title: ptr(s.title), PublishedAt: &s.pub, FirstObservedAt: s.pub, LastObservedAt: s.pub, LastUpdatedAt: s.pub,
+		ContentHash: "hash-" + s.id, Status: s.status,
+	}
+	if err := store.PutJob(t.Context(), j, 0); err != nil {
+		t.Fatal(err)
+	}
+	m := candidates.JobMatch{
+		UserID: domainUser, JobID: s.id, MatchedAt: s.matchedAt, JobHash: j.ContentHash,
+		Score: s.score, Rejected: s.rejected,
+	}
+	if err := store.PutMatch(t.Context(), m, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sumLoads(t *testing.T, gets map[string]int) int {
+	t.Helper()
+	total := 0
+	for id, n := range gets {
+		total += n
+		if n > 1 {
+			t.Errorf("job %s loaded %d times, want at most 1", id, n)
+		}
+	}
+	return total
+}
+
 func TestEmptyLists(t *testing.T) {
 	for _, tc := range []struct {
 		text string
 		want string
 	}{
-		{text: "/latest", want: "No matches"},
-		{text: "/top", want: "No matches"},
+		{text: "/latest", want: "No open matches above your threshold."},
+		{text: "/top", want: "No open matches above your threshold."},
 		{text: "/saved", want: "No saved jobs"},
 		{text: "/applied", want: "No applied jobs"},
 		{text: "/companies", want: "No companies"},

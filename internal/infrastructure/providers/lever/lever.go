@@ -79,7 +79,7 @@ func (a *Adapter) Fetch(ctx context.Context, source sources.Source, cache source
 }
 
 func (a *Adapter) baseFor(source sources.Source) string {
-	if a.baseURL != "" {
+	if a.baseURL != "" && a.baseURL != productionBase {
 		return a.baseURL
 	}
 	if strings.EqualFold(strings.TrimSpace(source.Host), euHost) {

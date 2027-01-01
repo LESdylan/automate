@@ -164,3 +164,30 @@ func TestCandidateConversion(t *testing.T) {
 		t.Fatalf("preferences = %+v", prefs)
 	}
 }
+
+func TestMaxPostingAgeDays(t *testing.T) {
+	if got := Default().Discovery.MaxPostingAgeDays; got != 30 {
+		t.Fatalf("default MaxPostingAgeDays = %d, want 30", got)
+	}
+	for _, tc := range []struct {
+		name string
+		data string
+		ok   bool
+		want int
+	}{
+		{"default", `{}`, true, 30},
+		{"zero disables limit", `{"discovery":{"max_posting_age_days":0}}`, true, 0},
+		{"positive", `{"discovery":{"max_posting_age_days":14}}`, true, 14},
+		{"negative rejected", `{"discovery":{"max_posting_age_days":-1}}`, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Parse(t.Context(), []byte(tc.data))
+			if (err == nil) != tc.ok {
+				t.Fatalf("Parse(%s) err = %v, ok = %v", tc.data, err, tc.ok)
+			}
+			if tc.ok && c.Discovery.MaxPostingAgeDays != tc.want {
+				t.Fatalf("MaxPostingAgeDays = %d, want %d", c.Discovery.MaxPostingAgeDays, tc.want)
+			}
+		})
+	}
+}

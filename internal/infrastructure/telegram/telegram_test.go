@@ -174,6 +174,22 @@ func TestRequests(t *testing.T) {
 			result: `{"message_id":1}`,
 		},
 		{
+			name: "send with preview url",
+			call: func(ctx context.Context, c *Client) error {
+				return c.Send(ctx, app.Message{ChatID: 42, Text: "hello", PreviewURL: "https://upload.wikimedia.org/960px-Madrid.jpg"})
+			},
+			method: "sendMessage",
+			body: map[string]any{
+				"chat_id": float64(42), "text": "hello", "parse_mode": "HTML",
+				"link_preview_options": map[string]any{
+					"url":                "https://upload.wikimedia.org/960px-Madrid.jpg",
+					"prefer_large_media": true,
+					"show_above_text":    true,
+				},
+			},
+			result: `{"message_id":1}`,
+		},
+		{
 			name: "send with buttons",
 			call: func(ctx context.Context, c *Client) error {
 				return c.Send(ctx, app.Message{ChatID: -42, Text: "<b>hi</b>", Buttons: [][]app.Button{

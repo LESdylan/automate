@@ -24,24 +24,68 @@ const (
 )
 
 func Render(job jobs.Job, match candidates.JobMatch, company string, now time.Time) app.Message {
+	return render(job, match, company, now, nil)
+}
+
+func RenderWithPhoto(job jobs.Job, match candidates.JobMatch, company string, now time.Time, photo *app.PlacePhoto) app.Message {
+	return render(job, match, company, now, photo)
+}
+
+func render(job jobs.Job, match candidates.JobMatch, company string, now time.Time, photo *app.PlacePhoto) app.Message {
 	head, tail := headLines(job, match, company, now), gapLines(match)
+	hasPhoto := photo != nil && photo.URL != ""
+	if hasPhoto {
+		tail = append(tail, photoLine(*photo))
+	}
 	explanation := clipRunes(match.Explanation, explanationLimit)
 	for {
 		fixed := joinLines(head, tail)
 		budget := textLimit - utf8.RuneCountInString(fixed) - explanationCost
 		if budget >= 0 {
-			return app.Message{Text: assemble(head, fitExplanation(explanation, budget), tail), Buttons: buttons(job)}
+			msg := app.Message{Text: assemble(head, fitExplanation(explanation, budget), tail), Buttons: buttons(job)}
+			if hasPhoto {
+				msg.PreviewURL = photo.URL
+			}
+			return msg
 		}
-		if len(tail) > 0 {
-			tail = tail[:len(tail)-1]
-			continue
+		var trimmed bool
+		head, tail, hasPhoto, trimmed = trimLine(head, tail, hasPhoto)
+		if !trimmed {
+			return app.Message{Text: fixed, Buttons: buttons(job)}
 		}
-		if len(head) > 0 {
-			head = head[:len(head)-1]
-			continue
-		}
-		return app.Message{Text: fixed, Buttons: buttons(job)}
 	}
+}
+
+func trimLine(head, tail []string, hasPhoto bool) ([]string, []string, bool, bool) {
+	if len(tail) > 0 {
+		if hasPhoto && len(tail) == 1 {
+			hasPhoto = false
+		}
+		return head, tail[:len(tail)-1], hasPhoto, true
+	}
+	if len(head) > 0 {
+		return head[:len(head)-1], tail, hasPhoto, true
+	}
+	return head, tail, hasPhoto, false
+}
+
+func Place(job jobs.Job) string {
+	if job.Location == nil || len(*job.Location) == 0 {
+		return ""
+	}
+	first := (*job.Location)[0]
+	if before, _, ok := strings.Cut(first, ","); ok {
+		first = before
+	}
+	first = strings.TrimSpace(first)
+	if first == "" || utf8.RuneCountInString(first) > valueLimit || strings.Contains(strings.ToLower(first), "remote") {
+		return ""
+	}
+	return first
+}
+
+func photoLine(photo app.PlacePhoto) string {
+	return `Photo: <a href="` + telegram.Escape(photo.PageURL) + `">` + telegram.Escape(photo.Credit) + `</a>, Wikimedia Commons`
 }
 
 func headLines(job jobs.Job, match candidates.JobMatch, company string, now time.Time) []string {

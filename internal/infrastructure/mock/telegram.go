@@ -133,6 +133,9 @@ func (s *server) telegramSendMessage(data object) (any, int) {
 		chat = v
 	}
 	result := object{"message_id": len(s.sent) + 1, "chat": object{"id": chat, "type": "private"}, "date": time.Now().Unix(), "text": data["text"]}
+	if preview, ok := data["link_preview_options"]; ok {
+		result["link_preview_options"] = preview
+	}
 	data["method"] = "sendMessage"
 	s.sent = append(s.sent, data)
 	return result, http.StatusOK

@@ -446,3 +446,55 @@ func TestAge(t *testing.T) {
 		})
 	}
 }
+
+func TestPlace(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		location *[]string
+		want     string
+	}{
+		{"nil", nil, ""},
+		{"empty", &[]string{}, ""},
+		{"city only", &[]string{"Madrid", "Barcelona"}, "Madrid"},
+		{"city and country", &[]string{"  Madrid , Spain ", "Paris"}, "Madrid"},
+		{"remote", &[]string{"Remote"}, ""},
+		{"remote case insensitive", &[]string{"Hybrid (REMOTE), Spain"}, ""},
+		{"empty before comma", &[]string{" , Spain"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := notify.Place(jobs.Job{Location: tc.location}); got != tc.want {
+				t.Errorf("Place() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func makePlacePhoto(imgURL, pageURL, attr string) app.PlacePhoto {
+	return app.PlacePhoto{URL: imgURL, PageURL: pageURL, Credit: attr}
+}
+
+func TestRenderWithPhotoRespectsTextLimit(t *testing.T) {
+	match := fullMatch()
+	match.Explanation = strings.Repeat("x", 1200)
+	photo := makePlacePhoto(
+		"https://upload.wikimedia.org/960px-Madrid.jpg",
+		"https://commons.wikimedia.org/wiki/File:Madrid.jpg?a=1&b=2",
+		"A & B <dev>, CC BY 2.0",
+	)
+	got := notify.RenderWithPhoto(fullJob(), match, "Acme Corp", epoch(), &photo)
+	if got.PreviewURL != photo.URL {
+		t.Fatalf("PreviewURL = %q, want %q", got.PreviewURL, photo.URL)
+	}
+	if utf8.RuneCountInString(got.Text) > 4095 {
+		t.Fatalf("text length = %d, want <= 4095", utf8.RuneCountInString(got.Text))
+	}
+	wantLine := `Photo: <a href="https://commons.wikimedia.org/wiki/File:Madrid.jpg?a=1&amp;b=2">A &amp; B &lt;dev&gt;, CC BY 2.0</a>, Wikimedia Commons`
+	if !strings.HasSuffix(got.Text, "\n"+wantLine) {
+		t.Fatalf("text does not end with credit line:\n%s", got.Text)
+	}
+	noPhoto := notify.RenderWithPhoto(fullJob(), match, "Acme Corp", epoch(), nil)
+	plain := notify.Render(fullJob(), match, "Acme Corp", epoch())
+	if noPhoto.Text != plain.Text || noPhoto.PreviewURL != "" {
+		t.Fatalf("nil photo altered message")
+	}
+}

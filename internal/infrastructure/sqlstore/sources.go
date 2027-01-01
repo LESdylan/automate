@@ -45,19 +45,19 @@ func collect[T any](rows *sql.Rows, scan func(scanner) (T, error), key func(T) s
 	return out, rows.Err()
 }
 
-const sourceColumns = "source_id, company_id, company_name, provider, token, host, board_url, geographic_coverage, enabled, priority, state, access_restrictions, last_successful_at, last_attempted_at, next_scheduled_at, polling_interval, failure_count, relevant_job_rate, publication_frequency, reliability, ranked_at, cooldown_until, baseline_complete, sync_pending, cache_pages, cache_snapshot_hash, version"
+const sourceColumns = "source_id, company_id, company_name, provider, token, host, board_url, geographic_coverage, enabled, priority, state, access_restrictions, last_successful_at, last_attempted_at, next_scheduled_at, polling_interval, failure_count, relevant_job_rate, publication_frequency, reliability, ranked_at, cooldown_until, baseline_complete, sync_pending, cache_pages, cache_snapshot_hash, rematch_after, version"
 
 func (d Dialect) scanSource(row scanner) (sources.Source, error) {
 	var v sources.Source
 	var provider, priority, state string
-	var coverage, restrictions, pages, snapshot sql.NullString
+	var coverage, restrictions, pages, snapshot, rematch sql.NullString
 	lastSuccessful, lastAttempted, nextScheduled, ranked, cooldown := d.timeTarget(), d.timeTarget(), d.timeTarget(), d.timeTarget(), d.timeTarget()
 	var rate, frequency, reliability sql.NullFloat64
 	err := row.Scan(&v.SourceID, &v.CompanyID, &v.CompanyName, &provider, &v.Token, &v.Host, &v.BoardURL,
 		&coverage, &v.Enabled, &priority, &state, &restrictions,
 		&lastSuccessful, &lastAttempted, &nextScheduled, &v.PollingInterval, &v.FailureCount,
 		&rate, &frequency, &reliability, &ranked, &cooldown,
-		&v.BaselineComplete, &v.SyncPending, &pages, &snapshot, &v.Version)
+		&v.BaselineComplete, &v.SyncPending, &pages, &snapshot, &rematch, &v.Version)
 	if err != nil {
 		return sources.Source{}, err
 	}
@@ -72,7 +72,7 @@ func (d Dialect) scanSource(row scanner) (sources.Source, error) {
 	v.LastSuccessfulAt, v.LastAttemptedAt, v.NextScheduledAt = lastSuccessful.instantPtr(), lastAttempted.instantPtr(), nextScheduled.instantPtr()
 	v.RelevantJobRate, v.PublicationFrequency, v.Reliability = number(rate), number(frequency), number(reliability)
 	v.RankedAt, v.CooldownUntil = ranked.instantPtr(), cooldown.instantPtr()
-	v.Cache.SnapshotHash = text(snapshot)
+	v.Cache.SnapshotHash, v.RematchAfter = text(snapshot), text(rematch)
 	return v, nil
 }
 
@@ -84,7 +84,7 @@ func (d Dialect) sourceValues(e *encoder, v sources.Source) []any {
 		int64(v.PollingInterval), v.FailureCount,
 		optionalNumber(v.RelevantJobRate), optionalNumber(v.PublicationFrequency), optionalNumber(v.Reliability),
 		d.timePtrArg(v.RankedAt), d.timePtrArg(v.CooldownUntil),
-		v.BaselineComplete, v.SyncPending, e.json(v.Cache.Pages), optionalText(v.Cache.SnapshotHash),
+		v.BaselineComplete, v.SyncPending, e.json(v.Cache.Pages), optionalText(v.Cache.SnapshotHash), optionalText(v.RematchAfter),
 	}
 }
 

@@ -54,6 +54,7 @@ func cloneProfile(v candidates.CandidateProfile) candidates.CandidateProfile {
 	v.Categories, v.Titles, v.Skills = listCopy(v.Categories), listCopy(v.Titles), listCopy(v.Skills)
 	v.ExperienceYears, v.Seniority = ptr(v.ExperienceYears), ptr(v.Seniority)
 	v.Languages, v.Countries, v.RemoteEligibility = listCopy(v.Languages), listCopy(v.Countries), listCopy(v.RemoteEligibility)
+	v.ChatKeys = slices.Clone(v.ChatKeys)
 	return v
 }
 func (s *Store) GetProfile(ctx context.Context, id string) (candidates.CandidateProfile, error) {
@@ -85,6 +86,7 @@ func clonePreferences(v candidates.UserPreferences) candidates.UserPreferences {
 	v.CompanyIDs, v.HardDimensions = slices.Clone(v.CompanyIDs), slices.Clone(v.HardDimensions)
 	v.EmploymentTypes, v.Locations, v.RemotePolicies = listCopy(v.EmploymentTypes), listCopy(v.Locations), listCopy(v.RemotePolicies)
 	v.Weights = maps.Clone(v.Weights)
+	v.ChatKeys = slices.Clone(v.ChatKeys)
 	return v
 }
 func (s *Store) GetPreferences(ctx context.Context, id string) (candidates.UserPreferences, error) {

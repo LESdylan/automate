@@ -96,6 +96,18 @@ func sourceConditional(t *testing.T, s app.SourceStore, src sources.Source) {
 	}
 }
 
+func sourceRematchCursor(t *testing.T, s app.SourceStore) {
+	ctx := t.Context()
+	for token, cursor := range map[string]*string{"rematch-none": nil, "rematch-start": new(""), "rematch-after": new("42")} {
+		src := source(token)
+		src.RematchAfter = cursor
+		check(t, s.PutSource(ctx, src, 0), nil)
+		got, err := s.GetSource(ctx, src.SourceID)
+		check(t, err, nil)
+		equal(t, got.RematchAfter, cursor)
+	}
+}
+
 func sourcePages(t *testing.T, s app.SourceStore) {
 	ctx := t.Context()
 	for _, key := range []string{"c", "b", "d"} {
@@ -139,7 +151,7 @@ func sourceCacheIsolation(t *testing.T, s app.SourceStore, src sources.Source) {
 }
 
 func RunSourceStore(t *testing.T, newStore func(*testing.T) app.SourceStore) {
-	for _, name := range []string{"conditional", "pages", "company", "cache isolation"} {
+	for _, name := range []string{"conditional", "pages", "company", "cache isolation", "rematch cursor"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, s := t.Context(), newStore(t)
 			src := source("b")
@@ -154,6 +166,8 @@ func RunSourceStore(t *testing.T, newStore func(*testing.T) app.SourceStore) {
 				sourceCompany(t, s)
 			case "cache isolation":
 				sourceCacheIsolation(t, s, src)
+			case "rematch cursor":
+				sourceRematchCursor(t, s)
 			}
 		})
 	}

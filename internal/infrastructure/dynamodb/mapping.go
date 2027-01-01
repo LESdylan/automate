@@ -155,7 +155,7 @@ func attributes(value any) (fields, *int64, error) {
 		return fields{"c": &v.CompanyID, "n": &v.CompanyName, "p": &v.Provider, "t": &v.Token, "h": &v.Host, "u": &v.BoardURL, "g": &v.GeographicCoverage,
 			"e": &v.Enabled, "r": &v.Priority, "s": &v.State, "a": &v.AccessRestrictions, "ls": &v.LastSuccessfulAt, "la": &v.LastAttemptedAt, "ns": &v.NextScheduledAt,
 			"i": &v.PollingInterval, "f": &v.FailureCount, "jr": &v.RelevantJobRate, "pf": &v.PublicationFrequency, "rl": &v.Reliability, "ra": &v.RankedAt,
-			"cd": &v.CooldownUntil, "b": &v.BaselineComplete, "sp": &v.SyncPending, "ca": &v.Cache}, &v.Version, nil
+			"cd": &v.CooldownUntil, "b": &v.BaselineComplete, "sp": &v.SyncPending, "ca": &v.Cache, "rm": &v.RematchAfter}, &v.Version, nil
 	case *sources.Company:
 		return fields{"n": &v.Name, "c": &v.Countries, "r": &v.Restrictions}, &v.Version, nil
 	case *sources.Membership:
@@ -173,10 +173,10 @@ func attributes(value any) (fields, *int64, error) {
 		return fields{"t": &v.TelegramUserID, "c": &v.ChatID, "e": &v.Enabled}, &v.Version, nil
 	case *candidates.CandidateProfile:
 		return fields{"c": &v.Categories, "t": &v.Titles, "s": &v.Skills, "e": &v.ExperienceYears, "sn": &v.Seniority, "l": &v.Languages,
-			"co": &v.Countries, "r": &v.RemoteEligibility, "a": &v.AcceptedSeniorityLevels, "sa": &v.SkillAliases}, &v.Version, nil
+			"co": &v.Countries, "r": &v.RemoteEligibility, "a": &v.AcceptedSeniorityLevels, "sa": &v.SkillAliases, "k": &v.ChatKeys}, &v.Version, nil
 	case *candidates.UserPreferences:
 		return fields{"c": &v.CompanyIDs, "e": &v.EmploymentTypes, "l": &v.Locations, "r": &v.RemotePolicies, "h": &v.HardDimensions, "w": &v.Weights,
-			"t": &v.Threshold, "a": &v.AlertsEnabled, "xc": &v.ExcludedCompanyIDs, "xt": &v.ExcludedTitleKeywords, "ar": &v.AcceptsRelocation}, &v.Version, nil
+			"t": &v.Threshold, "a": &v.AlertsEnabled, "xc": &v.ExcludedCompanyIDs, "xt": &v.ExcludedTitleKeywords, "ar": &v.AcceptsRelocation, "k": &v.ChatKeys}, &v.Version, nil
 	case *candidates.JobMatch:
 		return fields{"h": &v.JobHash, "pv": &v.ProfileVersion, "wv": &v.PreferencesVersion, "d": (*verdicts)(&v.Verdicts), "s": &v.Score, "r": &v.Rejected,
 			"e": &v.Explanation, "ms": &v.MatchedSkills, "xs": &v.MissingSkills, "i": &v.IntentID, "n": &v.Notification}, &v.Version, nil

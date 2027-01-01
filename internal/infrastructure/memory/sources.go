@@ -14,7 +14,7 @@ func cloneSource(v sources.Source) sources.Source {
 	v.LastSuccessfulAt, v.LastAttemptedAt, v.NextScheduledAt = ptr(v.LastSuccessfulAt), ptr(v.LastAttemptedAt), ptr(v.NextScheduledAt)
 	v.RelevantJobRate, v.PublicationFrequency, v.Reliability = ptr(v.RelevantJobRate), ptr(v.PublicationFrequency), ptr(v.Reliability)
 	v.RankedAt, v.CooldownUntil = ptr(v.RankedAt), ptr(v.CooldownUntil)
-	v.Cache.SnapshotHash = ptr(v.Cache.SnapshotHash)
+	v.Cache.SnapshotHash, v.RematchAfter = ptr(v.Cache.SnapshotHash), ptr(v.RematchAfter)
 	v.Cache.Pages = maps.Clone(v.Cache.Pages)
 	for key, p := range v.Cache.Pages {
 		v.Cache.Pages[key] = sources.PageCache{ETag: ptr(p.ETag), LastModified: ptr(p.LastModified), BodyHash: ptr(p.BodyHash)}

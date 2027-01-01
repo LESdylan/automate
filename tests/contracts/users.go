@@ -79,7 +79,8 @@ func RunMatchStore(t *testing.T, newStore func(*testing.T) app.MatchStore) {
 				equal(t, got, m)
 			case "profile":
 				p := candidates.CandidateProfile{UserID: "u", Skills: new([]string{}), ExperienceYears: new(0.0),
-					AcceptedSeniorityLevels: []string{"junior", "mid"}, SkillAliases: map[string][]string{"go": {"golang", "go lang"}}}
+					AcceptedSeniorityLevels: []string{"junior", "mid"}, SkillAliases: map[string][]string{"go": {"golang", "go lang"}},
+					ChatKeys: []string{"skills", "levels"}}
 				check(t, s.PutProfile(ctx, p, 0), nil)
 				check(t, s.PutProfile(ctx, p, 0), app.ErrConflict)
 				got, err := s.GetProfile(ctx, "u")
@@ -88,10 +89,12 @@ func RunMatchStore(t *testing.T, newStore func(*testing.T) app.MatchStore) {
 				equal(t, got, p)
 				got.SkillAliases["go"][0] = "changed"
 				got.AcceptedSeniorityLevels[0] = "entry"
+				got.ChatKeys[0] = "changed"
 				again, err := s.GetProfile(ctx, "u")
 				check(t, err, nil)
 				equal(t, again.SkillAliases["go"], []string{"golang", "go lang"})
 				equal(t, again.AcceptedSeniorityLevels, []string{"junior", "mid"})
+				equal(t, again.ChatKeys, []string{"skills", "levels"})
 			case "user":
 				u := candidates.User{UserID: "u", TelegramUserID: "tg"}
 				check(t, s.PutUser(ctx, u, 0), nil)
@@ -103,11 +106,13 @@ func RunMatchStore(t *testing.T, newStore func(*testing.T) app.MatchStore) {
 				check(t, s.PutUser(ctx, u, 0), app.ErrConflict)
 			case "preferences":
 				p := candidates.UserPreferences{UserID: "u", Weights: map[string]float64{"skills": 0},
-					ExcludedCompanyIDs: []string{"acme"}, ExcludedTitleKeywords: []string{"sales"}, AcceptsRelocation: true}
+					ExcludedCompanyIDs: []string{"acme"}, ExcludedTitleKeywords: []string{"sales"}, AcceptsRelocation: true,
+					ChatKeys: []string{"exclude", "threshold"}}
 				check(t, s.PutPreferences(ctx, p, 0), nil)
 				p.Weights["skills"] = 1
 				p.ExcludedCompanyIDs[0] = "changed"
 				p.ExcludedTitleKeywords[0] = "changed"
+				p.ChatKeys[0] = "changed"
 				got, err := s.GetPreferences(ctx, "u")
 				check(t, err, nil)
 				equal(t, got.Weights["skills"], 0.0)
@@ -115,6 +120,7 @@ func RunMatchStore(t *testing.T, newStore func(*testing.T) app.MatchStore) {
 				equal(t, got.ExcludedCompanyIDs, []string{"acme"})
 				equal(t, got.ExcludedTitleKeywords, []string{"sales"})
 				equal(t, got.AcceptsRelocation, true)
+				equal(t, got.ChatKeys, []string{"exclude", "threshold"})
 			}
 		})
 	}

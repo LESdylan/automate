@@ -22,6 +22,7 @@ const (
 	ErrNotFound      failure = "item not found"
 	ErrInvalidCursor failure = "invalid page limit or cursor"
 	ErrCursorGap     failure = "event history lost"
+	ErrThrottled     failure = "storage capacity exceeded"
 )
 
 type Page[T any] struct {

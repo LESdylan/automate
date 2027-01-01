@@ -2,6 +2,7 @@ package discovery_test
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	app "github.com/LESdylan/automate/internal/application"
 	"github.com/LESdylan/automate/internal/application/discovery"
 	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/domain/events"
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
 	"github.com/LESdylan/automate/internal/infrastructure/memory"
@@ -284,5 +286,73 @@ func TestInterruptedSyncStaysPendingUntilItsJobIsReactivated(t *testing.T) {
 				t.Fatalf("queued = %d, want 3", got)
 			}
 		})
+	}
+}
+
+func failureEvents(t *testing.T, store *memory.Store) int {
+	t.Helper()
+	page, err := store.ListEvents(t.Context(), "", 1000, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range page.Items {
+		if e.Type == events.SourceFailed {
+			n++
+		}
+	}
+	return n
+}
+
+func assertThrottledSourceWaits(t *testing.T, f fixture, before sources.Source) {
+	t.Helper()
+	got := storedSource(t, f.store, before.SourceID)
+	if got.FailureCount != 0 || got.State != before.State || got.Reliability != nil || got.CooldownUntil != nil {
+		t.Fatalf("a throttled table was counted against the source: %+v", got)
+	}
+	if !got.SyncPending || got.BaselineComplete {
+		t.Fatalf("the interrupted sync is not marked for recovery: %+v", got)
+	}
+	if got.NextScheduledAt != nil && got.NextScheduledAt.After(f.now) {
+		t.Fatalf("not due on the next run: %v", got.NextScheduledAt)
+	}
+	if n := failureEvents(t, f.store); n != 0 {
+		t.Fatalf("%d source failures were reported", n)
+	}
+}
+
+func TestThrottledSyncIsContinuedByTheNextRunWithoutAFailure(t *testing.T) {
+	first, second := &fakeProvider{postings: numberedPostings(4)}, &fakeProvider{postings: numberedPostings(4)}
+	log := newCallLog()
+	f := guardedFixture(t, map[sources.Provider]app.Provider{sources.Greenhouse: first, sources.Lever: second}, log)
+	started := seedSource(t, f.store, sources.Greenhouse, "a", false)
+	waiting := seedSource(t, f.store, sources.Lever, "b", false)
+	log.hook = func(method string, call int) error {
+		if method == "ApplyDelta" && call == 3 {
+			return fmt.Errorf("apply delta: %w", app.ErrThrottled)
+		}
+		return nil
+	}
+	if err := runStep(t, f); err != nil {
+		t.Fatalf("a throttled table failed the step: %v", err)
+	}
+	if first.calls+second.calls != 1 {
+		t.Fatalf("fetches = %d and %d, want one source started on a throttled table", first.calls, second.calls)
+	}
+	if second.calls == 1 {
+		started, waiting = waiting, started
+	}
+	assertThrottledSourceWaits(t, f, started)
+	log.hook = nil
+	for range 2 {
+		if err := runStep(t, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{started.SourceID, waiting.SourceID} {
+		assertBaselined(t, f, id)
+		if stored := len(memberJobIDs(t, f.store, id)); stored != 4 {
+			t.Fatalf("%s: memberships = %d, want 4", id, stored)
+		}
 	}
 }

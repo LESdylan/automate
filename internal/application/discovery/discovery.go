@@ -155,7 +155,9 @@ func (s *Step) Run(ctx context.Context, run *tick.Run) error {
 		if run.Spent() || run.Remaining() < s.cfg.SourceBudget {
 			break
 		}
-		if err := s.runSource(ctx, run, src, mode, people); err != nil {
+		if err := s.runSource(ctx, run, src, mode, people); errors.Is(err, errRunSpent) {
+			break
+		} else if err != nil {
 			return err
 		}
 	}
@@ -169,6 +171,9 @@ func (s *Step) runSource(ctx context.Context, run *tick.Run, src sources.Source,
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if errors.Is(err, app.ErrThrottled) {
+		return errRunSpent
 	}
 	if endsStep(err) {
 		return err

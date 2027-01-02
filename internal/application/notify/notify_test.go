@@ -230,7 +230,7 @@ func TestOutboxDelivers(t *testing.T) {
 	if messages[0].ChatID != 123 {
 		t.Errorf("ChatID = %d, want 123", messages[0].ChatID)
 	}
-	if !strings.Contains(messages[0].Text, "Title: Backend Engineer") || len(messages[0].Buttons) != 2 {
+	if !strings.Contains(messages[0].Text, "Title: Backend Engineer") || len(messages[0].Buttons) != 3 {
 		t.Errorf("message = %#v", messages[0])
 	}
 	if run.Counters.Snapshot().Messages != 1 || result.Sent != 1 {

@@ -75,11 +75,12 @@ func (s *Step) command(ctx context.Context, run *tick.Run, user string, update a
 	if at := strings.IndexByte(name, '@'); at >= 0 {
 		name = name[:at]
 	}
-	text, err := s.dispatch(ctx, name, request{update: update, user: user, args: fields[1:]})
+	var keyboard [][]app.Button
+	text, err := s.dispatch(ctx, name, request{update: update, user: user, args: fields[1:], keyboard: &keyboard})
 	if err != nil {
 		return err
 	}
-	return s.reply(ctx, run, update.ChatID, text)
+	return s.replyWith(ctx, run, update.ChatID, text, keyboard)
 }
 
 func (s *Step) dispatch(ctx context.Context, name string, r request) (string, error) {
@@ -108,7 +109,8 @@ type openMatch struct {
 	postedAt time.Time
 }
 
-func (s *Step) matchList(ctx context.Context, user, title string, byScore bool) (string, error) {
+func (s *Step) matchList(ctx context.Context, r request, title string, byScore bool) (string, error) {
+	user := r.user
 	threshold, err := s.loadUserThreshold(ctx, user)
 	if err != nil {
 		return "", err
@@ -138,6 +140,10 @@ func (s *Step) matchList(ctx context.Context, user, title string, byScore bool) 
 	b.WriteString(title)
 	for i, item := range kept {
 		fmt.Fprintf(&b, "\n%d. %s", i+1, matchLine(item, now))
+	}
+	if buttons := s.draftButtons(r, kept); len(buttons) > 0 {
+		*r.keyboard = buttons
+		b.WriteString("\n" + draftHint)
 	}
 	return b.String(), nil
 }

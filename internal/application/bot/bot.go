@@ -188,7 +188,11 @@ func (s *Step) handle(ctx context.Context, run *tick.Run, users []candidates.Use
 }
 
 func (s *Step) reply(ctx context.Context, run *tick.Run, chatID int64, text string) error {
-	err := s.deps.Messenger.Send(ctx, app.Message{ChatID: chatID, Text: fitReply(text)})
+	return s.replyWith(ctx, run, chatID, text, nil)
+}
+
+func (s *Step) replyWith(ctx context.Context, run *tick.Run, chatID int64, text string, buttons [][]app.Button) error {
+	err := s.deps.Messenger.Send(ctx, app.Message{ChatID: chatID, Text: fitReply(text), Buttons: buttons})
 	if telegram.Permanent(err) {
 		s.deps.Log.WarnContext(ctx, "telegram refused a reply", "error", err)
 		return nil

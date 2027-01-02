@@ -2,6 +2,7 @@ package notify
 
 import (
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -280,7 +281,7 @@ func deref(s *string) string {
 }
 
 func buttons(job jobs.Job) [][]app.Button {
-	var row1, row2 []app.Button
+	var row1, row2, row3 []app.Button
 	if target := ApplyURL(job); target != "" {
 		row1 = append(row1, app.Button{Text: "Apply", URL: target})
 	}
@@ -292,15 +293,9 @@ func buttons(job jobs.Job) [][]app.Button {
 			app.Button{Text: "Mark as applied", Data: "applied:" + job.JobID},
 			app.Button{Text: "More like this", Data: "more:" + job.JobID},
 			app.Button{Text: "Less like this", Data: "less:" + job.JobID})
+		row3 = append(row3, app.Button{Text: "Draft application", Data: "prep:" + job.JobID})
 	}
-	rows := make([][]app.Button, 0, 2)
-	if len(row1) > 0 {
-		rows = append(rows, row1)
-	}
-	if len(row2) > 0 {
-		rows = append(rows, row2)
-	}
-	return rows
+	return slices.DeleteFunc([][]app.Button{row1, row2, row3}, func(row []app.Button) bool { return len(row) == 0 })
 }
 
 func ApplyURL(job jobs.Job) string {

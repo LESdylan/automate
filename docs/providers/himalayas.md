@@ -49,7 +49,7 @@ Source: [https://himalayas.app/api](https://himalayas.app/api) (read 2027-01-01,
 
 - Responses return 20 jobs per page and are cached for 4 hours (`cache-control: s-maxage=14400`). `updatedAt` changes between cache generations, so `SnapshotHash` is computed as SHA-256 over the decoded postings rather than the raw body.
 - Measured response size is up to about 120 KB per page.
-- Rate limits, as the page states them: with a free API key, 60 requests per minute and 10,000 per day; "requests without a key have lower limits", with no number given. The adapter sends at most 8 requests per fetch and fetches at most once every 4 hours.
+- Rate limits, as the page states them: with a free API key, 60 requests per minute and 10,000 per day; "requests without a key have lower limits", with no number given. The adapter sends at most 8 requests per fetch and fetches about every 4 hours.
 - Terms, as the page states them: use `applicationLink` unchanged for every Apply button; show a visible link to the job on Himalayas or to himalayas.app as the source; show the jobs only on sites and apps you operate and do not pass them on to other job boards or aggregators; remove jobs once they expire.
 
 | Term | How it is met |
@@ -61,13 +61,15 @@ Source: [https://himalayas.app/api](https://himalayas.app/api) (read 2027-01-01,
 
 Live check on 2027-01-02 through this adapter, with the titles `Software Engineer` and `Backend Developer`, the country `Spain` and the levels `intern` and `junior`: 2 requests, 19 postings, and an immediate second fetch reported "not modified".
 
+On the deployed watcher the same day, the first sync with the owner's keys finished about 4 minutes after `/addcompany himalayas search`, raised the stored job count from 62 to 96, and scheduled the next fetch 3 hours 46 minutes later.
+
 Adapter ceilings:
 
 - First page only (`page` 1).
 - At most 8 requests per fetch (extra `(title, country)` pairs are skipped).
 - Driven by the configured primary user's `/keys` (`titles`, `countries`, `levels`) only.
 - Remote jobs only.
-- Fetched at most once every 4 hours (`sources.MinInterval`), whatever the source's priority tier; a `/keys` change makes it due at once.
+- Fetched about every 4 hours (`sources.MinInterval`), whatever the source's priority tier. The schedule's jitter of 10% applies on top, so an interval can be up to 24 minutes shorter or longer; an early fetch is answered from the API's cache. A `/keys` change makes the source due at once.
 - No API key.
 - A job that is still open but no longer on the first page of its query is closed like a removed job. It is reopened without a second alert if it returns.
 - The single-job endpoint (`/jobs/api/companies/:company/jobs/:slug`) is not called before a job is shown.

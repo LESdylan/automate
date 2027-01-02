@@ -161,10 +161,10 @@ A cap that is reached stops new runs; it never falls through to a paid service.
 | Watcher: discovery, matching, Telegram, governor, storage, Terraform | Built. Deployed to AWS in `eu-south-2` since 2026-12-30 ([runbook](../runbooks/aws.md)) |
 | Desk: CI, releases, branch rules, the `production` environment | Built |
 | Event list with acknowledgement | Built, over the local HTTP API only |
-| Workshop reading the watcher's table from a computer | Not built |
-| Private task records and the Telegram command that queues one | Not built |
-| Workshop program: fetch, sandbox, chooser, recipes | Not built |
-| The four recipes | Not built |
+| Workshop reading the watcher's table from a computer | Built and tested on local storage; no credentials exist yet for the deployed table ([workshop](workshop.md)) |
+| Private task records and the Telegram command that queues one | Built (`/prep`); not in a release yet |
+| Workshop program: fetch, sandbox, chooser, recipes | Built for one tool and one recipe: `jobradar workshop`. Recipes are code, not files, so far |
+| The four recipes | Application prep is built. Code agent, daily briefing and repo upkeep are not |
 | Door | Not built, and not planned under the USD 0 rule |
 
 ## Known limits of the design

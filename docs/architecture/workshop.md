@@ -87,8 +87,20 @@ A task is tried 3 times. It then finishes as failed, and the owner gets a short 
 | 2 | Claude, Codex, Qwen | Added once each tool's read-only switches are verified |
 | 3 | opencode | Added once its read-only switches are verified |
 
-The flags of `agy` were read from `agy --help` on 2027-01-02. What `--mode plan` and `--sandbox`
-prevent in practice is an unverified assumption until a run is observed.
+The flags of `agy` were read from `agy --help` on 2027-01-02. Measured on 2027-01-02 with
+`agy --print ... --mode plan --sandbox` run once per case:
+
+| Case | Observed behaviour |
+|---|---|
+| Trivial prompt | Answered in 4 seconds |
+| Read a file outside the working directory | Carried out; the tool can read what the owner's account can read |
+| Create a file | Denied; headless mode cannot grant the permission |
+| Fetch a web page | Not carried out; the tool asked for approval of a plan instead |
+| `--disable-slash-commands` with `--mode plan` | `--mode plan` has no effect together with `--disable-slash-commands`, so that flag is not used |
+
+A hostile job text could make local file contents appear in a draft, which is why an answer
+containing a secret pattern is refused, and a container is the stronger barrier if this is not
+enough.
 
 The first installed tool runs. If it fails, the next one is tried. Each start counts towards a
 limit of 5 per UTC day (default). The count is stored before the tool starts, so a crash cannot
@@ -139,7 +151,7 @@ Only the owner's tasks run. The profiles of notification-only users are never se
 |---|---|
 | Task record and its stores | Built |
 | `/prep` command and delivery of a finished task | Built |
-| `workshop` subcommand, prompt, tool runner, daily limit | Not built |
+| `workshop` subcommand, prompt, tool runner, daily limit | Built |
 | Start at login | Not built |
 | Credentials that let the workshop reach the deployed table | Not created; needs the owner's approval |
 

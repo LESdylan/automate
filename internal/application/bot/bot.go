@@ -44,6 +44,7 @@ type Deps struct {
 	Jobs         app.JobStore
 	Matches      app.MatchStore
 	Applications app.ApplicationStore
+	Tasks        app.TaskStore
 	Governor     app.Governor
 	Usage        Usage
 	Control      Control

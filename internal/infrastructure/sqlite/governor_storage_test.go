@@ -90,6 +90,7 @@ func runGovernorUpgradeCase(t *testing.T, period string) {
 		"ALTER TABLE candidate_profiles DROP COLUMN chat_keys",
 		"ALTER TABLE user_preferences DROP COLUMN chat_keys",
 		"ALTER TABLE sources DROP COLUMN rematch_after",
+		"DROP TABLE private_tasks",
 		"DELETE FROM schema_version WHERE version > 3",
 		"UPDATE governor_state SET opened_periods = NULL",
 	} {

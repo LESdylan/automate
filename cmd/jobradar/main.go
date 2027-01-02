@@ -46,6 +46,7 @@ type cliOptions struct {
 	operation  string
 	target     string
 	allowOver  bool
+	once       bool
 }
 
 func run(ctx context.Context, args []string, out, logs io.Writer) int {
@@ -84,7 +85,7 @@ func parseCLI(ctx context.Context, args []string, out io.Writer, logger *slog.Lo
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "JSON file")
 	if flags.Parse(args) != nil || flags.NArg() == 0 {
-		logger.ErrorContext(ctx, "expected tick, serve, admin, mock, estimate, health or version")
+		logger.ErrorContext(ctx, "expected tick, serve, admin, mock, estimate, health, workshop or version")
 		return cliOptions{}, 2, true
 	}
 	cli := cliOptions{
@@ -99,6 +100,9 @@ func parseCLI(ctx context.Context, args []string, out io.Writer, logger *slog.Lo
 	}
 	if cli.command == "estimate" {
 		flags.BoolVar(&cli.allowOver, "allow-over", false, "report scenarios above the cutoff without failing")
+	}
+	if cli.command == "workshop" {
+		flags.BoolVar(&cli.once, "once", false, "run one workshop pass and exit")
 	}
 	if flags.Parse(rest) != nil {
 		return cliOptions{}, 2, true
@@ -192,6 +196,9 @@ func runStandaloneCommand(ctx context.Context, c config.Config, cli cliOptions, 
 	case cli.command == "admin" && cli.action == "telegram-webhook":
 		err = telegramWebhook(ctx, c, cli.operation, cli.target, out)
 		errMsg = "telegram webhook command failed"
+	case cli.command == "workshop":
+		err = runWorkshop(ctx, c, cli.once, logger)
+		errMsg = "workshop failed"
 	default:
 		return false, 0
 	}
@@ -423,4 +430,41 @@ func serve(ctx context.Context, l net.Listener, h http.Handler, schedule func(co
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
+}
+
+func runWorkshop(ctx context.Context, c config.Config, once bool, logger *slog.Logger) error {
+	runner, closeFn, err := runtime.NewWorkshop(ctx, c, logger)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = closeFn() }()
+
+	runPass := func() error {
+		start := time.Now()
+		res, runErr := runner.RunOnce(ctx)
+		dur := time.Since(start)
+		if runErr != nil {
+			logger.ErrorContext(ctx, "workshop run", "task_id", res.TaskID, "tool", res.Tool, "outcome", res.Outcome, "duration", dur, "error", runErr)
+			return runErr
+		}
+		level := slog.LevelInfo
+		if res.Outcome == "idle" {
+			level = slog.LevelDebug
+		}
+		logger.Log(ctx, level, "workshop run", "task_id", res.TaskID, "tool", res.Tool, "outcome", res.Outcome, "duration", dur)
+		return nil
+	}
+	if once {
+		return runPass()
+	}
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for {
+		_ = runPass()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
 }

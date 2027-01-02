@@ -48,7 +48,7 @@ The registry validates the grammar of metric and label names, not their meaning.
 | `provider` | `greenhouse`, `lever`, `ashby` |
 | `outcome` | Enumerated result of an operation, for example `ok`, `error`, `timeout`, `refused`, `committed`, `released`, `expired`, `sent`, `failed` |
 | `mode` | `NORMAL`, `OPTIMIZED`, `RESTRICTED`, `CRITICAL`, `PAUSED`, taken from `internal/domain/scheduling` |
-| `step` | Tick step name: `control`, `usage`, `telegram`, `discovery`, `ai`, `notify`, `heartbeat`; any other name is folded to `other` |
+| `step` | Tick step name: `control`, `usage`, `telegram`, `discovery`, `ai`, `notify`, `workshop`, `heartbeat`; any other name is folded to `other` |
 | `resource` | Governor resource name from configuration, for example `ticks`, `heartbeats`, `scheduler_invocations` |
 | `period` | `day`, `month` |
 | `class` | Governor resource class: billing quota, service limit, local limit, application limit, external API limit |
@@ -191,7 +191,7 @@ registry's overflow value, and can never create a series.
 | Label | Declared values |
 |---|---|
 | `outcome` on `jobradar_ticks_total` | `completed`, `failed`, `deadline_exceeded`, `skipped_overlap`, `skipped_paused`, `skipped_quota`, `skipped_duplicate`, `other` |
-| `step` | `control`, `usage`, `telegram`, `discovery`, `ai`, `notify`, `heartbeat`, `other` |
+| `step` | `control`, `usage`, `telegram`, `discovery`, `ai`, `notify`, `workshop`, `heartbeat`, `other` |
 | `outcome` on `jobradar_fetches_total` | `ok`, `not_modified`, `timeout`, `error`, `other` |
 | `outcome` on `jobradar_notifications_total` | `sent`, `failed` |
 | `provider` | `greenhouse`, `lever`, `ashby` |

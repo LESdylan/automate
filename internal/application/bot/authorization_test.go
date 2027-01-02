@@ -30,7 +30,7 @@ func expectedCommandRoles() map[string]string {
 		"saved": "member", "applied": "member", "preferences": "member", "keys": "member", "companies": "member",
 		"suggest": "member", "sources": "member", "stats": "member",
 		"addcompany": "admin", "removecompany": "admin", "approve": "admin", "reject": "admin",
-		"health": "admin", "budget": "admin", "pause": "admin", "resume": "admin",
+		"prep": "admin", "health": "admin", "budget": "admin", "pause": "admin", "resume": "admin",
 	}
 }
 
@@ -46,6 +46,8 @@ func commandArguments(name string) string {
 		return " greenhouse orbit"
 	case "suggest", "approve", "reject":
 		return " greenhouse:pending"
+	case "prep":
+		return " " + jobA
 	default:
 		return ""
 	}

@@ -27,6 +27,7 @@ func TestContracts(t *testing.T) {
 	})
 	t.Run("event", func(t *testing.T) { contracts.RunEventStore(t, func(*testing.T) app.EventStore { return newStore() }) })
 	t.Run("state", func(t *testing.T) { contracts.RunStateStore(t, func(*testing.T) app.StateStore { return newStore() }) })
+	t.Run("task", func(t *testing.T) { contracts.RunTaskStore(t, func(*testing.T) app.TaskStore { return newStore() }) })
 }
 
 func TestEventExpiry(t *testing.T) {

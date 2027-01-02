@@ -23,7 +23,7 @@ func TestCommands(t *testing.T) {
 	for _, tc := range []struct {
 		args string
 		ok   bool
-	}{{"tick", true}, {"tick -config missing", false}, {"tick extra", false}, {"version", true}, {"admin pause", false}, {"admin pause -reason maintenance -config ../../configs/jobradar.example.json", true}} {
+	}{{"tick", true}, {"tick -config missing", false}, {"tick extra", false}, {"workshop -once", true}, {"version", true}, {"admin pause", false}, {"admin pause -reason maintenance -config ../../configs/jobradar.example.json", true}} {
 		var out, logs bytes.Buffer
 		if code := run(t.Context(), strings.Fields(tc.args), &out, &logs); (code == 0) != tc.ok {
 			t.Fatal(tc, code, logs.String())

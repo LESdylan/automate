@@ -32,6 +32,7 @@ const helpText = `JobRadar42 commands
 /applied - applied jobs
 /preferences - current preferences, read-only
 /keys - read or change search keys
+/prep &lt;job id&gt; - queue a preparation draft (admin)
 /companies - tracked companies
 /addcompany &lt;url or provider token&gt; [name] - track a board (admin)
 /removecompany &lt;provider&gt; &lt;token&gt; - stop tracking a board (admin)
@@ -90,6 +91,8 @@ func (s *Step) dispatch(ctx context.Context, name string, r request) (string, er
 		return noDiscovery, nil
 	case !s.permits(spec.role, r.update):
 		return adminOnly, nil
+	case spec.tasks && s.deps.Tasks == nil:
+		return noDrafts, nil
 	case spec.profile && r.user == "":
 		return noProfile, nil
 	default:

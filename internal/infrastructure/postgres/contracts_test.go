@@ -35,6 +35,9 @@ func TestContracts(t *testing.T) {
 		{"state", func(t *testing.T) {
 			contracts.RunStateStore(t, func(t *testing.T) app.StateStore { return fresh(t).State() })
 		}},
+		{"task", func(t *testing.T) {
+			contracts.RunTaskStore(t, func(t *testing.T) app.TaskStore { return fresh(t).Tasks() })
+		}},
 		{"governor", func(t *testing.T) {
 			storetest.Run(t, func(t *testing.T) rg.Store { return fresh(t).Governor() })
 		}},

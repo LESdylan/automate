@@ -22,6 +22,7 @@ func (db *DB) Purge(ctx context.Context, now time.Time) (int64, error) {
 			{db.stmts.purgeJobs, []any{cutoff, PurgeBatch}},
 			{db.stmts.purgeOutbox, []any{at, PurgeBatch}},
 			{db.stmts.purgeIntents, []any{at, PurgeBatch}},
+			{db.stmts.purgeTasks, []any{at, PurgeBatch}},
 		} {
 			n, err := db.exec(ctx, tx, batch.query, batch.args...)
 			if err != nil {

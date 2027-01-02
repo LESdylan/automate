@@ -10,6 +10,7 @@ import (
 	"github.com/LESdylan/automate/internal/domain/events"
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/tasks"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
@@ -120,6 +121,14 @@ type StateStore interface {
 	AdvanceCursor(ctx context.Context, consumer, after string, expected int64) error
 	GetTelegramOffset(ctx context.Context) (domain.TelegramOffset, error)
 	AdvanceTelegramOffset(ctx context.Context, next int64, expected *int64) error
+}
+
+type TaskStore interface {
+	AddTask(ctx context.Context, task tasks.Task) error
+	ListTasks(ctx context.Context, state tasks.State, limit int) ([]tasks.Task, error)
+	SaveTask(ctx context.Context, task tasks.Task, expected int64) error
+	FinishTask(ctx context.Context, task tasks.Task, expected int64) error
+	DeleteTask(ctx context.Context, task tasks.Task, expected int64) error
 }
 
 type leaseKey struct{}

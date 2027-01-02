@@ -45,6 +45,7 @@ type commandSpec struct {
 	role      role
 	profile   bool
 	discovery bool
+	tasks     bool
 	run       func(*Step, context.Context, request) (string, error)
 }
 
@@ -71,6 +72,7 @@ func commandTable() map[string]commandSpec {
 		}},
 		"preferences":   {role: member, profile: true, run: (*Step).preferences},
 		"keys":          {role: member, profile: true, run: (*Step).keys},
+		"prep":          {role: admin, profile: true, tasks: true, run: (*Step).prep},
 		"stats":         {role: member, profile: true, run: (*Step).stats},
 		"companies":     {role: member, run: (*Step).companies},
 		"sources":       {role: member, run: (*Step).sourceList},

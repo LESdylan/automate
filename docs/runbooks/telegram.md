@@ -67,6 +67,7 @@ message or a command with a `@botname` suffix resolves to the help text.
 | `/applied` | member | Up to 5 applications in state `applied` | None |
 | `/preferences` | member | Read-only preference summary; unset lists read `not stated` | None |
 | `/keys [key] [add\|remove\|set\|reset ...]` | member | Current key values, updated key, or the validation rule that failed | The user's own profile or preferences (`ChatKeys`); every tracked source is asked for a re-match |
+| `/prep <job id>` | admin | Confirmation, `Already queued for this job.`, cap notice, or `Unknown job.` | One open `prep` task for the sender and job |
 | `/companies` | member | Enabled sources with company name and source ID | None |
 | `/addcompany <url or provider token> [name]` | admin | Confirmation, or the validation rule that failed | Company if absent, source with a pending baseline, or re-enables a disabled source |
 | `/removecompany <provider> <token>` | admin | Confirmation | Source disabled, history kept |
@@ -382,7 +383,8 @@ admin, so nobody can use the admin commands there.
 | 2 | `telegram` | Yes | Yes |
 | 3 | `discovery` | No | No |
 | 4 | `notify` | No | No |
-| 5 | `heartbeat` | No | No |
+| 5 | `workshop` | No | No |
+| 6 | `heartbeat` | No | No |
 
 The `telegram` step is a control step so `/resume` works while the system is paused. The emergency
 notice is sent by the control port from the emergency pool, once per state change; when a token is

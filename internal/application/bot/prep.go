@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 
 	app "github.com/LESdylan/automate/internal/application"
 	"github.com/LESdylan/automate/internal/domain/tasks"
@@ -16,14 +17,40 @@ const (
 	unknownJob  = "Unknown job."
 	prepQueued  = "Queued. The draft arrives here once your computer is on."
 	prepAlready = "Already queued for this job."
+	draftHint   = "Draft buttons queue an application draft for that job."
+
+	draftButtonsPerRow = 5
 )
 
 func (s *Step) prep(ctx context.Context, r request) (string, error) {
 	if len(r.args) != 1 {
 		return prepUsage, nil
 	}
-	jobID := r.args[0]
-	taskID, err := tasks.NewID("prep", r.user, jobID)
+	return s.queuePrep(ctx, r.user, r.args[0])
+}
+
+func (s *Step) prepButton(ctx context.Context, userID, jobID, _ string, _ app.Update) (string, error) {
+	if s.deps.Tasks == nil {
+		return noDrafts, nil
+	}
+	return s.queuePrep(ctx, userID, jobID)
+}
+
+func (s *Step) draftButtons(r request, listed []openMatch) [][]app.Button {
+	if r.keyboard == nil || s.deps.Tasks == nil || !s.isAdmin(r.update) {
+		return nil
+	}
+	var row []app.Button
+	for i, item := range listed {
+		if data := "prep:" + item.job.JobID; len(data) <= maxCallbackBytes {
+			row = append(row, app.Button{Text: "Draft " + strconv.Itoa(i+1), Data: data})
+		}
+	}
+	return slices.Collect(slices.Chunk(row, draftButtonsPerRow))
+}
+
+func (s *Step) queuePrep(ctx context.Context, userID, jobID string) (string, error) {
+	taskID, err := tasks.NewID("prep", userID, jobID)
 	if err != nil {
 		return unknownJob, nil
 	}
@@ -47,7 +74,7 @@ func (s *Step) prep(ctx context.Context, r request) (string, error) {
 	task := tasks.Task{
 		TaskID:    taskID,
 		Recipe:    "prep",
-		UserID:    r.user,
+		UserID:    userID,
 		JobID:     jobID,
 		State:     tasks.Open,
 		CreatedAt: now,

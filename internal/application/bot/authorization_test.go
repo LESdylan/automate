@@ -15,6 +15,7 @@ import (
 	"github.com/LESdylan/automate/internal/domain/applications"
 	"github.com/LESdylan/automate/internal/domain/candidates"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/tasks"
 )
 
 const (
@@ -35,7 +36,7 @@ func expectedCommandRoles() map[string]string {
 }
 
 func expectedCallbackRoles() map[string]string {
-	return map[string]string{"save": "member", "ignore": "member", "applied": "member", "more": "member", "less": "member"}
+	return map[string]string{"save": "member", "ignore": "member", "applied": "member", "more": "member", "less": "member", "prep": "admin"}
 }
 
 func commandArguments(name string) string {
@@ -233,6 +234,12 @@ func assertForgedCallback(t *testing.T, f botFixture, action string) {
 		if f.personal(t, domainUser) != before {
 			t.Fatalf("%s:%s changed another user's records", action, target)
 		}
+	}
+	if action == "prep" {
+		if open, err := f.store.ListTasks(t.Context(), tasks.Open, 100); err != nil || len(open) != 0 {
+			t.Errorf("a member queued a draft: %+v, %v", open, err)
+		}
+		return
 	}
 	if action == "more" || action == "less" {
 		if _, err := f.store.GetFeedback(t.Context(), memberUser, jobA); err != nil {

@@ -81,6 +81,12 @@ message or a command with a `@botname` suffix resolves to the help text.
 | `/pause [reason]` | admin | `Paused: <reason>` or the failure | Manual pause through the control port |
 | `/resume` | admin | `Resumed.` or the failure | Manual release through the control port |
 
+No message shows a job ID, so a draft is normally queued with a button, not by typing `/prep`. An
+alert carries `Draft application`. For an admin, `/latest` and `/top` carry one `Draft <n>` button
+per listed job, where `<n>` is the job's number in that list, and end with the line
+`Draft buttons queue an application draft for that job.` The closest-jobs list, shown when nothing
+reaches the threshold, carries no buttons.
+
 When no match reaches the threshold, `/latest` and `/top` answer `No open matches above your threshold.`
 followed by `Closest open jobs:` with up to 3 open jobs within `max_posting_age_days`, highest score
 first, rejected ones included. Each carries one reason line: `does not fit: <dimensions>` naming every
@@ -182,6 +188,7 @@ sent; a profile changed in the configuration alone applies to new and changed po
 | 2 | Mark as applied | Callback | `applied:<job ID>` |
 | 2 | More like this | Callback | `more:<job ID>` |
 | 2 | Less like this | Callback | `less:<job ID>` |
+| 3 | Draft application | Callback | `prep:<job ID>` |
 
 Callback data is at most 64 bytes; a job ID longer than 56 bytes suppresses the callback buttons.
 Apply opens the original application URL, falling back to the canonical URL. No command and no
@@ -191,6 +198,7 @@ button submits an application or contacts a recruiter.
 |---|---|---|
 | `save`, `ignore`, `applied` | `applications.TransitionBy` then store; a missing application is created as `discovered` first | Same state is a no-op, acknowledged as `Already <state>.` |
 | `more`, `less` | One `UserFeedback` per user and job; the latest press wins | Same action ID is a no-op |
+| `prep` | Admin only. Queues one open `prep` task for the sender and job, as `/prep` does | Acknowledged as `Already queued for this job.` |
 | Forbidden transition | No write | Acknowledged with the reason |
 | Unknown or malformed data | No write | Acknowledged with an empty text |
 

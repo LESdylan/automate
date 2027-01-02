@@ -57,6 +57,7 @@ Source: [https://himalayas.app/api](https://himalayas.app/api) (read 2027-01-01,
 | Apply link unchanged | The Apply button carries `applicationLink` byte for byte (`TestRenderHimalayasSourceAndApplyURL` in `internal/application/notify`) |
 | Visible source link | Every alert for such a job has a `Source: Himalayas` line linking the job's page on Himalayas |
 | Own sites and apps only | Jobs are shown in the private Telegram chat of the bot's members. Reading a private chat as "an app you operate" is an unverified assumption |
+| Not passed on to other job boards | An application draft sends the stored excerpt of one job, at most 1 KB, to the AI tool on the owner's computer. Reading that as not passing jobs on to a job board or aggregator is an unverified assumption |
 | Remove expired jobs | A job that is no longer in the search result is closed at the next fetch and leaves `/top` and `/latest` |
 
 Live check on 2027-01-02 through this adapter, with the titles `Software Engineer` and `Backend Developer`, the country `Spain` and the levels `intern` and `junior`: 2 requests, 19 postings, and an immediate second fetch reported "not modified".

@@ -14,7 +14,7 @@ The first recipe is `prep`: application preparation and company insight for one 
 
 | Step | Where | What happens |
 |---|---|---|
-| 1. Queue | Watcher | The owner sends `/prep <job id>`. One open task is stored |
+| 1. Queue | Watcher | The owner presses `Draft application` on an alert or `Draft <n>` under `/latest` or `/top`, or sends `/prep <job id>`. One open task is stored |
 | 2. Take | Workshop | It lists open tasks, oldest first, and takes the `workshop` lease |
 | 3. Draft | Workshop | It loads the job and the profile, builds the prompt and runs one AI tool |
 | 4. Finish | Workshop | In one transaction the open task becomes a finished task holding the draft |
@@ -151,9 +151,10 @@ Only the owner's tasks run. The profiles of notification-only users are never se
 |---|---|
 | Task record and its stores | Built |
 | `/prep` command and delivery of a finished task | Built |
+| Draft buttons on alerts and on the `/latest` and `/top` lists | Built |
 | `workshop` subcommand, prompt, tool runner, daily limit | Built |
-| Start at login | Not built |
-| Credentials that let the workshop reach the deployed table | Not created; needs the owner's approval |
+| Start at login | A systemd user unit exists ([runbook](../runbooks/workshop.md)); not enabled on the owner's computer yet |
+| Credentials that let the workshop reach the deployed table | A limited identity is not created; it needs the owner's approval. One pass with the administrator's key reached the table on 2027-01-02 |
 
 ## Decisions waiting for the owner
 

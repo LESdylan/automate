@@ -356,8 +356,8 @@ func TestRenderButtons(t *testing.T) {
 			job := fullJob()
 			job.OriginalApplicationURL, job.CanonicalURL = tc.original, tc.canonical
 			got := notify.Render(job, fullMatch(), "Acme", epoch())
-			if len(got.Buttons) != 2 {
-				t.Fatalf("rows = %d, want 2", len(got.Buttons))
+			if len(got.Buttons) != 3 {
+				t.Fatalf("rows = %d, want 3", len(got.Buttons))
 			}
 			wantRow1 := []app.Button{{Text: "Save", Data: "save:" + jobID}, {Text: "Ignore", Data: "ignore:" + jobID}}
 			if tc.wantApply != "" {
@@ -370,6 +370,7 @@ func TestRenderButtons(t *testing.T) {
 				{Text: "Less like this", Data: "less:" + jobID},
 			}
 			assertButtonRow(t, got.Buttons[1], wantRow2, "row 2")
+			assertButtonRow(t, got.Buttons[2], []app.Button{{Text: "Draft application", Data: "prep:" + jobID}}, "row 3")
 			assertButtonConstraints(t, got.Buttons)
 		})
 	}

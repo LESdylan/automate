@@ -36,9 +36,10 @@ func (r role) String() string {
 }
 
 type request struct {
-	update app.Update
-	user   string
-	args   []string
+	update   app.Update
+	user     string
+	args     []string
+	keyboard *[][]app.Button
 }
 
 type commandSpec struct {
@@ -59,10 +60,10 @@ func commandTable() map[string]commandSpec {
 		"start": {role: member, run: (*Step).help},
 		"help":  {role: member, run: (*Step).help},
 		"latest": {role: member, profile: true, run: func(s *Step, ctx context.Context, r request) (string, error) {
-			return s.matchList(ctx, r.user, "Latest matches", false)
+			return s.matchList(ctx, r, "Latest matches", false)
 		}},
 		"top": {role: member, profile: true, run: func(s *Step, ctx context.Context, r request) (string, error) {
-			return s.matchList(ctx, r.user, "Top matches", true)
+			return s.matchList(ctx, r, "Top matches", true)
 		}},
 		"saved": {role: member, profile: true, run: func(s *Step, ctx context.Context, r request) (string, error) {
 			return s.applicationList(ctx, r.user, "Saved jobs", applications.Saved)
@@ -95,6 +96,7 @@ func callbackTable() map[string]callbackSpec {
 		"applied": {role: member, run: (*Step).transition},
 		"more":    {role: member, run: (*Step).feedback},
 		"less":    {role: member, run: (*Step).feedback},
+		"prep":    {role: admin, run: (*Step).prepButton},
 	}
 }
 

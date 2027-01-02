@@ -70,6 +70,7 @@ func commandTable() map[string]commandSpec {
 			return s.applicationList(ctx, r.user, "Applied jobs", applications.Applied)
 		}},
 		"preferences":   {role: member, profile: true, run: (*Step).preferences},
+		"keys":          {role: member, profile: true, run: (*Step).keys},
 		"stats":         {role: member, profile: true, run: (*Step).stats},
 		"companies":     {role: member, run: (*Step).companies},
 		"sources":       {role: member, run: (*Step).sourceList},

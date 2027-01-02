@@ -58,7 +58,7 @@
         },
         "source_id": {
           "type": "string",
-          "pattern": "^(greenhouse|lever|ashby|rss):[a-z0-9_-]{1,64}$"
+          "pattern": "^(greenhouse|lever|ashby|workable|himalayas|rss):[a-z0-9_-]{1,64}$"
         },
         "last_observed_at": {
           "type": "string",

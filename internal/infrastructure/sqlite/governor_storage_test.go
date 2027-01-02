@@ -87,6 +87,9 @@ func runGovernorUpgradeCase(t *testing.T, period string) {
 		"ALTER TABLE resource_reservations DROP COLUMN start_blocked",
 		"ALTER TABLE governor_state DROP COLUMN latest_ledger_day",
 		"ALTER TABLE governor_state DROP COLUMN last_recovery",
+		"ALTER TABLE candidate_profiles DROP COLUMN chat_keys",
+		"ALTER TABLE user_preferences DROP COLUMN chat_keys",
+		"ALTER TABLE sources DROP COLUMN rematch_after",
 		"DELETE FROM schema_version WHERE version > 3",
 		"UPDATE governor_state SET opened_periods = NULL",
 	} {

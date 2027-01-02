@@ -11,6 +11,8 @@ import (
 	"github.com/LESdylan/automate/internal/application/notify"
 	"github.com/LESdylan/automate/internal/domain/candidates"
 	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/normalize"
+	"github.com/LESdylan/automate/internal/domain/sources"
 )
 
 const jobID = "0123456789abcdef0123456789abcdef"
@@ -496,5 +498,38 @@ func TestRenderWithPhotoRespectsTextLimit(t *testing.T) {
 	plain := notify.Render(fullJob(), match, "Acme Corp", epoch())
 	if noPhoto.Text != plain.Text || noPhoto.PreviewURL != "" {
 		t.Fatalf("nil photo altered message")
+	}
+}
+
+func TestRenderHimalayasSourceAndApplyURL(t *testing.T) {
+	applyLink := "https://northwind.example/apply?utm_source=himalayas&ref=job123&z=1"
+	listingLink := "https://himalayas.app/companies/northwind-labs/jobs/go-engineer"
+	src := sources.Source{
+		SourceID:    "himalayas:search",
+		CompanyID:   "co-search",
+		CompanyName: "Himalayas",
+		Provider:    sources.Himalayas,
+		Token:       "search",
+	}
+	posting := jobs.Posting{
+		ExternalID:  "northwind-labs/go-engineer",
+		Title:       ptr("Go Engineer"),
+		Company:     ptr("Northwind Labs"),
+		CompanySlug: ptr("northwind-labs"),
+		ListingURL:  ptr(listingLink),
+		ApplyURL:    ptr(applyLink),
+		Remote:      ptr(true),
+	}
+	job, err := normalize.Job(normalize.DefaultLexicon(), src, posting, epoch())
+	if err != nil {
+		t.Fatalf("normalize.Job: %v", err)
+	}
+	msg := notify.Render(job, fullMatch(), job.CompanyName, epoch())
+	wantSource := `Source: <a href="` + listingLink + `">Himalayas</a>`
+	if !strings.Contains(msg.Text, wantSource) {
+		t.Fatalf("text = %q, want %q", msg.Text, wantSource)
+	}
+	if len(msg.Buttons) == 0 || len(msg.Buttons[0]) == 0 || msg.Buttons[0][0].URL != applyLink {
+		t.Fatalf("buttons = %+v, want Apply URL %q", msg.Buttons, applyLink)
 	}
 }

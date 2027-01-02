@@ -27,7 +27,7 @@ const (
 func expectedCommandRoles() map[string]string {
 	return map[string]string{
 		"start": "member", "help": "member", "latest": "member", "top": "member",
-		"saved": "member", "applied": "member", "preferences": "member", "companies": "member",
+		"saved": "member", "applied": "member", "preferences": "member", "keys": "member", "companies": "member",
 		"suggest": "member", "sources": "member", "stats": "member",
 		"addcompany": "admin", "removecompany": "admin", "approve": "admin", "reject": "admin",
 		"health": "admin", "budget": "admin", "pause": "admin", "resume": "admin",

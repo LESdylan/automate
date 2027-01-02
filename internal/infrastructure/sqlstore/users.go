@@ -47,14 +47,14 @@ func (s store) PutUser(ctx context.Context, v candidates.User, expected int64) e
 	})
 }
 
-const profileColumns = "user_id, categories, titles, skills, experience_years, seniority, languages, countries, remote_eligibility, accepted_seniority_levels, skill_aliases, version"
+const profileColumns = "user_id, categories, titles, skills, experience_years, seniority, languages, countries, remote_eligibility, accepted_seniority_levels, skill_aliases, chat_keys, version"
 
 func scanProfile(row scanner) (candidates.CandidateProfile, error) {
 	var v candidates.CandidateProfile
-	var categories, titles, skills, languages, countries, remote, levels, aliases sql.NullString
+	var categories, titles, skills, languages, countries, remote, levels, aliases, chatKeys sql.NullString
 	var years sql.NullFloat64
 	var seniority sql.NullString
-	if err := row.Scan(&v.UserID, &categories, &titles, &skills, &years, &seniority, &languages, &countries, &remote, &levels, &aliases, &v.Version); err != nil {
+	if err := row.Scan(&v.UserID, &categories, &titles, &skills, &years, &seniority, &languages, &countries, &remote, &levels, &aliases, &chatKeys, &v.Version); err != nil {
 		return candidates.CandidateProfile{}, err
 	}
 	var dec decoder
@@ -66,6 +66,7 @@ func scanProfile(row scanner) (candidates.CandidateProfile, error) {
 	dec.json(languages, &v.Languages)
 	dec.json(countries, &v.Countries)
 	dec.json(remote, &v.RemoteEligibility)
+	dec.json(chatKeys, &v.ChatKeys)
 	v.ExperienceYears, v.Seniority = number(years), text(seniority)
 	return v, dec.err
 }
@@ -95,7 +96,7 @@ func (s store) PutProfile(ctx context.Context, v candidates.CandidateProfile, ex
 		}
 		var e encoder
 		vals := []any{e.json(v.Categories), e.json(v.Titles), e.json(v.Skills), optionalNumber(v.ExperienceYears),
-			optionalText(v.Seniority), e.json(v.Languages), e.json(v.Countries), e.json(v.RemoteEligibility), e.json(v.AcceptedSeniorityLevels), e.json(v.SkillAliases)}
+			optionalText(v.Seniority), e.json(v.Languages), e.json(v.Countries), e.json(v.RemoteEligibility), e.json(v.AcceptedSeniorityLevels), e.json(v.SkillAliases), e.json(v.ChatKeys)}
 		if e.err != nil {
 			return e.err
 		}
@@ -103,12 +104,12 @@ func (s store) PutProfile(ctx context.Context, v candidates.CandidateProfile, ex
 	})
 }
 
-const preferencesColumns = "user_id, company_ids, employment_types, locations, remote_policies, hard_dimensions, weights, threshold, alerts_enabled, excluded_company_ids, excluded_title_keywords, accepts_relocation, version"
+const preferencesColumns = "user_id, company_ids, employment_types, locations, remote_policies, hard_dimensions, weights, threshold, alerts_enabled, excluded_company_ids, excluded_title_keywords, accepts_relocation, chat_keys, version"
 
 func scanPreferences(row scanner) (candidates.UserPreferences, error) {
 	var v candidates.UserPreferences
-	var companies, employment, locations, remote, hard, weights, excluded, keywords sql.NullString
-	if err := row.Scan(&v.UserID, &companies, &employment, &locations, &remote, &hard, &weights, &v.Threshold, &v.AlertsEnabled, &excluded, &keywords, &v.AcceptsRelocation, &v.Version); err != nil {
+	var companies, employment, locations, remote, hard, weights, excluded, keywords, chatKeys sql.NullString
+	if err := row.Scan(&v.UserID, &companies, &employment, &locations, &remote, &hard, &weights, &v.Threshold, &v.AlertsEnabled, &excluded, &keywords, &v.AcceptsRelocation, &chatKeys, &v.Version); err != nil {
 		return candidates.UserPreferences{}, err
 	}
 	var dec decoder
@@ -120,6 +121,7 @@ func scanPreferences(row scanner) (candidates.UserPreferences, error) {
 	dec.json(remote, &v.RemotePolicies)
 	dec.json(hard, &v.HardDimensions)
 	dec.json(weights, &v.Weights)
+	dec.json(chatKeys, &v.ChatKeys)
 	return v, dec.err
 }
 
@@ -148,7 +150,7 @@ func (s store) PutPreferences(ctx context.Context, v candidates.UserPreferences,
 		}
 		var e encoder
 		vals := []any{e.json(v.CompanyIDs), e.json(v.EmploymentTypes), e.json(v.Locations), e.json(v.RemotePolicies),
-			e.json(v.HardDimensions), e.json(v.Weights), v.Threshold, v.AlertsEnabled, e.json(v.ExcludedCompanyIDs), e.json(v.ExcludedTitleKeywords), v.AcceptsRelocation}
+			e.json(v.HardDimensions), e.json(v.Weights), v.Threshold, v.AlertsEnabled, e.json(v.ExcludedCompanyIDs), e.json(v.ExcludedTitleKeywords), v.AcceptsRelocation, e.json(v.ChatKeys)}
 		if e.err != nil {
 			return e.err
 		}

@@ -51,6 +51,7 @@ const (
 type Posting struct {
 	ExternalID                               string
 	Title, ListingURL, ApplyURL, Description *string
+	Company, CompanySlug                     *string
 	Locations                                *[]string
 	Remote, Listed, RelocationSupport        *bool
 	WorkplaceType, EmploymentType, Language  *string

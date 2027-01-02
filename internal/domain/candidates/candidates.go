@@ -23,6 +23,7 @@ type CandidateProfile struct {
 	ExperienceYears                         *float64
 	Seniority                               *string
 	Languages, Countries, RemoteEligibility *[]string
+	ChatKeys                                []string
 	Version                                 int64
 }
 
@@ -36,6 +37,7 @@ type UserPreferences struct {
 	Weights                                    map[string]float64
 	Threshold                                  float64
 	AlertsEnabled                              bool
+	ChatKeys                                   []string
 	Version                                    int64
 }
 
@@ -152,7 +154,7 @@ func (p CandidateProfile) Validate() error {
 			return errors.New("invalid seniority")
 		}
 	}
-	return nil
+	return validateChatKeys(p.ChatKeys, true)
 }
 
 func validEmploymentType(e string) bool {
@@ -208,7 +210,7 @@ func (p UserPreferences) Validate() error {
 	if !nonnegative(p.Threshold) || p.Threshold > 100 {
 		return errors.New("invalid threshold")
 	}
-	return nil
+	return validateChatKeys(p.ChatKeys, false)
 }
 
 func (v Verdict) Validate() error {

@@ -205,6 +205,7 @@ func newBotFixture(t *testing.T) botFixture {
 		Jobs:         store,
 		Matches:      store,
 		Applications: store,
+		Tasks:        store,
 		Governor:     governor,
 		Usage:        governor,
 		Control:      control,

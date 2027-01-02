@@ -138,7 +138,7 @@ Only the owner's tasks run. The profiles of notification-only users are never se
 | Part | State |
 |---|---|
 | Task record and its stores | Built |
-| `/prep` command and delivery of a finished task | Not built |
+| `/prep` command and delivery of a finished task | Built |
 | `workshop` subcommand, prompt, tool runner, daily limit | Not built |
 | Start at login | Not built |
 | Credentials that let the workshop reach the deployed table | Not created; needs the owner's approval |

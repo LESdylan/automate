@@ -1,0 +1,14 @@
+[Unit]
+Description=automate workshop: drafts queued from Telegram, written on this computer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/jobradar -config %h/.config/jobradar/workshop.json workshop
+Environment=AWS_PROFILE=jobradar-workshop
+Restart=on-failure
+RestartSec=60
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -94,6 +94,7 @@ func (db *DB) Applications() app.ApplicationStore { return store{db: db} }
 func (db *DB) Outbox() app.OutboxStore            { return store{db: db} }
 func (db *DB) Events() app.EventStore             { return store{db: db} }
 func (db *DB) State() app.StateStore              { return store{db: db} }
+func (db *DB) Tasks() app.TaskStore               { return store{db: db} }
 func (db *DB) Governor() rg.Store                 { return store{db: db} }
 
 type store struct{ db *DB }
@@ -108,6 +109,7 @@ var (
 	_ app.OutboxStore      = store{}
 	_ app.EventStore       = store{}
 	_ app.StateStore       = store{}
+	_ app.TaskStore        = store{}
 	_ rg.Store             = store{}
 )
 
@@ -201,6 +203,7 @@ type statements struct {
 	purgeJobs               string
 	purgeOutbox             string
 	purgeIntents            string
+	purgeTasks              string
 	purgeDecrementEvents    string
 	insertEvent             string
 	selectEvent             string
@@ -287,6 +290,12 @@ type statements struct {
 	selectReservation       string
 	selectReservationLock   string
 	listExpiredReservations string
+	insertTask              string
+	listTasks               string
+	selectTaskLock          string
+	updateTask              string
+	finishTask              string
+	deleteTask              string
 }
 
 func prepareStatements(d Dialect) statements {
@@ -301,6 +310,7 @@ func prepareStatements(d Dialect) statements {
 		purgeJobs:               bind("DELETE FROM jobs WHERE job_id IN (SELECT job_id FROM jobs WHERE expired_at IS NOT NULL AND expired_at <= ? ORDER BY expired_at, job_id LIMIT ?)"),
 		purgeOutbox:             bind("DELETE FROM notification_outbox WHERE (due_at, id) IN (SELECT due_at, id FROM notification_outbox WHERE expires_at <= ? ORDER BY expires_at, id LIMIT ?)"),
 		purgeIntents:            bind("DELETE FROM notification_intents WHERE id IN (SELECT id FROM notification_intents WHERE expires_at <= ? ORDER BY expires_at, id LIMIT ?)"),
+		purgeTasks:              bind("DELETE FROM private_tasks WHERE task_id IN (SELECT task_id FROM private_tasks WHERE expires_at <= ? ORDER BY expires_at, task_id LIMIT ?)"),
 		purgeDecrementEvents:    bind("UPDATE system_state SET event_count = " + d.Greatest + "(event_count - ?, 0) WHERE state_key = 'STATE'"),
 		insertEvent:             bind("INSERT INTO integration_events (" + eventColumns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
 		selectEvent:             lock(sqlSelect + eventColumns + " FROM integration_events WHERE id = ?"),
@@ -387,5 +397,11 @@ func prepareStatements(d Dialect) statements {
 		selectReservation:       bind(sqlSelect + reservationColumns + " FROM resource_reservations WHERE reservation_id = ?"),
 		selectReservationLock:   lock(sqlSelect + reservationColumns + " FROM resource_reservations WHERE reservation_id = ?"),
 		listExpiredReservations: bind(sqlSelect + reservationColumns + " FROM resource_reservations WHERE state = ? AND valid_until <= ? ORDER BY valid_until, reservation_id LIMIT ?"),
+		insertTask:              bind("INSERT INTO private_tasks (" + taskColumns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT (task_id) DO UPDATE SET recipe = excluded.recipe, user_id = excluded.user_id, job_id = excluded.job_id, state = excluded.state, attempts = excluded.attempts, parts_sent = excluded.parts_sent, failed = excluded.failed, result = excluded.result, tool = excluded.tool, created_at = excluded.created_at, updated_at = excluded.updated_at, expires_at = excluded.expires_at, version = 1 WHERE private_tasks.expires_at <= ?"),
+		listTasks:               bind(sqlSelect + taskColumns + " FROM private_tasks WHERE state = ? AND expires_at > ? ORDER BY created_at, task_id LIMIT ?"),
+		selectTaskLock:          lock(sqlSelect + taskColumns + " FROM private_tasks WHERE task_id = ?"),
+		updateTask:              bind("UPDATE private_tasks SET recipe = ?, user_id = ?, job_id = ?, attempts = ?, parts_sent = ?, failed = ?, result = ?, tool = ?, created_at = ?, updated_at = ?, expires_at = ?, version = version + 1 WHERE task_id = ? AND state = ? AND version = ?"),
+		finishTask:              bind("UPDATE private_tasks SET state = 'done', result = ?, tool = ?, failed = ?, attempts = ?, updated_at = ?, version = version + 1 WHERE task_id = ? AND state = 'open' AND version = ?"),
+		deleteTask:              bind("DELETE FROM private_tasks WHERE task_id = ? AND state = ? AND version = ?"),
 	}
 }

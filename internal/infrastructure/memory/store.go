@@ -18,6 +18,7 @@ import (
 	"github.com/LESdylan/automate/internal/domain/events"
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/tasks"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 )
 
@@ -97,6 +98,7 @@ type Store struct {
 	eventIDs     map[string]string
 	expiry       partition[string]
 	lostThrough  string
+	tasks        map[string]tasks.Task
 }
 
 func New(clock app.Clock) *Store {
@@ -107,7 +109,7 @@ func New(clock app.Clock) *Store {
 		users: make(map[string]candidates.User), telegram: make(map[string]string), profiles: make(map[string]candidates.CandidateProfile), prefs: make(map[string]candidates.UserPreferences),
 		matches: make(partitions[string, candidates.JobMatch]), matchKeys: make(map[pair]string),
 		applications: make(partitions[string, applications.Application]), feedback: make(partitions[string, candidates.UserFeedback]),
-		intents: make(map[string]intent), eventIDs: make(map[string]string)}
+		intents: make(map[string]intent), eventIDs: make(map[string]string), tasks: make(map[string]tasks.Task)}
 }
 
 func (s *Store) writable(ctx context.Context) error {

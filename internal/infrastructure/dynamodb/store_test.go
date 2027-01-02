@@ -120,6 +120,7 @@ func TestContracts(t *testing.T) {
 		}},
 		{"events", func(t *testing.T) { contracts.RunEventStore(t, func(t *testing.T) app.EventStore { return fresh(t) }) }},
 		{"state", func(t *testing.T) { contracts.RunStateStore(t, func(t *testing.T) app.StateStore { return fresh(t) }) }},
+		{"tasks", func(t *testing.T) { contracts.RunTaskStore(t, func(t *testing.T) app.TaskStore { return fresh(t) }) }},
 		{"governor", func(t *testing.T) { storetest.Run(t, func(t *testing.T) rg.Store { return fresh(t) }) }},
 	} {
 		t.Run(tc.name, tc.run)

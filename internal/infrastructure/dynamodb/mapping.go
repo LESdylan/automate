@@ -15,6 +15,7 @@ import (
 	"github.com/LESdylan/automate/internal/domain/events"
 	"github.com/LESdylan/automate/internal/domain/jobs"
 	"github.com/LESdylan/automate/internal/domain/sources"
+	"github.com/LESdylan/automate/internal/domain/tasks"
 	rg "github.com/LESdylan/automate/pkg/resourcegovernor"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
@@ -95,6 +96,8 @@ func expires(value any) *time.Time {
 		if v.SettledAt != nil {
 			return new(v.SettledAt.Add(7 * 24 * time.Hour))
 		}
+	case *tasks.Task:
+		return &v.ExpiresAt
 	}
 	return nil
 }
@@ -203,6 +206,10 @@ func attributes(value any) (fields, *int64, error) {
 		return fields{"p": &v.Periods, "r": &v.Reserved, "a": &v.Actual, "s": &v.State, "u": &v.ValidUntil, "b": &v.StartedAt, "t": &v.SettledAt, "e": &v.Emergency, "x": &v.StartBlocked}, nil, nil
 	case *ledgerDay:
 		return fields{"t": &v.totals, "b": &v.legacy, "h": &v.hours}, &v.version, nil
+	case *tasks.Task:
+		return fields{"r": &v.Recipe, "u": &v.UserID, "j": &v.JobID, "s": &v.State, "a": &v.Attempts,
+			"p": &v.PartsSent, "f": &v.Failed, "rs": &v.Result, "t": &v.Tool,
+			"ca": &v.CreatedAt, "ua": &v.UpdatedAt, "ex": &v.ExpiresAt}, &v.Version, nil
 	}
 	return nil, nil, fmt.Errorf("unknown item %T", value)
 }
@@ -264,6 +271,8 @@ func identity(k key, value any) error {
 		v.Consumer = strings.TrimPrefix(k.sk, "CURSOR#")
 	case *rg.Reservation:
 		v.ID = k.sk
+	case *tasks.Task:
+		v.TaskID = k.sk
 	}
 	return nil
 }

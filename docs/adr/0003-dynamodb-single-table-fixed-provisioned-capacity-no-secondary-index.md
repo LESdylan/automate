@@ -30,6 +30,8 @@ One table, `jobradar`, no secondary index, fixed provisioned capacity of 10 RCU 
 | Quota counters | `QUOTA` | `M#<yyyy-mm>`, `D#<yyyy-mm-dd>` |
 | Reservation | `RSV` | `<reservationID>` |
 | Usage ledger | `LEDGER#<yyyy-mm>` | `<day>` |
+| Private task (open) | `TASK#OPEN` | `<taskID>` |
+| Private task (done) | `TASK#DONE` | `<taskID>` |
 
 Access is by query on a partition key, never by scan. Retention is by TTL: expired jobs 90 days, notifications 30 days, events 7 days, reservations 7 days after settlement, ledger 13 months. TTL deletion is asynchronous, so readers also filter by time.
 

@@ -90,7 +90,7 @@ loaded for this list.
 In every job list the title is a link to the posting when the job has a web address.
 
 `/addcompany` and `/removecompany` accept `greenhouse`, `lever`, `ashby`, `workable` and `himalayas` and a token matching
-`^[A-Za-z0-9_-]{1,64}$`; the source ID is the lowercased `provider:token` pair. To enable the Himalayas remote job search source driven by `/keys`, run `/addcompany himalayas search` (the name defaults to `Himalayas`; the source is fetched at most once every 4 hours). `/addcompany` also
+`^[A-Za-z0-9_-]{1,64}$`; the source ID is the lowercased `provider:token` pair. To enable the Himalayas remote job search source driven by `/keys`, run `/addcompany himalayas search` (the name defaults to `Himalayas`; the source is fetched about every 4 hours). `/addcompany` also
 accepts a supported board URL (`https://boards.greenhouse.io/...`, `https://jobs.lever.co/...`,
 `https://jobs.eu.lever.co/...`, `https://jobs.ashbyhq.com/...`, `https://apply.workable.com/...`) as its first argument, and an admin
 sending a supported board URL as a plain text message is handled like `/addcompany <url>`.

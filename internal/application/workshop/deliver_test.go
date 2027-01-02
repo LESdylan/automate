@@ -186,16 +186,20 @@ func TestDeliverEmptyList(t *testing.T) {
 	}
 }
 
-func TestDeliverShortDraft(t *testing.T) {
+func deliveredDraft(t *testing.T, jobID, draft string) (*memory.Store, []app.Message) {
+	t.Helper()
 	store := memory.New(testClock{at: epoch()})
-	seedUserAndJob(t, store, "job-1")
-	addDoneTask(t, store, "job-1", "Focus on reliability & distributed systems <script>alert(1)</script>.", false, 0)
+	seedUserAndJob(t, store, jobID)
+	addDoneTask(t, store, jobID, draft, false, 0)
 	notifier := &fakeNotifier{}
-	step := newDeliverStep(store, store, store, notifier)
-	if err := step.Run(t.Context(), &tick.Run{Mode: rg.Normal}); err != nil {
+	if err := newDeliverStep(store, store, store, notifier).Run(t.Context(), &tick.Run{Mode: rg.Normal}); err != nil {
 		t.Fatal(err)
 	}
-	msgs := notifier.messages()
+	return store, notifier.messages()
+}
+
+func TestDeliverShortDraft(t *testing.T) {
+	store, msgs := deliveredDraft(t, "job-1", "Focus on reliability & distributed systems <script>alert(1)</script>.")
 	if len(msgs) != 1 {
 		t.Fatalf("sent = %d, want 1", len(msgs))
 	}
@@ -210,17 +214,9 @@ func TestDeliverShortDraft(t *testing.T) {
 }
 
 func TestDeliverLongDraftSplitWithCut(t *testing.T) {
-	store := memory.New(testClock{at: epoch()})
-	seedUserAndJob(t, store, "job-long")
 	line := strings.Repeat("<", 40) + strings.Repeat("a", 59) + "\n"
 	draft := strings.Repeat(line, 60)[:tasks.MaxResultBytes]
-	addDoneTask(t, store, "job-long", draft, false, 0)
-	notifier := &fakeNotifier{}
-	step := newDeliverStep(store, store, store, notifier)
-	if err := step.Run(t.Context(), &tick.Run{Mode: rg.Normal}); err != nil {
-		t.Fatal(err)
-	}
-	msgs := notifier.messages()
+	_, msgs := deliveredDraft(t, "job-long", draft)
 	if len(msgs) != 3 {
 		t.Fatalf("parts = %d, want 3 (result bytes=%d)", len(msgs), len(draft))
 	}
@@ -235,16 +231,8 @@ func TestDeliverLongDraftSplitWithCut(t *testing.T) {
 }
 
 func TestDeliverNeverCutsInsideEntity(t *testing.T) {
-	store := memory.New(testClock{at: epoch()})
-	seedUserAndJob(t, store, "job-ent")
 	draft := strings.Repeat("&", 1200)
-	addDoneTask(t, store, "job-ent", draft, false, 0)
-	notifier := &fakeNotifier{}
-	step := newDeliverStep(store, store, store, notifier)
-	if err := step.Run(t.Context(), &tick.Run{Mode: rg.Normal}); err != nil {
-		t.Fatal(err)
-	}
-	msgs := notifier.messages()
+	_, msgs := deliveredDraft(t, "job-ent", draft)
 	if len(msgs) != 2 {
 		t.Fatalf("parts = %d, want 2", len(msgs))
 	}

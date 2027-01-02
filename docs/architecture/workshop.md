@@ -153,8 +153,8 @@ Only the owner's tasks run. The profiles of notification-only users are never se
 | `/prep` command and delivery of a finished task | Built |
 | Draft buttons on alerts and on the `/latest` and `/top` lists | Built |
 | `workshop` subcommand, prompt, tool runner, daily limit | Built |
-| Start at login | Not built |
-| Credentials that let the workshop reach the deployed table | Not created; needs the owner's approval |
+| Start at login | A systemd user unit exists ([runbook](../runbooks/workshop.md)); not enabled on the owner's computer yet |
+| Credentials that let the workshop reach the deployed table | A limited identity is not created; it needs the owner's approval. One pass with the administrator's key reached the table on 2027-01-02 |
 
 ## Decisions waiting for the owner
 

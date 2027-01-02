@@ -31,7 +31,7 @@ func tickOutcomes() []string {
 }
 
 func stepNames() []string {
-	return []string{"control", "usage", "telegram", "discovery", "ai", "notify", "heartbeat", foldedLabel}
+	return []string{"control", "usage", "telegram", "discovery", "ai", "notify", "workshop", "heartbeat", foldedLabel}
 }
 
 func fetchOutcomes() []string {

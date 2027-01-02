@@ -310,7 +310,7 @@ func TestTelegramStepsNeedAToken(t *testing.T) {
 		want  []string
 	}{
 		{name: "no token", want: []string{"control", "discovery", "heartbeat"}},
-		{name: "token", token: "123456:mock-token", want: []string{"control", "telegram", "discovery", "notify", "heartbeat"}},
+		{name: "token", token: "123456:mock-token", want: []string{"control", "telegram", "discovery", "notify", "workshop", "heartbeat"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := config.Default()

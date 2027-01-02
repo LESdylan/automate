@@ -67,6 +67,7 @@ func (s *Store) AddTask(ctx context.Context, task tasks.Task) error {
 
 func (s *Store) queryTasks(ctx context.Context, pk string) ([]tasks.Task, error) {
 	in := buildQueryInput(s.table, query{pk: pk}, "")
+	in.ConsistentRead = new(false)
 	in.Limit = new(int32(1000))
 	now := s.now()
 	var out []tasks.Task

@@ -26,6 +26,7 @@ import (
 	"github.com/LESdylan/automate/internal/application/notify"
 	"github.com/LESdylan/automate/internal/application/sourcediscovery"
 	"github.com/LESdylan/automate/internal/application/tick"
+	"github.com/LESdylan/automate/internal/application/workshop"
 	"github.com/LESdylan/automate/internal/config"
 	"github.com/LESdylan/automate/internal/domain"
 	"github.com/LESdylan/automate/internal/domain/candidates"
@@ -88,6 +89,7 @@ type Runtime struct {
 	jobs         app.JobStore
 	matches      app.MatchStore
 	applications app.ApplicationStore
+	tasks        app.TaskStore
 	events       app.EventStore
 	notifier     *memory.Notifier
 	lastTick     atomic.Pointer[time.Time]
@@ -117,6 +119,7 @@ type storage struct {
 	jobs         app.JobStore
 	matches      app.MatchStore
 	applications app.ApplicationStore
+	tasks        app.TaskStore
 	outbox       app.OutboxStore
 	events       app.EventStore
 	ledger       rg.Store
@@ -142,7 +145,7 @@ func openStorage(ctx context.Context, c config.Config) (storage, error) {
 		}
 		return storage{
 			state: db.State(), sources: db.Sources(), jobs: db.Jobs(), matches: db.Matches(), applications: db.Applications(),
-			outbox: db.Outbox(), events: db.Events(), ledger: db.Governor(), purge: db.Purge, close: db.Close,
+			tasks: db.Tasks(), outbox: db.Outbox(), events: db.Events(), ledger: db.Governor(), purge: db.Purge, close: db.Close,
 		}, nil
 	case "postgres":
 		db, err := postgres.Open(ctx, c.Storage.DSN, postgres.Options{})
@@ -151,7 +154,7 @@ func openStorage(ctx context.Context, c config.Config) (storage, error) {
 		}
 		return storage{
 			state: db.State(), sources: db.Sources(), jobs: db.Jobs(), matches: db.Matches(), applications: db.Applications(),
-			outbox: db.Outbox(), events: db.Events(), ledger: db.Governor(), purge: db.Purge, close: db.Close,
+			tasks: db.Tasks(), outbox: db.Outbox(), events: db.Events(), ledger: db.Governor(), purge: db.Purge, close: db.Close,
 		}, nil
 	case "dynamodb":
 		client, err := awsclient.DynamoDB(ctx, awsclient.Options{Region: c.Storage.Region, Endpoint: c.Storage.Endpoint, Emulation: c.AWS.Emulation})
@@ -161,11 +164,11 @@ func openStorage(ctx context.Context, c config.Config) (storage, error) {
 		store := dynamodb.New(client, c.Storage.Table)
 		return storage{
 			state: store, sources: store, jobs: store, matches: store, applications: store,
-			outbox: store, events: store, ledger: store, meter: store.Meter(),
+			tasks: store, outbox: store, events: store, ledger: store, meter: store.Meter(),
 		}, nil
 	}
 	store := memory.New(clock{})
-	return storage{state: store, sources: store, jobs: store, matches: store, applications: store, outbox: store, events: store, ledger: memstore.New()}, nil
+	return storage{state: store, sources: store, jobs: store, matches: store, applications: store, tasks: store, outbox: store, events: store, ledger: memstore.New()}, nil
 }
 
 var ErrWebhookMode = errors.New("telegram webhook mode")
@@ -258,7 +261,7 @@ func newWithStorage(ctx context.Context, c config.Config, logger *slog.Logger, s
 	if err != nil {
 		return nil, err
 	}
-	r := &Runtime{Control: ctl, Governor: g, store: s.state, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, allowance: runAllowance(c), webhook: webhook}
+	r := &Runtime{Control: ctl, Governor: g, store: s.state, sources: s.sources, jobs: s.jobs, matches: s.matches, applications: s.applications, tasks: s.tasks, events: s.events, notifier: notifier, interval: c.Tick.Interval, purge: s.purge, purgeEvery: purgeInterval, close: s.close, log: logger, metrics: rec, ai: ai, meter: s.meter, memoryMB: c.AWS.MemoryMB, cost: cost, allowance: runAllowance(c), webhook: webhook}
 	r.triggerRun = func() {
 		r.runs.Add(1)
 		go func() {
@@ -375,6 +378,7 @@ func buildRuntimeSteps(r *Runtime, c config.Config, s storage, deps runtimeSteps
 	if deps.messenger != nil {
 		r.notify = buildNotify(c, s, deps.messenger, deps.fetchClient, deps.logger, deps.budget)
 		steps = append(steps, r.notify)
+		steps = append(steps, buildWorkshopDeliver(s, deps.messenger, deps.logger))
 	}
 	steps = append(steps, heartbeat{s.state})
 	return steps
@@ -447,6 +451,7 @@ func buildBot(c config.Config, s storage, g *rg.Governor, ctl *control.Control, 
 		Jobs:         s.jobs,
 		Matches:      s.matches,
 		Applications: s.applications,
+		Tasks:        s.tasks,
 		Governor:     g,
 		Usage:        g,
 		Control:      ctl,
@@ -492,6 +497,17 @@ func buildNotify(c config.Config, s storage, messenger app.Messenger, fetchClien
 		Clock:       clock{},
 		Log:         logger,
 	}, notify.Config{MaxMessages: c.Telegram.MaxMessagesPerTick, MessageBudget: budget, DailyLimit: c.Telegram.MaxNotificationsPerUserPerDay, UserIDs: configuredUsers(c)})
+}
+
+func buildWorkshopDeliver(s storage, messenger app.Messenger, logger *slog.Logger) *workshop.DeliverStep {
+	return workshop.NewDeliver(workshop.DeliverDeps{
+		Tasks:    s.tasks,
+		Jobs:     s.jobs,
+		Matches:  s.matches,
+		Notifier: messenger,
+		Clock:    clock{},
+		Log:      logger,
+	})
 }
 
 func buildDiscovery(ctx context.Context, c config.Config, s storage, providers map[sources.Provider]app.Provider, srcDisc *sourcediscovery.Service) (*discovery.Step, error) {

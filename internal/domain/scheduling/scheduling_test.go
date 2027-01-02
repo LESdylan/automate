@@ -98,8 +98,33 @@ func TestIntervalByTierAndMode(t *testing.T) {
 		s := board("lever:a", "host-a", c.tier, nil)
 		got, ok := Interval(p, s, c.mode)
 		if got != c.want || ok != c.ok {
-			t.Errorf("%s/%s: got %v %v want %v %v", c.mode, c.tier, got, ok, c.want, c.ok)
+			t.Errorf("%s/%s: got (%v, %v) want (%v, %v)", c.mode, c.tier, got, ok, c.want, c.ok)
 		}
+	}
+}
+
+func TestIntervalPollingFloor(t *testing.T) {
+	p := DefaultPolicy()
+	for _, tc := range []struct {
+		name     string
+		tier     sources.Priority
+		failures int64
+		provider sources.Provider
+		want     time.Duration
+	}{
+		{name: "a search engine is never polled faster than its cache", tier: sources.High, provider: sources.Himalayas, want: 4 * time.Hour},
+		{name: "backoff above the floor is preserved", tier: sources.Normal, failures: 3, provider: sources.Himalayas, want: 8 * time.Hour},
+		{name: "a board keeps its tier interval", tier: sources.Normal, provider: sources.Greenhouse, want: time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := board("himalayas:search", "himalayas.app", tc.tier, nil)
+			s.Provider = tc.provider
+			s.FailureCount = tc.failures
+			got, ok := Interval(p, s, ModeNormal)
+			if !ok || got != tc.want {
+				t.Fatalf("Interval = (%v, %v), want (%v, true)", got, ok, tc.want)
+			}
+		})
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	app "github.com/LESdylan/automate/internal/application"
 	"github.com/LESdylan/automate/internal/domain/candidates"
 	"github.com/LESdylan/automate/internal/domain/jobs"
+	"github.com/LESdylan/automate/internal/domain/sources"
 	"github.com/LESdylan/automate/internal/infrastructure/telegram"
 )
 
@@ -119,6 +120,9 @@ func headLines(job jobs.Job, match candidates.JobMatch, company string, now time
 		add("Posted: ", posted(*job.PublishedAt, now))
 	} else if !job.FirstObservedAt.IsZero() {
 		add("First seen: ", posted(job.FirstObservedAt, now))
+	}
+	if label, ok := sources.Attribution(job.SourceID); ok && job.CanonicalURL != nil && *job.CanonicalURL != "" {
+		lines = append(lines, "Source: "+telegram.Link(*job.CanonicalURL, label))
 	}
 	return lines
 }

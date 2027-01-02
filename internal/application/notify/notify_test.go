@@ -695,3 +695,28 @@ func TestOutboxPlacePhotos(t *testing.T) {
 		})
 	}
 }
+
+func TestOutboxUsesJobCompanyWithoutStoredCompany(t *testing.T) {
+	f := newOutboxFixture(t)
+	f.enqueue(t, "u1", jobID)
+	job, err := f.store.GetJob(t.Context(), jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.CompanyID = "co-unlisted-labs"
+	job.CompanyName = "Unlisted Labs"
+	if err := f.store.PutJob(t.Context(), job, job.Version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.GetCompany(t.Context(), job.CompanyID); err == nil {
+		t.Fatalf("expected no stored company for %s", job.CompanyID)
+	}
+	_, result := f.run(t, rg.Normal)
+	if result.Sent != 1 {
+		t.Fatalf("result = %+v, want Sent=1", result)
+	}
+	messages := f.notifier.messages()
+	if len(messages) != 1 || !strings.Contains(messages[0].Text, "Company: Unlisted Labs") {
+		t.Fatalf("messages = %+v, want Company: Unlisted Labs", messages)
+	}
+}

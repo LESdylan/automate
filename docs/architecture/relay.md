@@ -158,7 +158,7 @@ A cap that is reached stops new runs; it never falls through to a paid service.
 
 | Part | State |
 |---|---|
-| Watcher: discovery, matching, Telegram, governor, storage, Terraform | Built and tested locally. Not deployed to AWS |
+| Watcher: discovery, matching, Telegram, governor, storage, Terraform | Built. Deployed to AWS in `eu-south-2` since 2026-12-30 ([runbook](../runbooks/aws.md)) |
 | Desk: CI, releases, branch rules, the `production` environment | Built |
 | Event list with acknowledgement | Built, over the local HTTP API only |
 | Workshop reading the watcher's table from a computer | Not built |

@@ -150,6 +150,7 @@ type Config struct {
 		Lever                string            `json:"lever"`
 		Ashby                string            `json:"ashby"`
 		Workable             string            `json:"workable"`
+		Himalayas            string            `json:"himalayas"`
 		Feeds                map[string]string `json:"feeds"`
 		AllowPrivateNetworks bool              `json:"allow_private_networks"`
 		UserAgent            string            `json:"user_agent"`
@@ -225,6 +226,7 @@ func Default() Config {
 	c.Providers.Lever = "https://api.lever.co"
 	c.Providers.Ashby = "https://api.ashbyhq.com"
 	c.Providers.Workable = "https://apply.workable.com"
+	c.Providers.Himalayas = "https://himalayas.app"
 	c.Providers.UserAgent = "jobradar (job alert bot; personal use; low volume)"
 	c.Telegram.APIBaseURL = "https://api.telegram.org"
 	c.Telegram.TokenEnv = "JOBRADAR_TELEGRAM_TOKEN"
@@ -377,7 +379,7 @@ func (c Config) validateProviders() error {
 	if err := validateUserAgent(c.Providers.UserAgent); err != nil {
 		return err
 	}
-	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby, c.Providers.Workable} {
+	for _, raw := range []string{c.Providers.Greenhouse, c.Providers.Lever, c.Providers.Ashby, c.Providers.Workable, c.Providers.Himalayas} {
 		if raw == "" {
 			continue
 		}
@@ -917,7 +919,7 @@ func applyStringOverrides(c *Config, tick *rawTickStrings, lookup func(string) (
 		"STORAGE_DSN_ENV": &c.Storage.DSNEnv, "GOVERNOR_MAX_CLOCK_ADVANCE": &c.Governor.MaxClockAdvance,
 		"AWS_REGION": &c.AWS.Region, "AWS_ENDPOINT": &c.AWS.Endpoint, "AWS_SCHEDULE_NAME": &c.AWS.ScheduleName,
 		"AWS_TELEGRAM_TOKEN_PARAM": &c.AWS.TelegramTokenParam,
-		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby, "PROVIDERS_WORKABLE": &c.Providers.Workable,
+		"PROVIDERS_GREENHOUSE":     &c.Providers.Greenhouse, "PROVIDERS_LEVER": &c.Providers.Lever, "PROVIDERS_ASHBY": &c.Providers.Ashby, "PROVIDERS_WORKABLE": &c.Providers.Workable, "PROVIDERS_HIMALAYAS": &c.Providers.Himalayas,
 		"PROVIDERS_USER_AGENT":  &c.Providers.UserAgent,
 		"TELEGRAM_API_BASE_URL": &c.Telegram.APIBaseURL, "TELEGRAM_TOKEN_ENV": &c.Telegram.TokenEnv, "LOG_LEVEL": &c.Log.Level,
 		"HTTP_TOKEN_ENV": &c.HTTP.TokenEnv,

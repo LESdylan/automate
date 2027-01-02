@@ -20,8 +20,8 @@ func Job(lexicon Lexicon, source sources.Source, posting jobs.Posting, observedA
 		JobID:             jobs.NewID(source.SourceID, posting.ExternalID),
 		ExternalID:        posting.ExternalID,
 		SourceID:          source.SourceID,
-		CompanyID:         source.CompanyID,
-		CompanyName:       source.CompanyName,
+		CompanyID:         companyID(source, posting),
+		CompanyName:       companyName(source, posting),
 		FirstObservedAt:   observedAt,
 		LastObservedAt:    observedAt,
 		LastUpdatedAt:     observedAt,
@@ -198,4 +198,22 @@ func salary(raw json.RawMessage) jobs.Salary {
 		out.Currency = new(strings.TrimSpace(*disclosed.Currency))
 	}
 	return out
+}
+
+func companyID(source sources.Source, posting jobs.Posting) string {
+	if posting.CompanySlug != nil {
+		if slug := strings.ToLower(strings.TrimSpace(*posting.CompanySlug)); slug != "" {
+			return "co-" + slug
+		}
+	}
+	return source.CompanyID
+}
+
+func companyName(source sources.Source, posting jobs.Posting) string {
+	if posting.Company != nil {
+		if name := strings.TrimSpace(*posting.Company); name != "" {
+			return name
+		}
+	}
+	return source.CompanyName
 }
